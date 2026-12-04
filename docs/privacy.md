@@ -1,5 +1,7 @@
 # Privacy
 
+This covers the open-source package only. Orygn, the hosted version, has its own privacy policy at https://gg.orygn.tech/privacy.
+
 discord-mcp runs on your machine (or on a server you run). Everything it does
 in your Discord servers goes between it and Discord's API. Your bot token stays
 in a file on your machine, or in your AI app's settings if you installed the

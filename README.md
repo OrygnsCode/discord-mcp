@@ -18,6 +18,8 @@ You describe what you want. Your AI decides how to do it. discord-mcp
 makes sure it happens correctly, and that nothing destructive happens
 without your say so.
 
+Don't want to run it yourself? [Orygn](https://gg.orygn.tech) is the hosted version: add it to Claude or ChatGPT as a connector, sign in with Discord, nothing to install.
+
 [![One prompt builds a whole Discord server (1 minute demo)](https://img.youtube.com/vi/_1WtB3euR1U/maxresdefault.jpg)](https://www.youtube.com/watch?v=_1WtB3euR1U)
 
 ## How it works
