@@ -1506,6 +1506,21 @@ check(getRestForToken("aaa") !== getRestForToken("bbb"), "different tokens retur
   check(/archived thread or forum post is found by its ID or link/.test(said), "threads: one not found says how to reach an archived one");
 }
 
+// Hints for the apps: every tool says whether it reaches Discord, and every
+// tool that changes something whether it overwrites or only adds.
+{
+  const { buildServer, LOCAL_ONLY_TOOLS } = await import("../dist/server.js");
+  const { selectToolsets } = await import("../dist/toolsets.js");
+  const tools = buildServer({ bots: [{ name: "default", token: "unit-hints-token", isDefault: true }], token: "unit-hints-token", toolsets: selectToolsets(undefined) })._registeredTools;
+  const rows = Object.entries(tools).map(([n, d]) => ({ n, ...d.annotations }));
+  check(rows.length >= 160 && rows.every((r) => typeof r.readOnlyHint === "boolean" && typeof r.openWorldHint === "boolean") && rows.filter((r) => !r.readOnlyHint).every((r) => typeof r.destructiveHint === "boolean"), "hints: every tool says read-only and open-world, and every writer destructive or not");
+  const want = { update_role: true, set_channel_permissions: true, remove_role: true, lock_channel: true, reorder_channels: true, edit_message: true, delete_channel: true, create_channel: false, send_message: false, assign_role: false };
+  const off = Object.entries(want).filter(([n, d]) => tools[n]?.annotations?.destructiveHint !== d).map(([n]) => n);
+  check(off.length === 0, `hints: overwriting, removing and reordering are destructive; creating and sending are not (${off.join(", ") || "all as expected"})`);
+  check([...LOCAL_ONLY_TOOLS].every((n) => tools[n]?.annotations?.openWorldHint === false) && tools.list_channels.annotations.openWorldHint === true && tools.send_message.annotations.openWorldHint === true, "hints: only the tools that keep to this install are closed-world");
+  check(tools.set_channel_permissions.annotations.idempotentHint === true && tools.send_message.annotations.idempotentHint === false && tools.create_channel.annotations.idempotentHint === false, "hints: repeat-safe tools say so, and tools that add another do not");
+}
+
 // Pings: every tool that posts text takes the same mentions setting, none by
 // default.
 {

@@ -103,7 +103,7 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
             // (see unknownArguments.ts); the tool itself is untouched.
             // The safe-mode note is read off the tool's own fields, before
             // they are wrapped below.
-            if (last > 0) rest[0] = withSafeModeNote(rest[0]);
+            if (last > 0) rest[0] = withAnnotations(name, withSafeModeNote(rest[0]));
             const answering = last > 0 ? answeringUnknown(name, rest[0] as Parameters<typeof answeringUnknown>[1], run) : undefined;
             if (answering) rest[0] = answering.def;
             rest[last] = counted(name, answering ? answering.run : run);
@@ -122,6 +122,49 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
+}
+
+// The hints every tool carries for the apps that show or gate them, set
+// the same way for all of them (MCP's meanings):
+// - destructiveHint: true for a tool that changes something already there
+//   (overwrites, removes, reorders, ends), false for one that only adds;
+//   an explicit true in the tool's own definition always stands.
+// - openWorldHint: true for a tool that reaches Discord, false for one that
+//   only works with what this install keeps locally.
+// - idempotentHint: true where calling again with the same arguments
+//   changes nothing more, false where it would add another of something.
+const OVERWRITES = /^(update_|set_|edit_|clear_|remove_|unpin_|unban_|lock_|unlock_|reorder_|sync_|disconnect_|unsubscribe_|delete_|ban_|bulk_|kick_|timeout_|prune_|undo_|cancel_|end_|leave_)/;
+const ADDS_AGAIN = /^(create_|send_|schedule_|clone_|forward_|crosspost_|reply_|import_|register_|save_|export_|start_)/;
+const SAME_AGAIN = /^(update_|set_|assign_role$|remove_|lock_|unlock_|pin_|unpin_|delete_|clear_|unban_|add_reactions$|follow_)/;
+export const LOCAL_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  "save_blueprint",
+  "get_blueprint",
+  "list_blueprints",
+  "delete_blueprint",
+  "list_reference_layouts",
+  "get_reference_layout",
+  "list_changes",
+  "list_scheduled_messages",
+  "cancel_scheduled_message",
+  "get_rate_limit_status",
+  "list_event_subscriptions",
+  "get_recent_events",
+]);
+
+export function withAnnotations<D>(name: string, def: D): D {
+  const d = def as { annotations?: Record<string, unknown> } | undefined;
+  if (!d || typeof d !== "object") return def;
+  const a = { ...(d.annotations ?? {}) };
+  const readOnly = a.readOnlyHint === true;
+  if (!readOnly) {
+    if (a.destructiveHint !== true) a.destructiveHint = OVERWRITES.test(name);
+    if (a.idempotentHint === undefined) {
+      if (SAME_AGAIN.test(name)) a.idempotentHint = true;
+      else if (ADDS_AGAIN.test(name)) a.idempotentHint = false;
+    }
+  }
+  if (a.openWorldHint === undefined) a.openWorldHint = !LOCAL_ONLY_TOOLS.has(name);
+  return { ...(def as object), annotations: a } as D;
 }
 
 // The descriptions of the tools that confirm (they take a confirm_token) say
