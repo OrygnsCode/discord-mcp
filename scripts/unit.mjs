@@ -1465,6 +1465,54 @@ check(getRestForToken("aaa") !== getRestForToken("bbb"), "different tokens retur
   check(many?.data?.error_kind === "no_server" && many.data.servers.length === 2 && /"Gaming" \(111\)/.test(many.summary) && /Pass guild/.test(many.summary), `only server: several servers are listed to choose from (${many?.summary})`);
 }
 
+// Moving channels: whole-group order (no ties left for Discord to break by
+// ID) and the permissions a channel has in its new category.
+{
+  const { planReorder, decideMove, followsCategory, hiddenFromEveryone, sortGroup } = await import("../dist/tools/categoryMove.js");
+  const G = "100000000000000000";
+  const VIEW = String(1n << 10n);
+  const hidden = [{ id: G, type: 0, allow: "0", deny: VIEW }];
+  const ch = (id, name, type, position, parent_id = null, permission_overwrites = []) => ({ id, name, type, position, parent_id, permission_overwrites });
+  // The live case: three categories all at position 0, then "Staff" to the top.
+  const cats = [ch("110000000000000001", "Text Channels", 4, 0), ch("110000000000000002", "Voice Channels", 4, 0), ch("110000000000000009", "Staff", 4, 0, null, hidden)];
+  let plan = planReorder(cats, [{ id: "110000000000000009", index: 0 }]);
+  const order = plan.groups.get("categories").map((c) => c.name);
+  check(order.join() === "Staff,Text Channels,Voice Channels" && plan.updates.map((u) => u.position).every((p, i, a) => a.indexOf(p) === i), `reorder: "to the top" really is the top, every category gets its own position (${order.join(", ")})`);
+  check(plan.placed[0].index === 0 && plan.placed[0].of === 3, "reorder: the result knows where it ended up");
+  // Text above voice: a voice channel at 0 is first among the voice channels.
+  const inCat = [ch("120000000000000001", "general", 0, 0, "110000000000000001"), ch("120000000000000002", "memes", 0, 1, "110000000000000001"), ch("120000000000000003", "Lounge", 2, 0, "110000000000000001")];
+  plan = planReorder([...cats, ...inCat], [{ id: "120000000000000002", index: 0 }, { id: "120000000000000003", index: 0 }]);
+  check(plan.groups.get("110000000000000001:text").map((c) => c.name).join() === "memes,general" && sortGroup(inCat[2]) === "110000000000000001:voice", "reorder: text-like and voice channels are ordered apart, as Discord shows them");
+  // Into another category, past the end: last, and said.
+  plan = planReorder([...cats, ...inCat], [{ id: "120000000000000001", parent: "110000000000000009", index: 99 }]);
+  const moved = plan.updates.find((u) => u.id === "120000000000000001");
+  check(moved?.parent_id === "110000000000000009" && plan.placed[0].clamped && plan.placed[0].index === 0 && plan.placed[0].of === 1, "reorder: a move into another category sends the new parent, and a place past the end is last and noted");
+  check(plan.updates.some((u) => u.id === "120000000000000002" && u.position === 0), "reorder: the channel left behind closes the gap");
+  // Nothing to do.
+  plan = planReorder(cats.map((c, i) => ({ ...c, position: i })), [{ id: "110000000000000001", index: 0 }]);
+  check(plan.updates.length === 0, "reorder: a channel already in place changes nothing");
+
+  // Permissions on the way in.
+  const general = ch("120000000000000001", "general", 0, 0, "110000000000000001");
+  const all = [...cats, general];
+  const MANAGE_ROLES = 1n << 28n;
+  const botPerms = MANAGE_ROLES | (1n << 10n) | (1n << 4n);
+  check(followsCategory(general, all) && hiddenFromEveryone(hidden, G) && !hiddenFromEveryone([], G), "move: a channel with its category's permissions follows it; a deny of View Channel for @everyone hides");
+  let d = decideMove(general, cats[2], all, G, undefined, botPerms);
+  check(d.sync && d.overwrites.length === 1 && d.overwrites[0].deny === VIEW && !d.warning, "move: the live bug: a channel that followed its old category follows the hidden one, so it is hidden too");
+  const ownPerms = { ...general, permission_overwrites: [{ id: "130000000000000001", type: 0, allow: "2048", deny: "0" }] };
+  d = decideMove(ownPerms, cats[2], [...cats, ownPerms], G, undefined, botPerms);
+  check(!d.sync && /NOT hidden/.test(d.warning) && /sync_permissions true/.test(d.warning), `move: one with permissions of its own keeps them, and is told it stays visible (${d.warning})`);
+  d = decideMove(ownPerms, cats[2], [...cats, ownPerms], G, true, botPerms);
+  check(d.sync && d.overwrites[0].deny === VIEW, "move: sync_permissions true makes it follow anyway");
+  d = decideMove(general, cats[2], all, G, undefined, 1n << 4n);
+  check(!d.sync && /Manage Roles/.test(d.warning) && /NOT hidden/.test(d.warning), "move: without Manage Roles it cannot follow, and the answer says it stays visible");
+  d = decideMove(general, cats[2], all, G, true, 1n << 4n);
+  check(!d.sync && /Nothing was moved/.test(d.refusal ?? ""), "move: asked to follow but unable, nothing moves");
+  d = decideMove(general, null, all, G, undefined, botPerms);
+  check(!d.sync && !d.warning && !d.refusal, "move: out of every category, nothing to follow");
+}
+
 // Multi-bot routing: which bot acts for a server.
 {
 const { resolveBotGuild, resolveBotName, chooseSharedBot } = await import("../dist/discord/botRouting.js");

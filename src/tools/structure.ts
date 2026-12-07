@@ -41,6 +41,7 @@ import {
   simulateRoleOrder,
 } from "../discord/grants.js";
 import { loadScene } from "./grantGate.js";
+import { decideMove, planReorder, syncPermissionsParam, type OrderChannel, type ReorderMove } from "./categoryMove.js";
 import type { RecordEntry } from "../builder/records.js";
 import { changeData, recordChange, undoNote } from "./changes.js";
 import { ok, fail } from "../envelope.js";
@@ -234,20 +235,30 @@ export function registerStructureTools(
     {
       title: "Reorder channels",
       description:
-        "Move channels to new positions, and optionally into a different " +
-        "category, in one call.",
+        "Move channels to new places, and optionally into another category, " +
+        "in one call. A position is a place among the channels next to it, " +
+        "from 0 at the top: a category among the categories; any other " +
+        "channel among those of its category (or of the top level, which sits " +
+        "above every category) of the same kind, since text-like channels " +
+        "always show above voice and stage ones. A position past the end " +
+        "puts it last. The result lists each group's new order. A channel " +
+        "moved into a category follows that category's permissions when it " +
+        "followed its old one (sync_permissions decides it either way), and " +
+        "the result warns when one stays visible in a hidden category. Returns " +
+        "a change_id that undo_change reverses.",
       inputSchema: {
         guild: guildParam,
         moves: z
           .array(
             z.object({
-              channel: z.string().describe("Channel name or ID."),
-              position: z.number().int().min(0),
+              channel: z.string().describe("Channel or category name or ID."),
+              position: z.number().int().min(0).describe("Its place among the channels next to it, 0 for the top."),
               category: z.string().optional()
-                .describe("Move under this category, or none for top level."),
+                .describe("Move into this category (name or ID), or \"none\" for the top level. Leave out to stay in its category."),
+              sync_permissions: syncPermissionsParam,
             })
           )
-          .min(1).describe("The moves: each a channel by name or ID, its new position, and optionally a category to move it into."),
+          .min(1).max(50).describe("The moves, applied in order."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
@@ -256,24 +267,127 @@ export function registerStructureTools(
       const perms = await botPermissions(rest, guildId);
       requirePermissions(perms, [[P.ManageChannels, "Manage Channels"]], "in this server");
 
-      const body = [];
+      const all = (await getChannels(rest, guildId, { fresh: true })) as unknown as OrderChannel[];
+      const planned: ReorderMove[] = [];
+      const syncs = new Map<string, ReturnType<typeof decideMove>>();
+      const warnings: string[] = [];
       for (const move of moves) {
         const ch = await resolveChannel(rest, guildId, move.channel);
-        const entry: Record<string, unknown> = { id: ch.id, position: move.position };
-        if (move.category !== undefined) {
-          entry.parent_id =
-            move.category.toLowerCase() === "none"
-              ? null
-              : (await resolveChannel(rest, guildId, move.category, [4])).id;
+        if ([10, 11, 12].includes(ch.type)) {
+          return fail(`${channelLabel(ch)} is a thread; threads have no place in the channel list to move.`, { error_kind: "validation" });
         }
-        body.push(entry);
+        let parent: string | null | undefined;
+        if (move.category !== undefined) {
+          const none = ["none", "", "top"].includes(move.category.trim().toLowerCase());
+          if (ch.type === 4 && !none) {
+            return fail(`${channelLabel(ch)} is a category, and a category cannot go inside another category.`, { error_kind: "validation" });
+          }
+          parent = none ? null : (await resolveChannel(rest, guildId, move.category, [4])).id;
+        }
+        planned.push({ id: ch.id, ...(parent !== undefined ? { parent } : {}), index: move.position });
+        const current = all.find((c) => c.id === ch.id);
+        if (current && parent !== undefined && parent !== (current.parent_id ?? null)) {
+          const target = parent === null ? null : (all.find((c) => c.id === parent) ?? null);
+          const decided = decideMove(current, target, all, guildId, move.sync_permissions, perms);
+          if (decided.refusal) return fail(decided.refusal, { error_kind: "permission" });
+          syncs.set(ch.id, decided);
+          if (decided.warning) warnings.push(decided.warning);
+        }
       }
-      await rest.patch(Routes.guildChannels(guildId), {
-        body,
-        reason: "Reordered via discord-mcp",
-      });
+
+      // Discord holds at most 50 channels in a category.
+      const finalParent = new Map(
+        all.filter((c) => c.type !== 4 && ![10, 11, 12].includes(c.type)).map((c) => [c.id, c.parent_id ?? null] as const)
+      );
+      for (const m of planned) if (m.parent !== undefined && finalParent.has(m.id)) finalParent.set(m.id, m.parent);
+      const counts = new Map<string, number>();
+      for (const p of finalParent.values()) if (p) counts.set(p, (counts.get(p) ?? 0) + 1);
+      for (const m of planned) {
+        if (m.parent && (counts.get(m.parent) ?? 0) > 50) {
+          const name = all.find((c) => c.id === m.parent)?.name ?? m.parent;
+          return fail(`${quoted(name)} would hold more than 50 channels, Discord's limit for a category. Nothing was moved.`, { error_kind: "server_limit" });
+        }
+      }
+      const plan = planReorder(all, planned);
+      if (plan.updates.length === 0) {
+        return ok("Every channel is already where it was asked to go. Nothing was changed.", { moved: [] });
+      }
+
+      const body = plan.updates.map((u) => ({
+        id: u.id,
+        position: u.position,
+        ...(u.parent_id !== undefined ? { parent_id: u.parent_id, lock_permissions: syncs.get(u.id)?.sync === true } : {}),
+      }));
+      await rest.patch(Routes.guildChannels(guildId), { body, reason: "Reordered via discord-mcp" });
       invalidateGuildCaches(guildId);
-      return ok(`Reordered ${moves.length} channel(s).`, { moved: moves.length });
+
+      const byId = new Map(all.map((c) => [c.id, c]));
+      const nameOf = (id: string | null | undefined) => (id ? byId.get(id)?.name ?? id : null);
+      const recorded = await recordChange(
+        rest,
+        guildId,
+        "reorder_channels",
+        plan.updates.map((u) => {
+          const before = byId.get(u.id)!;
+          const sync = syncs.get(u.id);
+          const parentAfter = u.parent_id !== undefined ? u.parent_id : before.parent_id ?? null;
+          const target = parentAfter ? byId.get(parentAfter) : undefined;
+          return {
+            op: "updated" as const,
+            kind: before.type === 4 ? ("category" as const) : ("channel" as const),
+            id: u.id,
+            name: before.name ?? u.id,
+            channelType: before.type,
+            fields: {
+              position: { before: before.position, after: u.position },
+              ...(u.parent_id !== undefined ? { parent_id: { before: before.parent_id ?? null, after: u.parent_id } } : {}),
+            },
+            ...(sync?.sync && target
+              ? {
+                  overwrites: {
+                    before: (before.permission_overwrites ?? []).map((o) => ({ ...o, type: Number(o.type) })),
+                    after: (target.permission_overwrites ?? []).map((o) => ({ ...o, type: Number(o.type) })),
+                  },
+                }
+              : {}),
+          } as RecordEntry;
+        })
+      );
+
+      const groupName = (key: string) => {
+        if (key === "categories") return "the categories";
+        const [parent, kind] = key.split(":");
+        const where = parent === "top" ? "the top level" : quoted(nameOf(parent) ?? parent!);
+        return `${kind === "voice" ? "voice channels" : "channels"} in ${where}`;
+      };
+      const placed = plan.placed.map((p) => {
+        const c = byId.get(p.id)!;
+        return {
+          id: p.id,
+          name: c.name,
+          type: CHANNEL_TYPE_LABELS[c.type] ?? String(c.type),
+          category: p.group === "categories" ? null : nameOf(p.group.split(":")[0] === "top" ? null : p.group.split(":")[0]),
+          place: p.index + 1,
+          of: p.of,
+          ...(syncs.has(p.id) ? { synced: syncs.get(p.id)!.sync } : {}),
+        };
+      });
+      const said = plan.placed.map((p) => {
+        const c = byId.get(p.id)!;
+        return `${channelLabel(c)} is ${p.index + 1} of ${p.of} among ${groupName(p.group)}`;
+      });
+      const clampedNote = plan.placed.some((p) => p.clamped) ? ["A position past the end of its group put the channel last."] : [];
+      return ok(
+        `Moved ${plan.placed.length} channel(s): ${said.join("; ")}.` + undoNote(recorded),
+        {
+          moved: placed,
+          order: Object.fromEntries(
+            [...plan.groups].filter(([, list]) => list.length > 0).map(([key, list]) => [groupName(key), list.map((c) => c.name ?? c.id)])
+          ),
+          ...changeData(recorded),
+        },
+        [...warnings, ...clampedNote, ...(recorded.warning ? [recorded.warning] : [])]
+      );
     })
   );
 

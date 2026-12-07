@@ -36,6 +36,7 @@ import {
 } from "../discord/components.js";
 import { gateDestructive } from "../safety.js";
 import { plainText, quoted } from "../discord/names.js";
+import { decideMove, syncPermissionsParam, type ChannelForMove } from "./categoryMove.js";
 import { channelLabel, grantLines, grantPhrase, grantsForRoleChange, grantsKey, hasGrants, joinWords, type Scene } from "../discord/grants.js";
 import { CONFIRM_STEPS, POWER_EXAMPLES, hiddenNote, holdersPhrase, loadScene, roleMemberCount } from "./grantGate.js";
 import { roleHolders } from "../builder/executor.js";
@@ -196,7 +197,12 @@ export function registerManageTools(
         "long its threads stay open, and a forum's default reaction, sort, " +
         "layout, post slowmode, and whether posts need a tag. Only passed " +
         "fields change. Pass category \"none\" to move a channel out of its " +
-        "category. Supports dry_run.",
+        "category. A channel moved into a category follows that category's " +
+        "permissions when it followed its old one, and the result says " +
+        "whether it does and when it stays visible in a hidden category; " +
+        "sync_permissions decides it either way, and sync_permissions true " +
+        "on its own makes a channel follow its current category's " +
+        "permissions again. Supports dry_run.",
       inputSchema: {
         channel: z.string().describe("Channel name or ID."),
         guild: guildParam,
@@ -206,13 +212,14 @@ export function registerManageTools(
         nsfw: z.boolean().optional().describe("true marks the channel age-restricted (NSFW), false clears it."),
         category: z.string().optional()
           .describe("Category name or ID, or \"none\" to remove."),
+        sync_permissions: syncPermissionsParam,
         ...channelSettingsFields,
         dry_run: dryRunParam,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
     guarded(async (args) => {
-      const { channel, guild, name, topic, slowmode_seconds, nsfw, category, dry_run, ...settingsInput } = args;
+      const { channel, guild, name, topic, slowmode_seconds, nsfw, category, sync_permissions, dry_run, ...settingsInput } = args;
       const { rest, guildId } = await enter(config, guild);
       const target = await resolveChannel(rest, guildId, channel);
 
@@ -222,9 +229,13 @@ export function registerManageTools(
         slowmode_seconds === undefined &&
         nsfw === undefined &&
         category === undefined &&
+        sync_permissions === undefined &&
         !hasChannelSettings(settingsInput)
       ) {
         return fail("Pass at least one field to change.");
+      }
+      if (sync_permissions !== undefined && target.type === 4) {
+        return fail("A category has no category of its own to follow; sync_permissions is for the channels in one.", { error_kind: "validation" });
       }
       let settings: { body: Record<string, unknown>; changes: string[] } = { body: {}, changes: [] };
       if (hasChannelSettings(settingsInput)) {
@@ -263,6 +274,23 @@ export function registerManageTools(
         }
       }
 
+      // Its permissions on the way into a category, or on their own when
+      // only sync_permissions was passed (the category it is in now).
+      const syncTo = parentId !== undefined ? parentId : sync_permissions !== undefined ? (target.parent_id ?? null) : undefined;
+      let move: ReturnType<typeof decideMove> = { sync: false };
+      let overwritesBefore: ChannelForMove["permission_overwrites"];
+      if (syncTo !== undefined && target.type !== 4) {
+        const all = (await getChannels(rest, guildId, { fresh: true })) as unknown as ChannelForMove[];
+        const current = all.find((c) => c.id === target.id) ?? (target as unknown as ChannelForMove);
+        const parent = syncTo === null ? null : (all.find((c) => c.id === syncTo) ?? null);
+        if (sync_permissions === true && parent === null) {
+          return fail(`${channelLabel(target)} is not in a category, so there is nothing to follow. Pass category too.`, { error_kind: "validation" });
+        }
+        move = decideMove(current, parent, all, guildId, sync_permissions, await botPermissions(rest, guildId));
+        if (move.refusal) return fail(move.refusal, { error_kind: "permission" });
+        overwritesBefore = current.permission_overwrites ?? [];
+      }
+
       const changes: string[] = [];
       if (name !== undefined) changes.push(`name to "${name}"`);
       if (topic !== undefined) changes.push("topic");
@@ -271,13 +299,16 @@ export function registerManageTools(
       if (nsfw !== undefined) changes.push(`nsfw to ${nsfw}`);
       if (parentId !== undefined)
         changes.push(parentId === null ? "out of its category" : "category");
+      if (move.sync) changes.push("permissions to follow the category's");
       changes.push(...settings.changes);
+      const moveWarnings = move.warning ? [move.warning] : [];
 
       if (dry_run) {
         return ok(
           `Dry run: would change ${changes.join(", ")} on ${channelLabel(target)}. ` +
             "Nothing was changed.",
-          { executed: false }
+          { executed: false, ...(syncTo !== undefined && target.type !== 4 ? { synced: move.sync } : {}) },
+          moveWarnings
         );
       }
 
@@ -289,6 +320,7 @@ export function registerManageTools(
           : {}),
         ...(nsfw !== undefined ? { nsfw } : {}),
         ...(parentId !== undefined ? { parent_id: parentId } : {}),
+        ...(move.sync ? { permission_overwrites: move.overwrites } : {}),
         ...settings.body,
       };
       const before = (await channelNow(rest, target.id)) ?? (target as unknown as Record<string, unknown>);
@@ -298,6 +330,7 @@ export function registerManageTools(
       })) as Record<string, unknown> | undefined;
       invalidateGuildCaches(guildId);
 
+      const fieldKeys = Object.keys(body).filter((k) => k !== "permission_overwrites");
       const recorded = await recordChange(rest, guildId, "update_channel", [
         {
           op: "updated",
@@ -306,14 +339,27 @@ export function registerManageTools(
           name: target.name ?? target.id,
           channelType: target.type,
           fields: Object.fromEntries(
-            Object.keys(body).map((k) => [k, { before: before[k] ?? null, after: after?.[k] ?? body[k] }])
+            fieldKeys.map((k) => [k, { before: before[k] ?? null, after: after?.[k] ?? body[k] }])
           ),
-        },
+          ...(move.sync && move.overwrites
+            ? {
+                overwrites: {
+                  before: (overwritesBefore ?? []).map((o) => ({ ...o, type: Number(o.type) })),
+                  after: move.overwrites.map((o) => ({ ...o, type: Number(o.type) })),
+                },
+              }
+            : {}),
+        } as Parameters<typeof recordChange>[3][number],
       ]);
       return ok(
         `Updated ${channelLabel(target)}: ${changes.join(", ")}.` + undoNote(recorded),
-        { id: target.id, changed: changes, ...changeData(recorded) },
-        recorded.warning ? [recorded.warning] : []
+        {
+          id: target.id,
+          changed: changes,
+          ...(syncTo !== undefined && target.type !== 4 ? { synced: move.sync } : {}),
+          ...changeData(recorded),
+        },
+        [...moveWarnings, ...(recorded.warning ? [recorded.warning] : [])]
       );
     })
   );
