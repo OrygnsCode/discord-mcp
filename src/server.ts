@@ -101,6 +101,9 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
             // The definition comes first and the callback last. With both
             // there, a parameter the tool does not have gets an answer
             // (see unknownArguments.ts); the tool itself is untouched.
+            // The safe-mode note is read off the tool's own fields, before
+            // they are wrapped below.
+            if (last > 0) rest[0] = withSafeModeNote(rest[0]);
             const answering = last > 0 ? answeringUnknown(name, rest[0] as Parameters<typeof answeringUnknown>[1], run) : undefined;
             if (answering) rest[0] = answering.def;
             rest[last] = counted(name, answering ? answering.run : run);
@@ -119,6 +122,23 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
+}
+
+// The descriptions of the tools that confirm (they take a confirm_token) say
+// their first call is a preview. With safe mode off it is not: such a tool
+// acts at once. Said first, so it wins over the rest of the description.
+export const SAFE_MODE_OFF_NOTE =
+  "Safe mode is off in this install: this tool acts on its first call, with no preview and no confirm_token, " +
+  "whatever the rest of this description says. ";
+
+export function withSafeModeNote<D>(def: D, safeMode: boolean = safeModeEnabled()): D {
+  const d = def as { description?: unknown; inputSchema?: unknown } | undefined;
+  if (safeMode || !d || typeof d.description !== "string") return def;
+  // A plain shape, or a zod object (the unknown-parameter answer wraps it).
+  const schema = d.inputSchema as ({ shape?: Record<string, unknown> } & Record<string, unknown>) | undefined;
+  const shape = schema && typeof schema === "object" ? (schema.shape ?? schema) : undefined;
+  if (!shape || !("confirm_token" in shape)) return def;
+  return { ...(def as object), description: SAFE_MODE_OFF_NOTE + d.description } as D;
 }
 
 // A failed tool result's summary and data, for sorting the failure into a

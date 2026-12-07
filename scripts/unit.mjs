@@ -6997,6 +6997,25 @@ try {
   check(told(selectToolsets(undefined)) === full, "instructions: the server is built with them");
   check(told(selectToolsets("messaging")) === serverInstructions({ tools: selectToolsets("messaging").tools, safeMode: true, strictParams: true }) && !told(selectToolsets("messaging")).includes("undo_change"), "instructions: built for the groups that were selected");
   check(told(selectToolsets(undefined), { DISCORD_MCP_SAFE_MODE: "false" }) === unsafe && told(selectToolsets(undefined), { DISCORD_MCP_STRICT_PARAMS: "false" }) === loose, "instructions: built for the settings in force");
+
+  // Safe mode off: a tool whose description promises a first-call preview
+  // says, first, that here it acts at once. Read-only tools and safe mode on
+  // are untouched.
+  const { SAFE_MODE_OFF_NOTE } = await import("../dist/server.js");
+  const toolsWith = (env) => {
+    const saved = {};
+    for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
+    try {
+      return buildServer({ bots: [{ name: "default", token: "unit-instructions-fake-token", isDefault: true }], token: "unit-instructions-fake-token", toolsets: selectToolsets(undefined) })._registeredTools;
+    } finally {
+      for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
+  };
+  const off = toolsWith({ DISCORD_MCP_SAFE_MODE: "false" });
+  const on = toolsWith({});
+  const gated = Object.entries(off).filter(([, t]) => t.description?.startsWith(SAFE_MODE_OFF_NOTE)).map(([n]) => n);
+  check(gated.includes("delete_channel") && gated.includes("ban_member") && gated.includes("undo_change") && gated.length >= 30, `safe mode off: every tool that would preview says it acts at once (${gated.length})`);
+  check(!gated.includes("list_channels") && !gated.includes("send_message") && !Object.values(on).some((t) => t.description?.includes(SAFE_MODE_OFF_NOTE)), "safe mode off: read tools and tools with no preview are untouched, and with safe mode on nothing says it");
 }
 
 // --- no sentence a tool sends carries what nobody can see ---
