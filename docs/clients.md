@@ -218,7 +218,8 @@ See [self-hosting.md](self-hosting.md) for running the HTTP transport with
 authentication.
 
 ChatGPT's connectors do not take a static bearer token, so ChatGPT cannot
-use this mode directly.
+use this mode directly. [Orygn](https://gg.orygn.tech), the hosted version, works there
+as a connector instead.
 
 ## Any other MCP client
 

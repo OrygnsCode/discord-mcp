@@ -1,6 +1,6 @@
 {
   "name": "@orygn/discord-mcp",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "description": "Discord server management MCP for AI agents: chat, moderation, admin, and full server building. Formerly Omnicord.",
   "type": "module",
   "license": "Apache-2.0",
@@ -71,8 +71,8 @@
   },
   "mcpName": "io.github.OrygnsCode/discord-mcp",
   "releaseHighlights": [
+    "Archive a channel instead of deleting it",
     "Channels moved into a private category stay private",
-    "Scheduled messages follow your time zone and never post twice",
-    "Clearer errors that say what to do next"
+    "Scheduled messages follow your time zone"
   ]
 }

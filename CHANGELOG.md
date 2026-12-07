@@ -5,6 +5,63 @@ The format follows Keep a Changelog, and the project follows semantic
 versioning. Version 1.0.0 marked the public launch; releases since follow
 semver.
 
+## 2.3.0 (2026-12-07)
+
+### Added
+
+- `npx -y @orygn/discord-mcp@latest update` moves every app that runs
+  discord-mcp to the new version, without asking anything. Bots and
+  settings stay as they are.
+- archive_channel puts a channel away in a hidden Archive category instead
+  of deleting it. Its messages stay, and undo_change brings it back.
+- Rules screening: get_rules_screening and update_rules_screening.
+- update_server turns each system channel message on or off (joins, boosts,
+  setup tips and the rest), and get_server_overview shows the server's
+  settings.
+- Files can be given as text or base64 (up to 512 KiB each), not only as a
+  URL.
+- schedule_message takes a time zone, and a repeating message keeps its
+  local time through daylight saving.
+- `mentions` works on webhook messages, forum posts, polls and scheduled
+  messages too.
+
+### Changed
+
+- A channel moved into a private category becomes private too, unless it
+  had permissions of its own. sync_permissions decides it either way.
+- reorder_channels counts positions among a channel's neighbors, and says
+  where everything ended up.
+- With no default server set, a bot in one server just uses it.
+- Errors say what went wrong and what to try. A change whose answer got
+  lost says it may not have gone through, and is never sent again on its
+  own.
+- A scheduled message more than an hour late is skipped instead of posted
+  late.
+- list_channels shows categories that have no channels in them.
+- When a new version is out, your AI is asked to mention it, at most once a
+  day, with what's new.
+- Setup keeps showing the invite link until the bot is in a server, and a
+  single server becomes the default.
+- set_bot_presence follows DISCORD_MCP_ALLOWED_SERVERS, like the bot's
+  profile. DISCORD_MCP_SAFE_MODE also takes off, 0 and no.
+- Usage stats now include Discord's error number for failures of no known
+  kind, and the name of an AI app that isn't on the list. docs/privacy.md
+  lists everything sent.
+
+### Fixed
+
+- Undoing a Community switch can be confirmed again.
+- The server builder names channels the way Discord does, so unchanged
+  channels no longer show up as changes.
+- Editing the welcome screen no longer drops the cards' emoji.
+- Setup on Windows can save over a hidden or briefly locked file.
+- The Docker health check uses the port you set.
+
+### Security
+
+- ws 8.23.1 (GHSA-37g9-w4hg-h9qr) in the Docker image and the Claude
+  Desktop bundle.
+
 ## 2.2.2 (2026-11-27)
 
 ### Fixed
