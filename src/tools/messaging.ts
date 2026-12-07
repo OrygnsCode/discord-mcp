@@ -213,7 +213,7 @@ export function registerMessagingTools(
         count: z.number().int().min(1).max(100).optional()
           .describe("How many recent messages to scan. Default 50."),
         from_author: z.string().optional()
-          .describe("Only delete messages whose author name matches this."),
+          .describe("Only delete messages from this author: their user ID, a mention, or their exact username, display name or server nickname."),
         contains: z.string().optional()
           .describe("Only delete messages containing this text."),
         dry_run: dryRunParam,
@@ -232,17 +232,22 @@ export function registerMessagingTools(
         `in ${channelLabel(target)}`
       );
 
-      const cutoff = Date.now() - BULK_DELETE_MAX_AGE_MS;
-      const authorNeedle = from_author?.toLowerCase();
+      // A few minutes inside Discord's 14 days, so a clock running slow here
+      // cannot get the whole batch refused.
+      const cutoff = Date.now() - BULK_DELETE_MAX_AGE_MS + 5 * 60_000;
+      // The author: an ID or mention is that person; a name must be theirs
+      // exactly, so "sam" does not also take Samantha's messages.
+      const authorId = from_author?.trim().match(/^(?:<@!?)?(\d{17,20})>?$/)?.[1];
+      const authorNeedle = authorId ? undefined : from_author?.trim().replace(/^@/, "").toLowerCase();
       const textNeedle = contains?.toLowerCase();
       const matches = (m: APIMessage): boolean => {
         if (new Date(m.timestamp).getTime() < cutoff) return false;
-        if (
-          authorNeedle &&
-          !m.author.username.toLowerCase().includes(authorNeedle) &&
-          !(m.author.global_name ?? "").toLowerCase().includes(authorNeedle)
-        ) {
-          return false;
+        if (authorId && m.author.id !== authorId) return false;
+        if (authorNeedle) {
+          const names = [m.author.username, m.author.global_name, (m as { member?: { nick?: string | null } }).member?.nick]
+            .filter((n): n is string => typeof n === "string")
+            .map((n) => n.toLowerCase());
+          if (!names.includes(authorNeedle)) return false;
         }
         if (textNeedle && !(m.content ?? "").toLowerCase().includes(textNeedle)) {
           return false;
