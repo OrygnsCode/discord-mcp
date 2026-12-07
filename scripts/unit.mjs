@@ -1483,6 +1483,29 @@ check(getRestForToken("aaa") !== getRestForToken("bbb"), "different tokens retur
   check(many?.data?.error_kind === "no_server" && many.data.servers.length === 2 && /"Gaming" \(111\)/.test(many.summary) && /Pass guild/.test(many.summary), `only server: several servers are listed to choose from (${many?.summary})`);
 }
 
+// Threads and forum posts by name: not in the channel list, so the server's
+// active threads are asked.
+{
+  const { resolveChannel } = await import("../dist/tools/common.js");
+  const G = "160000000000000000";
+  const rest = {
+    async get(route) {
+      if (route === `/guilds/${G}/channels`) return [{ id: "160000000000000001", name: "general", type: 0, guild_id: G }];
+      if (route === `/guilds/${G}/threads/active`) return { threads: [{ id: "160000000000000009", name: "Login bug", type: 11, parent_id: "160000000000000005", guild_id: G }, { id: "160000000000000008", name: "Login help", type: 11, guild_id: G }] };
+      throw Object.assign(new Error("Unknown"), { status: 404 });
+    },
+  };
+  const t = await resolveChannel(rest, G, "Login bug", [0, 5, 10, 11, 12]);
+  check(t.id === "160000000000000009", "threads: a forum post or thread is found by its name");
+  let said = "";
+  try { await resolveChannel(rest, G, "Login", [0, 11]); } catch (err) { said = JSON.parse(err.result.content[0].text).summary; }
+  check(/Multiple threads match/.test(said), `threads: several matching names ask for one by ID (${said})`);
+  try { await resolveChannel(rest, G, "Login bug", [0, 5]); said = ""; } catch (err) { said = JSON.parse(err.result.content[0].text).summary; }
+  check(/No channel matching/.test(said) && !/archived/.test(said), "threads: a tool that takes no threads does not look for them");
+  try { await resolveChannel(rest, G, "Old archived post", [0, 11]); } catch (err) { said = JSON.parse(err.result.content[0].text).summary; }
+  check(/archived thread or forum post is found by its ID or link/.test(said), "threads: one not found says how to reach an archived one");
+}
+
 // Pings: every tool that posts text takes the same mentions setting, none by
 // default.
 {

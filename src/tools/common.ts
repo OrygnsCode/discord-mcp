@@ -650,6 +650,35 @@ export async function resolveChannel(
       fail(`Multiple channels match "${query}". Pick one by ID.`, { candidates })
     );
   }
+
+  // A thread or forum post by its name: threads are not in the channel
+  // list, so the server's active ones are asked for. An archived one is
+  // found by its ID or link only.
+  const threadTypes = [10, 11, 12];
+  const wantsThreads = !allowedTypes || allowedTypes.some((t) => threadTypes.includes(t));
+  if (wantsThreads && !/^\d{17,20}$/.test(query.trim())) {
+    let active: GuildChannelLite[] = [];
+    try {
+      const listed = (await rest.get(Routes.guildActiveThreads(guildId))) as { threads?: GuildChannelLite[] };
+      active = (listed.threads ?? []).filter((t) => !allowedTypes || allowedTypes.includes(t.type));
+    } catch {
+      // Not readable here; fall through to the normal answer.
+    }
+    if (active.length > 0) {
+      const inThreads = resolveOne(
+        query,
+        active.map((t) => ({ id: t.id, name: t.name ?? "", type: CHANNEL_TYPE_LABELS[t.type] ?? `type ${t.type}` }))
+      );
+      if ("match" in inThreads) {
+        const found = active.find((t) => t.id === inThreads.match.id);
+        if (found) return found;
+      }
+      const threadCandidates = "candidates" in inThreads ? inThreads.candidates : [];
+      if (threadCandidates.length > 0) {
+        throw new ToolProblem(fail(`Multiple threads match "${query}". Pick one by ID.`, { candidates: threadCandidates }));
+      }
+    }
+  }
   // Discord leaves channels the bot cannot view out of the channel list, so
   // "not found" may mean "hidden". Say so unless the bot is known to see
   // every channel.
@@ -662,7 +691,8 @@ export async function resolveChannel(
           "them, give the bot View Channel there."
         : " If it exists, it may be hidden from the bot: Discord leaves out channels the bot " +
           "cannot view.";
-  throw new ToolProblem(fail(`No channel matching "${query}" in this server.${hint}`));
+  const archivedHint = wantsThreads ? " An archived thread or forum post is found by its ID or link." : "";
+  throw new ToolProblem(fail(`No channel matching "${query}" in this server.${hint}${archivedHint}`));
 }
 
 export function memberDisplayName(member: APIGuildMember): string {
