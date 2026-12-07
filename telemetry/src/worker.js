@@ -84,6 +84,13 @@ export default {
     // Everything else is private. A failed check answers 404, like an
     // address that does not exist, and an unset STATS_TOKEN refuses all.
     if (request.method === 'GET' && url.pathname === `${BASE}/stats` && (await authorized(request, env))) {
+      // ?day=YYYY-MM-DD: every count kept for that one day, as stored, for
+      // a reader that keeps its own daily copy. Without it, as before.
+      if (url.searchParams.has('day')) {
+        const day = url.searchParams.get('day') ?? '';
+        if (!isDay(day)) return new Response('day must be YYYY-MM-DD', { status: 400 });
+        return Response.json(await oneDay(env.DB, day));
+      }
       return Response.json(await stats(env.DB, intParam(url, 'days', 30, 1, 400)));
     }
     return new Response('not found', { status: 404 });
@@ -323,6 +330,19 @@ async function authorized(request, env) {
 function intParam(url, name, fallback, min, max) {
   const n = Number(url.searchParams.get(name));
   return Number.isInteger(n) && n >= min && n <= max ? n : fallback;
+}
+
+// A real calendar day, written YYYY-MM-DD.
+function isDay(text) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const at = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === text;
+}
+
+// Every count kept for one day: { day, rows: [{ metric, key, n }] }.
+async function oneDay(db, day) {
+  const { results } = await db.prepare('SELECT metric, key, n FROM daily WHERE day = ?1 ORDER BY metric, key').bind(day).all();
+  return { day, rows: results.map(({ metric, key, n }) => ({ metric, key, n })) };
 }
 
 // The counts for the last `days` days: a line per day for the headline

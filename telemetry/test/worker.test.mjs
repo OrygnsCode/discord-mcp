@@ -220,6 +220,18 @@ try {
   res = await get("/discord-mcp/v1/stats?days=7", { authorization: "Bearer test-stats-token" });
   const body = await res.json();
   check(res.status === 200 && body.perDay[today].pings >= 4 && body.totals.tool["send_message|10-99"] >= 2 && body.totals.setup["fresh|completed"] === 1, "stats with the token: the counts");
+  // One day, as stored, for a reader that keeps its own daily copy.
+  res = await get(`/discord-mcp/v1/stats?day=${today}`, { authorization: "Bearer test-stats-token" });
+  const oneDayBody = await res.json();
+  const stored = (await db.prepare("SELECT COUNT(*) AS c FROM daily WHERE day = ?1").bind(today).first()).c;
+  const pingsRow = oneDayBody.rows?.find((r) => r.metric === "pings" && r.key === "");
+  check(res.status === 200 && oneDayBody.day === today && oneDayBody.rows.length === stored && pingsRow?.n === body.perDay[today].pings && oneDayBody.rows.every((r) => Object.keys(r).join() === "metric,key,n"), `stats for one day: every row kept for it, nothing else (${oneDayBody.rows?.length} of ${stored})`);
+  res = await get("/discord-mcp/v1/stats?day=2001-01-01", { authorization: "Bearer test-stats-token" });
+  check(res.status === 200 && (await res.json()).rows.length === 0, "stats for a day with nothing: no rows");
+  const badDays = ["2026-02-30", "26-12-01", "2026-12-01' OR 1=1", "", "today"];
+  const badAnswers = await Promise.all(badDays.map((d) => get(`/discord-mcp/v1/stats?day=${encodeURIComponent(d)}`, { authorization: "Bearer test-stats-token" })));
+  check(badAnswers.every((r) => r.status === 400), `stats for a day that is not a real YYYY-MM-DD: refused (${badAnswers.map((r) => r.status)})`);
+  check((await get(`/discord-mcp/v1/stats?day=${today}`)).status === 404, "stats for one day without the token: not found");
   check((await get("/discord-mcp/v1/ping")).status === 404 && (await get("/nothing")).status === 404 && (await send("/v1/ping", report())).status === 404 && (await send("/other/v1/ping", report())).status === 404, "anything else: not found");
   const closed = await start({});
   check((await closed.mf.dispatchFetch("http://localhost/discord-mcp/v1/stats", { headers: { authorization: "Bearer " } })).status === 404, "with no token set, stats stay closed");
