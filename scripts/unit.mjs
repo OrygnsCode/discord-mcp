@@ -4828,11 +4828,16 @@ try {
       x.permission_overwrites = [...x.permission_overwrites.filter((o) => o.id !== targetId), ...(next ? [{ id: targetId, ...next }] : [])];
     }
   }
-  function route(method, rawPath, body) {
+  function route(method, rawPath, body, query) {
     const p = rawPath.replace("%40me", "@me");
     let m;
     if (method !== "GET") writes.push({ method, path: p, body });
     if (method === "GET" && p === "/users/@me/guilds") return [{ id: G, name: "Fake Guild" }];
+    // Like Discord's member search: the start of a username, a display name or a nickname.
+    if (method === "GET" && p === `/guilds/${G}/members/search`) {
+      const q = String(query?.get?.("query") ?? "").toLowerCase();
+      return structuredClone(Object.values(state.members).filter((mem) => [mem.user?.username, mem.user?.global_name, mem.nick].some((n) => typeof n === "string" && n.toLowerCase().startsWith(q))));
+    }
     if (method === "GET" && p === "/users/@me") return { id: BOT, username: "bot", bot: true };
     if (method === "GET" && p === `/guilds/${G}`) return { id: G, name: "Fake Guild", owner_id: OWNER };
     if (method === "GET" && p === `/guilds/${G}/roles`) return structuredClone(state.roles);
@@ -4906,7 +4911,7 @@ try {
   }
   const TOKEN = "unit-grants-fake-token";
   const rest = getRestForToken(TOKEN);
-  rest.get = async (p) => route("GET", p);
+  rest.get = async (p, opts) => route("GET", p, undefined, opts?.query);
   rest.put = async (p, opts = {}) => route("PUT", p, opts.body);
   rest.patch = async (p, opts = {}) => route("PATCH", p, opts.body);
   rest.delete = async (p) => route("DELETE", p);
@@ -5079,6 +5084,14 @@ try {
   {
     const r = env(await call("set_channel_permissions", { channel: "staff", target: ALICE, allow: ["view_channel"] }));
     check(r.data.executed === false && r.summary.includes('Would let "Alice" see #staff.'), "set_channel_permissions: letting one member in is previewed too");
+  }
+  reset();
+  {
+    // "Bo" starts the role "Bot" and is the member Bob: asked, not guessed.
+    const loose = env(await call("set_channel_permissions", { channel: "staff", target: "Bo", allow: ["view_channel"] }));
+    check(loose.data.error_kind === "ambiguous" && /role "Bot"/.test(loose.summary) && /member/.test(loose.summary) && !state.channels.find((c) => c.name === "staff").permission_overwrites.some((o) => o.id === BOTROLE), `set_channel_permissions: a name that loosely fits a role and members is asked about, and nothing is set (${loose.summary})`);
+    const exact = env(await call("set_channel_permissions", { channel: "general", target: "Staff", allow: ["view_channel"] }));
+    check(/role "Staff"/.test(exact.summary) && exact.data.error_kind === undefined, `set_channel_permissions: a role's exact name is that role (${exact.summary})`);
   }
   reset();
   {

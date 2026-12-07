@@ -48,6 +48,7 @@ import {
   discordMemberPermissions,
   confirmTokenParam,
   reasonParam,
+  ToolProblem,
 } from "./common.js";
 
 // Standalone channel permission management: read, set, and clear
@@ -199,6 +200,43 @@ async function resolveOverwriteTarget(
     ref,
     roles.map((r) => ({ id: r.id, name: r.name, type: "role" }))
   );
+  // A role named exactly (or by ID, or @everyone) is that role. A role that
+  // only starts with or contains what was given does not win over a member:
+  // "Sam" is not the role "Samurai" when a member is called Sam, and when
+  // both fit, which one is meant is asked.
+  const wanted = ref.trim().replace(/^@(?!everyone$)/, "").toLowerCase();
+  const exactRole =
+    "match" in roleMatch &&
+    (roleMatch.match.id === ref.trim() || roleMatch.match.name.toLowerCase() === wanted || ref.trim() === "@everyone");
+  if ("match" in roleMatch && !exactRole) {
+    let member: Awaited<ReturnType<typeof resolveMember>> | undefined;
+    let severalMembers = false;
+    try {
+      member = await resolveMember(rest, guildId, ref);
+    } catch (err) {
+      member = undefined;
+      // Several members fit it too: it is no clearer a role than a member.
+      const text = err instanceof ToolProblem ? JSON.stringify(err.result.content) : "";
+      severalMembers = /candidates|More than one|Multiple|matches more than one/i.test(text);
+    }
+    if (severalMembers) {
+      throw new ToolProblem(
+        fail(
+          `"${ref}" fits the role ${quoted(roleMatch.match.name)} and more than one member. Give the role's full name or the member's ID.`,
+          { error_kind: "ambiguous" }
+        )
+      );
+    }
+    if (member?.user) {
+      throw new ToolProblem(
+        fail(
+          `"${ref}" could mean the role ${quoted(roleMatch.match.name)} or the member ${quoted(memberDisplayName(member))}. ` +
+            "Give the role's full name or the member's ID.",
+          { error_kind: "ambiguous", candidates: [{ id: roleMatch.match.id, name: roleMatch.match.name, type: "role" }, { id: member.user.id, name: memberDisplayName(member), type: "member" }] }
+        )
+      );
+    }
+  }
   if ("match" in roleMatch) {
     const id = roleMatch.match.id;
     const everyone = id === guildId;
