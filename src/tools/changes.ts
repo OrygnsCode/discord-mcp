@@ -60,16 +60,20 @@ export async function channelNow(
 
 // Saves one change. Never fails the tool that made it: the change already
 // happened, so a record that cannot be saved becomes a warning instead.
+// With a changeId, the record is saved under it, replacing an earlier save:
+// a long change saves as it goes, so one cut off partway can still be undone
+// as far as it got.
 export async function recordChange(
   rest: REST,
   guildId: string,
   tool: string,
-  entries: RecordEntry[]
+  entries: RecordEntry[],
+  changeId?: string
 ): Promise<{ changeId?: string; warning?: string }> {
   if (entries.length === 0) return {};
   try {
     const bot = await getBotUser(rest);
-    const saved = saveRecord({ guildId, botUserId: bot.id, createdAt: Date.now(), tool, entries });
+    const saved = saveRecord({ ...(changeId ? { buildId: changeId } : {}), guildId, botUserId: bot.id, createdAt: Date.now(), tool, entries: [...entries] });
     return { changeId: saved.buildId };
   } catch {
     return { warning: "This change could not be recorded, so undo_change cannot reverse it." };

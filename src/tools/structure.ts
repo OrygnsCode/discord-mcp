@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Routes, PermissionFlagsBits } from "discord-api-types/v10";
 import type {
   APIGuildChannel,
@@ -677,6 +677,7 @@ export function registerStructureTools(
         previewSummary:
           `Would ${action} the role ${quoted(targetRole.name)} ` +
           `${action === "assign" ? "to" : "from"} ${matched.length} member(s).` +
+          (hitCap ? " Only the first 3000 members were checked, so more may match; run it again afterwards for the rest." : "") +
           (hasGrants(grants)
             ? action === "assign"
               ? ` The role lets them ${grantPhrase(grants)}.`
@@ -696,10 +697,19 @@ export function registerStructureTools(
       let done = 0;
       let failedCount = 0;
       let firstFailure: string | undefined;
+      let stoppedEarly = false;
       // Only members whose roles actually changed are recorded, so undo never
-      // takes a role from someone who already had it.
+      // takes a role from someone who already had it. The record is saved as
+      // the run goes, under one id, so a run cut off partway can be undone as
+      // far as it got.
       const changedMembers: RecordEntry[] = [];
+      const changeId = randomBytes(8).toString("hex");
+      let savedAt = 0;
       for (const m of matched) {
+        if (changedMembers.length - savedAt >= 25) {
+          await recordChange(rest, guildId, "bulk_update_roles", changedMembers, changeId);
+          savedAt = changedMembers.length;
+        }
         if (!m.user) continue;
         const had = m.roles.includes(targetRole.id);
         try {
@@ -731,15 +741,28 @@ export function registerStructureTools(
           failedCount += 1;
           firstFailure ??= limited ?? (err instanceof Error ? err.message : String(err));
           if (limited) break;
+          // A refusal of the bot's own rights (a missing permission, the role
+          // now above it) fails every member the same way: stop, rather than
+          // send the rest only to be refused.
+          const status = (err as { status?: number }).status;
+          if (status === 403 || status === 401) {
+            stoppedEarly = true;
+            break;
+          }
         }
       }
 
-      const recorded = await recordChange(rest, guildId, "bulk_update_roles", changedMembers);
+      const recorded = await recordChange(rest, guildId, "bulk_update_roles", changedMembers, changeId);
       const notDone = matched.length - done;
       const summary =
         `${action === "assign" ? "Assigned" : "Removed"} ${quoted(targetRole.name)} ` +
         `${action === "assign" ? "to" : "from"} ${done} of ${matched.length} member(s).` +
-        (notDone > 0 ? ` ${notDone} were not changed; the first error was: ${firstFailure}` : "") +
+        (notDone > 0
+          ? stoppedEarly
+            ? ` Then Discord refused (${firstFailure}), which would refuse the rest the same way, so the other ${notDone} were not tried. ` +
+              "Check the bot's permissions and that the role is below its highest role, then run it again."
+            : ` ${notDone} were not changed; the first error was: ${firstFailure}`
+          : "") +
         undoNote(recorded);
       const data = { action, role: targetRole.name, affected: done, failed: notDone, ...changeData(recorded) };
       const notes = [...warnings, ...(recorded.warning ? [recorded.warning] : [])];

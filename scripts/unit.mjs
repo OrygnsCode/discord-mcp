@@ -5333,7 +5333,10 @@ try {
   {
     state.failRolesFor = ALICE;
     const { second } = await previewThenConfirm("bulk_update_roles", { action: "assign", role: "Helper" });
-    check(/of \d+ member\(s\)\. 1 were not changed; the first error was: Missing Permissions/.test(second.summary) && second.data.failed === 1 && !state.members[ALICE].roles.includes(HELPER), `bulk_update_roles: a member that failed is counted and said (${second.summary.slice(0, 140)})`);
+    // A refusal (403) is about the bot's own rights, which are the same for
+    // every member: the run stops there, says so, and counts the rest as not
+    // done rather than sending each of them to be refused.
+    check(/Then Discord refused \(Missing Permissions\), which would refuse the rest the same way/.test(second.summary) && second.data.failed >= 1 && second.data.failed === 4 - second.data.affected && !state.members[ALICE].roles.includes(HELPER), `bulk_update_roles: a refusal stops the run and is said, with what was not tried (${second.summary.slice(0, 160)})`);
     delete state.failRolesFor;
   }
 
