@@ -213,8 +213,12 @@ As with Codex, the token comes from the setup wizard's saved settings, or add
 
 Clients that only connect to remote MCP servers (over HTTP) cannot launch a
 local process. For these, run discord-mcp in HTTP mode and point the client at
-its URL with the bearer token. See [self-hosting.md](self-hosting.md) for
-running the HTTP transport with authentication.
+its URL with the bearer token, a static token set in `DISCORD_MCP_HTTP_TOKEN`.
+See [self-hosting.md](self-hosting.md) for running the HTTP transport with
+authentication.
+
+ChatGPT's connectors do not take a static bearer token, so ChatGPT cannot
+use this mode directly.
 
 ## Any other MCP client
 

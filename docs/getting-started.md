@@ -105,7 +105,9 @@ If you would rather not use the wizard:
 2. On that same Bot page, turn on all three Privileged Gateway Intents
    (Presence, Server Members, Message Content) and save. Below 10,000 users
    this needs no review.
-3. Put the token in a `.env` file next to the package:
+3. Put the token in a `.env` file. For an npx or global npm install it goes
+   in `.orygn/discord-mcp` in your user folder; in a source checkout, next to
+   `package.json`:
 
    ```
    DISCORD_TOKEN=your-token-here
@@ -133,8 +135,8 @@ If you would rather not use the wizard:
 | Variable | What it does |
 |---|---|
 | `DISCORD_TOKEN` | The bot token. Required for anything real. |
-| `DISCORD_MCP_GUILD` | Optional default server id so tools can omit the server. |
-| `DISCORD_MCP_SAFE_MODE` | Default on. Destructive tools preview and require a confirm token first. Set to `false` only for trusted automation. |
+| `DISCORD_MCP_GUILD` | Optional default server id so tools can omit the server. Unset, a bot in one server uses that one, and with several the tool asks which. |
+| `DISCORD_MCP_SAFE_MODE` | Default on. Destructive tools preview and require a confirm token first. Set to `false` (or `off`, `0`, `no`) only for trusted automation; any other value keeps it on. |
 | `DISCORD_MCP_CONFIRM` | `auto` (default) confirms destructive actions in a dialog when the app can show one, by the preview token otherwise. `token` always uses the token, for setups with nobody to answer a dialog. `dialog` refuses destructive actions in apps that cannot show one. |
 | `DISCORD_MCP_READ_ONLY` | Off by default. `true` loads only the 60 tools that change nothing, and scheduled messages wait for an install that may send them. |
 | `DISCORD_MCP_ALLOWED_SERVERS` | Optional. Server ids, separated by commas, that the tools may act in; every other server is refused. A default server, if set, must be one of them. |
@@ -145,7 +147,7 @@ If you would rather not use the wizard:
 | `DISCORD_MCP_FILES_DIR` | Optional. A folder whose images and sounds can be uploaded by file name: emoji, stickers, and soundboard sounds, role icons, the server icon and banner, and the bot's avatar and banner (the `_file` parameters). Off unless set; nothing else on this machine is read, a name that points outside the folder is refused, and a file counts only if its first bytes show an image or a sound. Message attachments still take links only. |
 | `DISCORD_MCP_GATEWAY` | Default on with a token: the bot shows online and live events work. `off` for REST only. |
 | `DISCORD_MCP_HOME` | Optional. One directory to hold `.env`, `bots.json`, and saved data. When set, it is the only place the token is read from. Defaults to the package root for a source checkout, `.orygn/discord-mcp` in your user folder for an installed copy. |
-| `DISCORD_MCP_DATA_DIR` | Where saved blueprints and scheduled messages live. Default: `.discord-mcp` next to the package for a source checkout, `.orygn/discord-mcp` in your user folder for an installed copy. |
+| `DISCORD_MCP_DATA_DIR` | Where saved blueprints and scheduled messages live. Default: a `.discord-mcp` folder inside `DISCORD_MCP_HOME` when that is set; otherwise `.discord-mcp` next to the package for a source checkout, `.orygn/discord-mcp` in your user folder for an installed copy. |
 | `DISCORD_MCP_PORT` | HTTP port, default 3414. |
 | `DISCORD_MCP_HTTP_HOST` | HTTP bind address, default 127.0.0.1. |
 | `DISCORD_MCP_HTTP_TOKEN` | Bearer token for the HTTP transport. Required to bind beyond localhost. |

@@ -115,8 +115,8 @@ makes carries a reason there too.
 
 > Run a setup check on my Discord bot.
 
-Token, intents, permissions, how this app confirms destructive actions, and
-the exact fix for anything wrong.
+Token, intents, the live connection, the default server, how this app
+confirms destructive actions, and the exact fix for anything wrong.
 
 ## An assistant that only reads
 

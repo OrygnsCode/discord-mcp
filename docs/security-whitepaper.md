@@ -34,8 +34,10 @@ tools act only in those, even if the bot is in others.
 
 ## The most important safeguard: a preview before anything destructive
 
-Every action that deletes, bans, kicks, prunes, or otherwise causes
-irreversible change runs through a confirmation gate. The first time such a
+Every action that deletes, bans, kicks, times out, prunes, acts on many
+members or messages at once, hands out power or access, or lowers a
+protection runs through a confirmation gate. Ordinary edits, such as
+changing a message's text, are not gated. The first time such a
 tool is called, it changes nothing. Instead it returns a preview of exactly
 what would happen and a one-time confirmation token. The action only
 executes when the call is repeated with that token, and the token works
@@ -125,10 +127,11 @@ discord-mcp can run as a local process (the common case) or as a networked
 service you host yourself. The networked version is strict by default: it
 refuses to start on a public network address without an authentication
 token, so a bot cannot be exposed to the internet by accident. With a token
-set, every request must present it, browser-based cross-site access is
-blocked, and the defenses against a class of attack called DNS rebinding
-are on. The container image runs as a non-root user and never contains the
-token.
+set, every request must present it. Browser-based cross-site access is
+blocked either way, and on your own machine without a token, requests
+addressed to any other host name are refused, a defense against a class of
+attack called DNS rebinding. The container image runs as a non-root user
+and never contains the token.
 
 ## What we do not claim
 
@@ -151,7 +154,7 @@ Please do not post an undisclosed vulnerability publicly. We will respond.
 ## The short version
 
 discord-mcp is a bot, bounded by the permissions you give it, that cannot act
-as you, stops every irreversible action at a preview first,
+as you, stops every destructive action at a preview first,
 suppresses spam by default, was audited against the industry standard for
 this exact kind of software by the security company that builds it, and
 keeps your token out of every place a token should never appear. Every

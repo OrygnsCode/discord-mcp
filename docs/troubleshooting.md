@@ -77,8 +77,10 @@ These apply only when you run more than one bot (see
   a member of the named server. Ask it to "list servers" to see the map of
   which bot reaches which server. If a server is not listed, no configured
   bot is in it; invite one, or check the name.
-- Ambiguous: if two of your bots share one server, name the bot to use (for
-  example "as the main bot") so discord-mcp does not have to guess.
+- Ambiguous: if two of your bots share one server, the bot named for it under
+  `servers` in `bots.json` handles it, otherwise the default bot. When neither
+  applies, the tool stops, names the bots, and gives the line to add (see
+  [Two bots in one server](multi-bot.md#two-bots-in-one-server)).
 - A bot is unreachable: if one bot's token was reset, only that bot stops
   working, and `list_servers` flags it. Run a setup check on that bot by
   name ("run a setup check on the test bot") to see what is wrong, then fix
@@ -101,7 +103,8 @@ grant it. Two frequent causes:
 Announcement and stage channels require the server to have the Community
 feature enabled (Server Settings, Enable Community). Forum channels work
 without it. You can enable Community through discord-mcp with the update_server
-tool, which also sets the channels Community requires.
+tool; it needs `rules_channel` and `public_updates_channel`, the two text
+channels Community requires.
 
 ## A destructive action did not happen
 
@@ -113,7 +116,8 @@ you tick the box. Otherwise your AI should show you the preview and ask
 before confirming. The same applies to changes that hand out power or
 access: giving someone moderator powers, letting someone see a private
 channel, or lifting a ban. If you want a tool to execute immediately without the
-gate in a trusted automated setup, set `DISCORD_MCP_SAFE_MODE=false`.
+gate in a trusted automated setup, set `DISCORD_MCP_SAFE_MODE=false` (or `off`,
+`0`, `no`).
 
 In Claude Desktop, a call can also be stopped before it reaches
 discord-mcp: if you declined Desktop's own prompt to run the tool, the AI
@@ -132,7 +136,10 @@ show the change.
   seconds. The get_rate_limit_status tool shows what has been happening.
 - Connection timeouts that mention a Cloudflare address are usually local
   network trouble between you and Discord, not discord-mcp or Discord itself.
-  Retrying the same call typically works.
+  A read can simply be tried again. A change is never sent twice on its own:
+  when its answer is lost, the result says it may or may not have gone
+  through, so check (list the channels, read the latest messages) before
+  trying again.
 
 ## Member pruning says the allowance is used up
 
@@ -140,6 +147,10 @@ Discord limits how often a server can run a real prune to a few times every
 several minutes. The preview count is not limited, so you can always check
 how many members would be removed; the execution simply needs to wait a few
 minutes between runs.
+
+If a prune got no answer in time, or its result never reached you, call
+prune_members again for a fresh preview. It shows the current count; 0 means
+the earlier prune went through.
 
 ## "Server disconnected" after it used to work
 

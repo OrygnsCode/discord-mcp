@@ -45,7 +45,7 @@ A member is matched on username, display name, and server nickname alike, and a 
 
 Parameters that take only an ID or a code are checked for shape before any request is made: a message ID or integration ID is 17 to 20 digits, a template or invite code is letters, digits, and dashes, and the tools that take one accept its link as well. A message can also be given by its link (Copy Message Link in Discord, or the `jump_link` the tools return) wherever its ID is wanted. That link names the channel too, so when it disagrees with the channel the call names, the call is refused before anything is sent and the refusal gives the link's channel; a message in a thread is in the thread, not in the parent channel. No request leaves with `.` or `..` as a path segment.
 
-`guild` is an optional parameter on every guild-scoped tool. If the server is configured with a default guild, it can be omitted.
+`guild` is an optional parameter on every guild-scoped tool. If the server is configured with a default guild, it can be omitted. With none configured, a bot in exactly one server uses that one (the first result of the session says so once); in none, the tool says how to add it, with the invite link; in several, it names them and asks for `guild`.
 
 When more than one bot is configured, each guild-scoped tool is routed to the bot that is a member of the named server; there is nothing extra to pass. The tools that act on a bot itself take an optional `bot` parameter, defaulting to the default bot: get_bot_info, run_setup_check, update_bot_profile, leave_server, and the four application command tools. No other tool has it. When two configured bots are in the same server, one handles it: the bot named for that server under `servers` in `bots.json`, otherwise the default bot when it is one of them. Every result from such a server says in `warnings` which bot ran and why, on failures too. When neither rule settles it the tool stops and gives the line to add. leave_server picks neither bot there and asks for `bot`. See [Multiple bots](multi-bot.md).
 
@@ -87,7 +87,7 @@ A tool is classified destructive (D = yes below) if it deletes content, removes 
 - What a preview or dialog names was named by someone else: a member's display name, a role, a thread, an event, a poll question, a message excerpt, a ban reason. Each goes in double quotes on one line, with control and invisible characters removed, its own double quotes turned into single ones, and a cut at 100 characters for a name (message text, poll questions, and ban reasons get more), so nothing a member wrote can read as part of the preview's sentence. A text, announcement, or forum channel is written `#name`; voice, stage, category, and thread names are quoted. A name with nothing visible in it shows as `"" (blank)`.
 - Safe mode can be disabled per deployment for trusted automation. With it off nothing below is asked, including the tools described as always confirmed.
 
-Six tools that are not destructive take `dry_run` too: send_message, create_channel, create_role, update_channel, update_server, and update_bot_profile. The tools gated only for what they grant (1.4b) or lower (1.4c) take a `confirm_token`, and no `dry_run` unless they are in that list.
+Twelve tools that are not destructive take `dry_run` too: send_message, create_channel, create_role, create_invite, update_channel, archive_channel, update_role, assign_role, remove_role, update_server, update_rules_screening, and update_bot_profile. The tools gated only for what they grant (1.4b) or lower (1.4c) take a `confirm_token`, and no `dry_run` unless they are in that list.
 
 ### 1.4b Power and access
 
@@ -149,7 +149,7 @@ When name resolution is ambiguous the tool returns an error envelope whose `data
 
 There is no opaque cursor and no general pagination. Eleven tools take a `limit`: `read_messages`, `search_members`, `get_role_members`, `get_audit_log`, `get_reactions`, `get_event_attendees`, and `get_recent_events` up to 100, `search_messages` up to 25, `list_changes` up to 50, and `list_members` and `list_bans` up to 1000. Four of them page: `read_messages` takes `before` and `list_bans` and `list_members` take `after`, each a Discord ID, and `search_messages` takes `offset`.
 
-A result that is only part of a list says so. Lists Discord itself pages are read to a stated ceiling: archived threads and forum posts up to 300, pinned messages up to 250, and a role's holders among the first 3,000 members. Everything else returns the full set for the guild, which is bounded by Discord's own limits (500 roles, 500 channels, 50 templates and so on).
+A result that is only part of a list says so. Lists Discord itself pages are read to a stated ceiling: archived threads and forum posts up to 300, pinned messages up to 250, and a role's holders among the first 3,000 members. Everything else returns the full set for the guild, which is bounded by Discord's own limits (250 roles, 500 channels, one template and so on).
 
 ### 1.7 Errors and preflight
 
@@ -159,7 +159,7 @@ Tools check the common causes of failure before calling Discord and return actio
 - Missing permission: names the exact permission. Most tools check the permission in their Requires cell before calling Discord; where one does not, Discord's refusal comes back reworded (see below).
 - Intents are not checked ahead of a call. `run_setup_check` reports them, and catch_up and forward_message say when a missing Message Content intent is the likely cause of what came back.
 
-A refusal from Discord (403) is reworded to say what is usually missing. Other errors are passed on as `Discord API error <status>: <Discord's message>`. Both keep the original code in `data.discord_error`.
+A refusal from Discord (403) is reworded to say what is usually missing, and points to explain_permissions where that tool is loaded. Discord's own temporary errors (5xx), timeouts, and lost connections are each said as such. A read that meets one is tried up to three times in all. A change is never sent again on its own, since Discord may have made it before the answer was lost; its result says so and asks for a check before trying again. Other errors are passed on as `Discord API error <status>: <Discord's message>`. All keep the original code in `data.discord_error`, and a failure whose kind is known says it in `data.error_kind`.
 
 ### 1.7b A parameter a tool does not have
 
@@ -177,7 +177,7 @@ A parameter that is not in a tool's schema is never dropped in silence. A call t
 
 Two layers, evaluated in order, after the install's own limit:
 
-0. Allowed servers: with `DISCORD_MCP_ALLOWED_SERVERS` set, a guild outside the list is refused before any request, however the call names it (name, id, or message link), and `list_servers` and `get_bot_info` leave it out. Changes that would show in every guild are refused too: a global slash command, and the bot's own profile. Unset, every guild the bot is in is reachable.
+0. Allowed servers: with `DISCORD_MCP_ALLOWED_SERVERS` set, a guild outside the list is refused before any request, however the call names it (name, id, or message link), and `list_servers` and `get_bot_info` leave it out. Changes that would show in every guild are refused too: a global slash command, the bot's own profile (`update_bot_profile` with scope everywhere), and its presence (`set_bot_presence`). Unset, every guild the bot is in is reachable.
 1. Discord permission: what the bot can physically do, per guild and channel. Listed in the Requires column below. "none" means any bot in the guild can do it.
 2. Gateway intents: privileged intents gate whole capability groups. Members intent gates member listing and search. Message Content intent gates reading and searching message bodies. Voice state is not a privileged intent and is always requested.
 
@@ -510,7 +510,7 @@ A picture given as a link is fetched by Discord, not by this server.
 | register_app_command | no | app owner | name, description, options[], guild, bot | Registers a slash command, or updates it in place when the name already exists. Guild commands appear immediately; global ones can take an hour and are rate limited per day. Required options are sent before optional ones, as Discord requires. Subcommands and subcommand groups are not supported. |
 | update_app_command | no | app owner | command, description, options[], guild, bot | Edits a command by name or ID. Sending options replaces the whole list. |
 | delete_app_command | yes | app owner | command, guild, bot | Unregisters a command. Registering it again restores it. |
-| set_bot_presence | no | none | status (online, idle, dnd, invisible), activity_text | Sets the bot's presence. The activity type is not selectable. |
+| set_bot_presence | no | none | status (online, idle, dnd, invisible), activity_text | Sets the bot's presence, which shows in every server the bot is in. The activity type is not selectable. Refused when `DISCORD_MCP_ALLOWED_SERVERS` is set (1.8). |
 | update_bot_profile | no | none; Change Nickname for a server nickname | scope (server, everywhere), guild, bot, nickname, username, avatar_url or avatar_file, banner_url or banner_file, bio, dry_run | How the bot looks. Per server (the default, Discord's Modify Current Member since September 2025): nickname, avatar, banner, and bio in that server only. Everywhere: username, avatar, and banner. `none` removes a server-only one, so the global one shows again. An avatar or banner being replaced is saved to the data folder's `replaced-images` first, since Discord stops serving it once replaced. Discord's limits on avatar changes and on username changes (about two an hour) are reported in words. |
 | leave_server | yes | none | guild (required), bot, confirm_token | The bot leaves a server; when two configured bots are in it, `bot` says which. Confirmed whenever safe mode is on; never falls back to the default server. The preview gives the member count, says the bot can only return through a new invite, and says how many scheduled messages for that server will be cancelled, since they could never be delivered. A server the bot owns is refused. |
 | get_bot_info | no | none | bot (optional) | Application info, guild count, enabled intents, the gateway state, and this server's version. The first diagnostics stop. Pass bot to inspect a specific bot when several are configured. |

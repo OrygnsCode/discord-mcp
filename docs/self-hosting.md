@@ -28,9 +28,10 @@ should understand them:
 - With a token set, every request to `/mcp` must send
   `Authorization: Bearer <token>`. The comparison is constant time.
 - Requests that carry a browser `Origin` header are rejected unless the
-  origin is in `DISCORD_MCP_HTTP_ORIGINS`. In localhost mode the `Host` header
-  is validated too. Together these close the DNS-rebinding path that lets a
-  web page reach a service on your machine.
+  origin is in `DISCORD_MCP_HTTP_ORIGINS`. Bound to localhost without
+  `DISCORD_MCP_HTTP_TOKEN`, the `Host` header must also be a loopback name.
+  Together these close the DNS-rebinding path that lets a web page reach a
+  service on your machine.
 - Open subscription streams and request body size are capped.
 
 When you serve beyond localhost, always set a strong `DISCORD_MCP_HTTP_TOKEN`
@@ -73,8 +74,9 @@ docker compose up -d
 
 Saved blueprints and scheduled messages are stored as JSON files under the
 data directory, which can be moved with `DISCORD_MCP_DATA_DIR`. The default
-is a `.discord-mcp` folder next to the package for a source checkout, or
-`.orygn/discord-mcp` in the user folder for an installed copy. In the image it
+is a `.discord-mcp` folder inside `DISCORD_MCP_HOME` when that is set;
+otherwise a `.discord-mcp` folder next to the package for a source checkout,
+or `.orygn/discord-mcp` in the user folder for an installed copy. In the image it
 is `/app/.discord-mcp`, which also holds build plans and the change records
 undo works from. It survives a container restart but not a new container from
 an updated image, so mount a volume there to keep it; `compose.yaml` does.
