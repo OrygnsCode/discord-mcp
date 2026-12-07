@@ -12,7 +12,17 @@ import type { ServerConfig } from "../config.js";
 import { gateDestructive } from "../safety.js";
 import { ok, fail } from "../envelope.js";
 import { settingSource } from "../settings.js";
-import { enter, enterBot, guarded, guildParam, botParam, ToolProblem, confirmTokenParam, dryRunParam } from "./common.js";
+import { enter, enterBot, guarded, botParam, ToolProblem, confirmTokenParam, dryRunParam } from "./common.js";
+
+// Here, unlike every other tool, leaving the server out does not mean the
+// default server: it means a global command.
+const commandGuildParam = z
+  .string()
+  .optional()
+  .describe(
+    "Server name or ID, for that server's own commands (they appear at once). Leave it out for a global command, " +
+      "which shows in every server the bot is in and can take up to an hour to appear."
+  );
 
 // Slash commands belong to the Discord application, not to a server, so these
 // tools authorise on owning the application rather than on a guild permission.
@@ -165,7 +175,7 @@ export function registerAppCommandTools(server: McpServer, config: ServerConfig)
         "guild for the global set, or pass a guild for that server's set. " +
         "Guild commands and global commands are separate lists; a name can " +
         "exist in both.",
-      inputSchema: { guild: guildParam, bot: botParam },
+      inputSchema: { guild: commandGuildParam, bot: botParam },
       annotations: { readOnlyHint: true },
     },
     guarded(async ({ guild, bot }) => {
@@ -200,7 +210,7 @@ export function registerAppCommandTools(server: McpServer, config: ServerConfig)
           .describe("Command name without the slash, lowercase, no spaces."),
         description: z.string().describe("Shown to users in the command picker."),
         options: z.array(optionSchema).optional().describe("Arguments the command takes."),
-        guild: guildParam,
+        guild: commandGuildParam,
         bot: botParam,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
@@ -237,7 +247,7 @@ export function registerAppCommandTools(server: McpServer, config: ServerConfig)
           .array(optionSchema)
           .optional()
           .describe("Replacement option list, replacing the existing one entirely."),
-        guild: guildParam,
+        guild: commandGuildParam,
         bot: botParam,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
@@ -277,7 +287,7 @@ export function registerAppCommandTools(server: McpServer, config: ServerConfig)
         "removes it.",
       inputSchema: {
         command: z.string().describe("Command name or ID."),
-        guild: guildParam,
+        guild: commandGuildParam,
         bot: botParam,
         dry_run: dryRunParam,
         confirm_token: confirmTokenParam,

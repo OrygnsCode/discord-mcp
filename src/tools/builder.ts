@@ -232,7 +232,7 @@ export function registerBuilderTools(
         `${REFERENCE_LAYOUTS.length} reference layouts available.`,
         {
           layouts: REFERENCE_LAYOUTS.map((l) => ({
-            id: l.id,
+            layout_id: l.id,
             title: l.title,
             audience: l.audience,
           })),

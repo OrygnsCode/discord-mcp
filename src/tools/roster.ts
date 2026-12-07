@@ -35,7 +35,8 @@ export function registerRosterTools(
         "Every server your bots are in, each labeled with which bot reaches " +
         "it, with approximate member counts. A server more than one of your " +
         "bots is in appears once per bot, with handles_server marking the " +
-        "one that tools run as there. Use get_server_overview for one " +
+        "one that tools run as there, and default_server marks the one a " +
+        "call without guild goes to. Use get_server_overview for one " +
         "server's full detail.",
       annotations: { readOnlyHint: true },
     },
@@ -101,6 +102,10 @@ export function registerRosterTools(
         }
         return { ...s, handles_server: chosen?.botName === s.bot };
       });
+      // The server a call without guild goes to: the configured default, or
+      // when none is set and there is only one, that one (enter() does the same).
+      const defaultServer = config.defaultGuild ?? (botsIn.size === 1 ? [...botsIn.keys()][0] : undefined);
+      const marked = listed.map((s) => (s.id === defaultServer ? { ...s, default_server: true } : s));
       const uniqueServers = botsIn.size;
       const unreachable = perBot
         .filter((p) => !p.reachable)
@@ -130,7 +135,7 @@ export function registerRosterTools(
           reachable:
             perBot.find((p) => p.bot.name === b.name)?.reachable ?? false,
         })),
-        servers: listed,
+        servers: marked,
         ...(unreachable.length ? { unreachable } : {}),
         ...(outsideIds.size ? { not_allowed_here: outsideIds.size } : {}),
       }, sharedNotes);
