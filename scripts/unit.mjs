@@ -179,6 +179,12 @@ const unsafe = gateDestructive({ ...gateArgs });
 check(unsafe === null, "safe mode off executes immediately");
 const unsafeDry = gateDestructive({ ...gateArgs, dryRun: true });
 check(unsafeDry !== null, "dry run still previews with safe mode off");
+{
+  const { safeModeEnabled } = await import("../dist/safety.js");
+  const offWords = ["false", "FALSE", " off ", "0", "no"].filter((w) => { process.env.DISCORD_MCP_SAFE_MODE = w; return safeModeEnabled(); });
+  const onWords = ["true", "on", "1", "yes", "", "flase", "disabled"].filter((w) => { process.env.DISCORD_MCP_SAFE_MODE = w; return !safeModeEnabled(); });
+  check(offWords.length === 0 && onWords.length === 0, `safe mode: false, off, 0 and no switch it off; anything else, a typo included, keeps it on (${[...offWords, ...onWords].join(", ") || "all as expected"})`);
+}
 delete process.env.DISCORD_MCP_SAFE_MODE;
 check(envelopeOf(first).data.confirmed_by === "token", "without an app scope the token alone confirms");
 check(/get their answer before calling again/.test(envelopeOf(first).summary), "the token preview tells the model to ask the user first");
@@ -5642,7 +5648,7 @@ try {
   check(inline.ok && inline.value.summary.map((s) => s.content_type).join() === "text/markdown,text/plain,image/png,image/png" && inline.value.files[0].data.toString() === "# Notes\nhello" && inline.value.files[3].data.equals(png) && inline.value.attachments[2].description === "a chart", "files: with its type, its bytes as given, and its alt text");
   const both = await prepareFiles([{ url: "https://example.com/a.png", text: "x" }]);
   const none = await prepareFiles([{ filename: "a.txt" }]);
-  check(!both.ok && /exactly one of url, text, or data, not several/.test(both.error) && !none.ok && /^File 1 needs exactly one of url, text, or data\. Nothing was sent\.$/.test(none.error), "files: exactly one of url, text, or data, or nothing is sent");
+  check(!both.ok && /exactly one of url, text, or data, not several/.test(both.error) && !none.ok && /^File 1 needs exactly one of url, text, or data\.$/.test(none.error), "files: exactly one of url, text, or data, or nothing is sent");
   const badData = await prepareFiles([{ text: "ok" }, { data: "%%%" }]);
   check(!badData.ok && /^File 2's data is not base64/.test(badData.error), "files: bad base64 names the file, and nothing is sent");
   const emptyText = await prepareFiles([{ text: "" }]);
@@ -6960,6 +6966,10 @@ try {
   delete process.env.DISCORD_MCP_SAFE_MODE;
   check(!r.isError && guild.verification_level === 0 && r.data.executed === undefined, "update_server: with safe mode off nothing is asked");
 
+  reset();
+  r = await call("update_server", { community: true, rules_channel: "general", public_updates_channel: "general", verification_level: "none" });
+  check(r.isError && /needs at least low verification, so verification_level cannot be none when enabling Community/.test(r.summary) && writes.length === 0, `update_server: enabling Community with verification none is refused, as the other required settings are (${r.summary})`);
+
   // ---- system messages ----
   reset();
   guild.system_channel_flags = 0;
@@ -7006,6 +7016,12 @@ try {
   check(r.summary === "Rules screening is off; 3 rules are saved for when it is turned on.", `rules screening: off with rules saved is said (${r.summary})`);
   const { z } = await import("zod");
   const ruleSchema = z.object(tools.update_rules_screening.def.inputSchema);
+  {
+    const limited = {};
+    registerSettingsTools({ registerTool(name, def, cb) { limited[name] = { def, cb }; } }, { ...config, allowedServers: new Set([G]) });
+    const x = await limited.set_bot_presence.cb({ status: "idle", activity_text: "hi" });
+    check(x.isError && /presence shows in every server it is in, and this install may act only in the servers in/.test(JSON.parse(x.content[0].text).summary), "set_bot_presence: refused when this install may act only in some servers, as the bot's profile is");
+  }
   check(!ruleSchema.safeParse({ rules: Array(17).fill("r") }).success && ruleSchema.safeParse({ rules: Array(16).fill("r") }).success && !ruleSchema.safeParse({ rules: ["x".repeat(301)] }).success && !ruleSchema.safeParse({ rules: ["   "] }).success && !ruleSchema.safeParse({ description: "d".repeat(301) }).success, "rules screening: Discord's limits, as measured, are checked first (16 rules, 300 characters, no empty rule)");
 
   if (savedData === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
@@ -11198,6 +11214,22 @@ try {
     ["Discord refused access (403). The bot is missing a permission for this, or cannot see the channel. Check the bot's role and the channel's permission overrides.", { discord_error: { code: 50001, status: 403 } }, "permission"],
     ["Could not reach Discord: the connection timed out at the network level before any API was involved. This is usually transient local network or routing trouble; retrying the same call typically works.", { network_error: true }, "network"],
     ["Discord rejected the bot token (401). Reset it in the Developer Portal and update DISCORD_TOKEN.", {}, "no_token"],
+    // Refusals written as sentences.
+    ["The exported structure failed blueprint validation, which is a bug worth reporting.", {}, "internal"],
+    ["Discord did not answer the prune within 15 seconds, so whether it ran is not known.", {}, "timeout"],
+    ["That message was sent by Ann, not the bot. Discord only allows editing your own messages.", {}, "permission"],
+    ["The bot's presence shows in every server it is in, and this install may act only in the servers in DISCORD_MCP_ALLOWED_SERVERS. Nothing was changed.", {}, "permission"],
+    ["Ban not allowed.", {}, "permission"],
+    ["Scheduled message abc was already sent or cancelled.", {}, "not_found"],
+    ['Nothing was deleted: 1 of the 2 names did not pick out one sticker. No single sticker matches "x".', {}, "not_found"],
+    ["Nothing was uploaded: 1 of the 2 pictures could not be used. x", {}, "file"],
+    ["Voice and stage channels have no topic.", {}, "validation"],
+    ["Keyword rules need keywords or regex_patterns.", {}, "validation"],
+    ["unban_member needs a user ID. Find it with list_bans.", {}, "validation"],
+    ["A Community server has to scan everyone's media, so explicit_media_filter can only be all_members when enabling Community. Nothing was changed.", {}, "validation"],
+    ["An undo of change ab12 is already running, so this call changed nothing. Wait for it to finish, then check list_changes.", {}, "validation"],
+    ["The forward failed: Missing Access. The note posted ahead of it was removed.", {}, "permission"],
+    ["The forward failed: something odd.", {}, "discord_error"],
   ];
   for (const [summary, data, want] of seen) check(cls(summary, data) === want, `usage: "${summary.slice(0, 60)}..." counts as ${want} (${cls(summary, data)})`);
   check(ERROR_CLASSES.length === new Set(ERROR_CLASSES).size && seen.every(([, , want]) => ERROR_CLASSES.includes(want)), "usage: every class used is one the list has");

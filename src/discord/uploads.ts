@@ -160,7 +160,7 @@ export async function prepareFiles(inputs: FileInput[]): Promise<{ ok: true; val
   for (const [i, input] of inputs.entries()) {
     const given = [input.url, input.text, input.data].filter((v) => v !== undefined).length;
     if (given !== 1) {
-      return { ok: false, error: `File ${i + 1} needs exactly one of url, text, or data${given > 1 ? ", not several" : ""}. Nothing was sent.` };
+      return { ok: false, error: `File ${i + 1} needs exactly one of url, text, or data${given > 1 ? ", not several" : ""}.` };
     }
     let got: { data: Buffer; contentType: string; name: string };
     if (input.url !== undefined) {
@@ -170,13 +170,13 @@ export async function prepareFiles(inputs: FileInput[]): Promise<{ ok: true; val
     } else if (input.text !== undefined) {
       const data = Buffer.from(input.text, "utf8");
       if (data.length > MAX_INLINE_BYTES) {
-        return { ok: false, error: `File ${i + 1}'s text is over ${MAX_INLINE_BYTES / 1024} KiB; give a URL for a file this size. Nothing was sent.` };
+        return { ok: false, error: `File ${i + 1}'s text is over ${MAX_INLINE_BYTES / 1024} KiB; give a URL for a file this size.` };
       }
       const contentType = typeFromName(input.filename) || "text/plain";
       got = { data, contentType, name: fileNameFor(input.filename ?? "file.txt", "", contentType) };
     } else {
       const decoded = decodeBase64(input.data!);
-      if (!decoded.ok) return { ok: false, error: `File ${i + 1}'s data ${decoded.error}. Nothing was sent.` };
+      if (!decoded.ok) return { ok: false, error: `File ${i + 1}'s data ${decoded.error}.` };
       const contentType = decoded.contentType || typeFromName(input.filename);
       got = { data: decoded.data, contentType, name: fileNameFor(input.filename, "", contentType) };
     }

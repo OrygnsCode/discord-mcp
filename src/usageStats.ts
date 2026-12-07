@@ -145,6 +145,14 @@ export function errorClass(summary: string, data: unknown): ErrorClass {
   if (/Missing (?:Access|Permissions)|refused access|permission|not allowed to|cannot (?:manage|edit|assign|kick|ban)/i.test(summary)) return "permission";
   if (/Multiple \w+ match|More than one|matches more than one|Several \w+ match|^\d+ \w+ match /i.test(summary) || (/No single/.test(summary) && Array.isArray(d.candidates) && d.candidates.length > 1)) return "ambiguous";
   if (/No (?:single |configured )?\w*.{0,40}match|not found|Unknown \w+|does not exist|no longer exists|is not one of the servers|^There is no|^No (?:layout|template|staged plan|change|integration|subscription|scheduled message|bot) |is not banned|has no poll|Could not load member|disappeared mid-call|in this server has the ID|already been undone|Nothing is left to undo|(?:is|are) not among the items/i.test(summary)) return "not_found";
+  // Refusals written as sentences, sorted by what they say.
+  if (/bug worth reporting|^Internal error/.test(summary)) return "internal";
+  if (/did not answer .* within \d+ seconds/.test(summary)) return "timeout";
+  if (/\bnot allowed\.$|only allows editing your own|owned by another application|require Administrator|may act only in the servers in|has no role in this server|direct messages closed|^Only the poll's creator/.test(summary)) return "permission";
+  if (/already sent or cancelled|could not be read|has no public preview|has since been deleted|^Could not load the|did not pick out one/.test(summary)) return "not_found";
+  if (/pictures? could not be used/.test(summary)) return "file";
+  if (/can only be \w+ when|ha(?:s|ve) no topic|a file shows only where|gives people already on the server powers|is always public|rules need (?:keywords|presets)|use Discord's own word lists|carry a keyword list|needs a user ID|needs a channel to look under|has nothing in it|grants nothing|belong to one server|is the same in every server|is a thread in a text channel|have no private threads|^Clone categories with|mark a file as a spoiler|characters of text, and Discord allows|^Only (?:a|an) \w+ event can be|is a system notice|crossposted from an announcement|sent as a Components V2 layout|arrive over the default bot's connection|Nothing was revoked\. To revoke it|^Enabling Community needs|is already running, so this call changed nothing/.test(summary)) return "validation";
+  if (/^The forward failed|^Build halted at step|did not confirm that/.test(summary)) return "discord_error";
   const code = typeof d.discord_error?.code === "number" ? d.discord_error.code : undefined;
   const status = typeof d.discord_error?.status === "number" ? d.discord_error.status : undefined;
   if (status === 401) return "no_token";

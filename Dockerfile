@@ -6,6 +6,7 @@
 # Only the bind address is set here. The port is left to the server's own
 # default (3414), so an override under either the current DISCORD_MCP_PORT
 # or the pre-2.0 OMNICORD_PORT name still takes effect.
+# The health check reads the same names, so it asks the port in use.
 
 FROM node:24-alpine AS build
 WORKDIR /app
@@ -31,5 +32,5 @@ RUN mkdir -p /app/.discord-mcp && chown discord-mcp:discord-mcp /app/.discord-mc
 USER discord-mcp
 EXPOSE 3414
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-  CMD wget -qO- http://127.0.0.1:3414/healthz || exit 1
+  CMD wget -qO- "http://127.0.0.1:${DISCORD_MCP_PORT:-${OMNICORD_PORT:-3414}}/healthz" || exit 1
 CMD ["node", "dist/index.js", "--http"]

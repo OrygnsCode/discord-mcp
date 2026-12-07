@@ -17,6 +17,7 @@ import { channelLabel, grantLines, grantPhrase, grantsForGivingRoles, grantsKey,
 import { CONFIRM_STEPS, loadScene } from "./grantGate.js";
 import { changeData, recordChange, undoNote } from "./changes.js";
 import { ok, fail } from "../envelope.js";
+import { settingSource } from "../settings.js";
 import { IMAGE_TYPES, loadAsset, savedImageBefore, toDataUri } from "../discord/images.js";
 import { templateCode } from "../builder/template.js";
 
@@ -359,6 +360,13 @@ export function registerSettingsTools(
             return fail(
               "A Community server has to notify on mentions only by default, so default_notifications can only be " +
                 "only_mentions when enabling Community. Nothing was changed."
+            );
+          }
+          if (verification_level === "none") {
+            return fail(
+              "A Community server needs at least low verification, so verification_level cannot be none when " +
+                "enabling Community. Nothing was changed.",
+              { error_kind: "validation" }
             );
           }
           const rules = await resolveChannel(rest, guildId, rules_channel, [0]);
@@ -1489,8 +1497,8 @@ export function registerSettingsTools(
     {
       title: "Set bot presence",
       description:
-        "Change the bot's status dot and custom status text. Needs the " +
-        "gateway connection this server keeps by default.",
+        "Change the bot's status dot and custom status text, which show in every server the bot is in. Needs " +
+        "the gateway connection this server keeps by default.",
       inputSchema: {
         status: z.enum(["online", "idle", "dnd", "invisible"]).describe("online, idle, dnd (do not disturb), or invisible (shows as offline)."),
         activity_text: z.string().max(128).optional()
@@ -1499,11 +1507,19 @@ export function registerSettingsTools(
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
     guarded(async ({ status, activity_text }) => {
+      // Like the bot's own profile, its presence shows everywhere it is.
+      if (config.allowedServers) {
+        return fail(
+          "The bot's presence shows in every server it is in, and this install may act only in the servers in " +
+            `${settingSource("ALLOWED_SERVERS")}. Nothing was changed.`,
+          { error_kind: "permission" }
+        );
+      }
       const problem = await setPresence({ status, activityText: activity_text });
       if (problem) return fail(problem);
       return ok(
         `Presence set to ${status}` +
-          (activity_text ? ` with status "${activity_text}"` : "") +
+          (activity_text ? ` with status ${quoted(activity_text, 128)}` : "") +
           ".",
         { status, activity_text: activity_text ?? null }
       );

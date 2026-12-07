@@ -858,6 +858,7 @@ export function registerModerationTools(
 
       const result = (await rest.put(Routes.guildIncidentActions(guildId), {
         body,
+        reason: "Raid protection set via discord-mcp",
       })) as APIIncidentsData;
 
       // The PUT response omits Discord's detection fields, so keep them from

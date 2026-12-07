@@ -62,8 +62,11 @@ interface PendingDialog extends PendingConfirmation {
 const pending = new Map<string, PendingConfirmation>();
 const dialogs = new Map<string, PendingDialog>();
 
+// Off only when switched off in so many words, the same words every other
+// switch takes; anything else, a typo included, keeps it on.
 export function safeModeEnabled(): boolean {
-  return setting("SAFE_MODE")?.toLowerCase() !== "false";
+  const value = setting("SAFE_MODE")?.trim().toLowerCase();
+  return !(value === "false" || value === "0" || value === "off" || value === "no");
 }
 
 export type ConfirmMode = "auto" | "token" | "dialog";

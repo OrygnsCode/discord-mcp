@@ -1238,11 +1238,12 @@ export function registerManageTools(
       const clean = status.trim();
       await rest.put(`/channels/${target.id}/voice-status`, {
         body: { status: clean.length ? clean : null },
+        reason: "Voice status set via discord-mcp",
       });
 
       return ok(
         clean.length
-          ? `Set the status of ${channelLabel(target)} to "${clean}".`
+          ? `Set the status of ${channelLabel(target)} to ${quoted(clean, 500)}.`
           : `Cleared the status of ${channelLabel(target)}.`,
         {
           channel: { id: target.id, name: target.name },

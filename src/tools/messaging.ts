@@ -333,7 +333,7 @@ export function registerMessagingTools(
       }
       const ids = planned.map((m) => m.id);
       if (ids.length === 1) {
-        await rest.delete(Routes.channelMessage(target.id, ids[0]));
+        await rest.delete(Routes.channelMessage(target.id, ids[0]), { reason: "Bulk delete via discord-mcp" });
       } else {
         await rest.post(Routes.channelBulkDelete(target.id), {
           body: { messages: ids },
