@@ -1465,6 +1465,38 @@ check(getRestForToken("aaa") !== getRestForToken("bbb"), "different tokens retur
   check(many?.data?.error_kind === "no_server" && many.data.servers.length === 2 && /"Gaming" \(111\)/.test(many.summary) && /Pass guild/.test(many.summary), `only server: several servers are listed to choose from (${many?.summary})`);
 }
 
+// Pings: every tool that posts text takes the same mentions setting, none by
+// default.
+{
+  const { allowedMentions, MENTION_MODE_NAMES } = await import("../dist/discord/mentions.js");
+  check(allowedMentions(undefined).parse.length === 0 && allowedMentions("everything").parse.join() === "users,roles,everyone" && allowedMentions("none", true).replied_user === false && allowedMentions("users", true).replied_user === true && allowedMentions("users").replied_user === undefined, "mentions: none by default; a reply pings its author only when some mentions may");
+  const { buildServer } = await import("../dist/server.js");
+  const { selectToolsets } = await import("../dist/toolsets.js");
+  const tools = buildServer({ bots: [{ name: "default", token: "unit-mentions-token", isDefault: true }], token: "unit-mentions-token", toolsets: selectToolsets(undefined) })._registeredTools;
+  const posting = ["send_message", "schedule_message", "create_forum_post", "reply_to_forum_post", "send_webhook_message", "create_poll"];
+  const lacking = posting.filter((n) => {
+    const props = tools[n]?.inputSchema?.["~standard"]?.jsonSchema?.input({ target: "draft-2020-12" })?.properties ?? {};
+    return !("mentions" in props);
+  });
+  check(MENTION_MODE_NAMES.join() === "none,users,roles_and_users,everything" && lacking.length === 0, `mentions: every tool that posts text takes the setting (lacking: ${lacking.join(", ") || "none"})`);
+}
+
+// Time zones: a time without an offset is the local clock in the zone, and
+// a repeat keeps its local time across a daylight-saving change.
+{
+  const tz = await import("../dist/timezones.js");
+  const CHI = "America/Chicago";
+  check(tz.isTimeZone(CHI) && tz.isTimeZone("UTC") && !tz.isTimeZone("Not/AZone") && !tz.isTimeZone("Chicago"), "time zones: IANA names are told from anything else");
+  check(tz.hasOffset("2026-07-01T17:00:00Z") && tz.hasOffset("2026-07-01T17:00:00-05:00") && tz.hasOffset("2026-07-01T17:00+0200") && !tz.hasOffset("2026-07-01T17:00"), "time zones: an offset or Z is recognized");
+  // US daylight saving starts 2026-03-08: 9:00 in Chicago is 15:00Z the day before, 14:00Z that day.
+  check(new Date(tz.parseInZone("2026-03-07T09:00", CHI)).toISOString() === "2026-03-07T15:00:00.000Z" && new Date(tz.parseInZone("2026-03-08T09:00", CHI)).toISOString() === "2026-03-08T14:00:00.000Z", "time zones: a local time is read in its zone, on either side of a change");
+  check(new Date(tz.parseInZone("2026-03-08T09:00:00Z", CHI)).toISOString() === "2026-03-08T09:00:00.000Z" && new Date(tz.parseInZone("2026-12-25", "Europe/Berlin")).toISOString() === "2026-12-24T23:00:00.000Z", "time zones: an offset wins over the zone, and a date alone is local midnight");
+  const sat = Date.parse("2026-03-07T15:00:00Z");
+  check(new Date(tz.nextRepeat(sat, 1, CHI, sat)).toISOString() === "2026-03-08T14:00:00.000Z" && new Date(tz.nextRepeat(sat, 1, undefined, sat)).toISOString() === "2026-03-08T15:00:00.000Z", "time zones: a daily repeat stays at 9:00 local across the change (one from before 2.3.0 keeps its fixed step)");
+  check(new Date(tz.nextRepeat(sat, 7, CHI, sat + 20 * 86_400_000)).toISOString() === "2026-03-28T14:00:00.000Z", "time zones: missed repeats are skipped to the next one after now");
+  check(tz.showIn(CHI, Date.parse("2026-03-08T14:00:00Z")) === "2026-03-08 09:00 America/Chicago" && typeof tz.hostTimeZone() === "string", "time zones: a time is shown in the zone it is meant in");
+}
+
 // Moving channels: whole-group order (no ties left for Discord to break by
 // ID) and the permissions a channel has in its new category.
 {
@@ -2743,6 +2775,27 @@ try {
     check(cancelSchedule(busy.id) === true, "scheduler: cancelling one that is being sent is accepted");
     completeClaim(held.schedule, held.claim);
     check(files().length === 0, "scheduler: and the repeat does not come back once that send finishes");
+
+    // Since 2.3.0: a message found more than an hour late is not sent, each
+    // send carries a nonce (Discord keeps only one message per nonce), and
+    // pings follow the mentions it was scheduled with.
+    const bodies = [];
+    getRestForToken("unit-sched-one").post = async (route, opts) => { bodies.push(opts.body); posted.one.push(`${route} ${opts.body.content}`); return {}; };
+    const hoursAgo = (h) => new Date(Date.now() - h * 3_600_000);
+    const lateOne = saveSchedule({ ...base, content: "too late", sendAt: hoursAgo(2), repeat: "none", bot: "one" });
+    const lateDaily = saveSchedule({ ...base, content: "late daily", sendAt: hoursAgo(2), repeat: "daily", bot: "one", timezone: "UTC" });
+    const onTime = saveSchedule({ ...base, content: "on time", sendAt: new Date(Date.now() - 5 * 60_000), repeat: "none", bot: "one", mentions: "users" });
+    await sched.tick(cfg);
+    check(!bodies.some((b) => b.content === "too late" || b.content === "late daily"), "scheduler: a message found more than an hour late is not sent");
+    check(/^Not sent: it was due/.test(getSchedule(lateOne.id)?.failed ?? ""), `scheduler: a one-shot that late is listed as missed, with why (${getSchedule(lateOne.id)?.failed})`);
+    const movedOn = getSchedule(lateDaily.id);
+    check(movedOn !== undefined && Date.parse(movedOn.send_at) > Date.now() && movedOn.missed_at !== undefined, "scheduler: a repeat that late moves on to its next time, noting the one it missed");
+    const sentOnTime = bodies.find((b) => b.content === "on time");
+    check(sentOnTime?.enforce_nonce === true && /^[0-9a-f]{25}$/.test(sentOnTime.nonce) && sentOnTime.allowed_mentions.parse.join() === "users" && getSchedule(onTime.id) === undefined, "scheduler: a message a few minutes late is sent, with a nonce and the pings it was scheduled with");
+    const { sendNonce } = await import("../dist/scheduler.js");
+    check(sendNonce({ id: "a1", send_at: "2026-01-01T00:00:00.000Z" }) === sendNonce({ id: "a1", send_at: "2026-01-01T00:00:00.000Z" }) && sendNonce({ id: "a1", send_at: "2026-01-02T00:00:00.000Z" }) !== sendNonce({ id: "a1", send_at: "2026-01-01T00:00:00.000Z" }), "scheduler: every try of one occurrence has the same nonce, the next occurrence another");
+    cancelSchedule(lateOne.id);
+    cancelSchedule(lateDaily.id);
     check(cancelSchedule("0000000000000000") === false && getSchedule("../../etc/passwd") === undefined, "scheduler: unknown and malformed ids find nothing");
   } finally {
     if (savedDataDir === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
@@ -5883,16 +5936,16 @@ try {
     const DAY = 86_400_000;
     const ago = (ms) => new Date(Date.now() - ms).toISOString();
     let sm = env(await call("schedule_message", { channel: "general", content: "standup", send_at: ago(3 * DAY + 60_000), repeat: "daily" }));
-    let saved = listSchedules().find((x) => x.id === sm.data.id);
+    let saved = listSchedules().find((x) => x.id === sm.data.schedule_id);
     let wait = new Date(saved.send_at).getTime() - Date.now();
     check(saved.bot === "default", "schedule_message: the bot that scheduled it is recorded with it");
     check(wait > DAY - 120_000 && wait <= DAY - 60_000, `schedule_message: a daily repeat that starts in the past waits for its next time of day (${wait})`);
     sm = env(await call("schedule_message", { channel: "general", content: "digest", send_at: ago(60_000), repeat: "weekly" }));
-    saved = listSchedules().find((x) => x.id === sm.data.id);
+    saved = listSchedules().find((x) => x.id === sm.data.schedule_id);
     wait = new Date(saved.send_at).getTime() - Date.now();
     check(wait > 7 * DAY - 120_000 && wait <= 7 * DAY - 60_000, `schedule_message: a weekly one waits for the same weekday (${wait})`);
     sm = env(await call("schedule_message", { channel: "general", content: "old", send_at: "0001-01-01T00:00:00Z", repeat: "daily" }));
-    wait = new Date(listSchedules().find((x) => x.id === sm.data.id).send_at).getTime() - Date.now();
+    wait = new Date(listSchedules().find((x) => x.id === sm.data.schedule_id).send_at).getTime() - Date.now();
     check(wait > 0 && wait <= DAY, "schedule_message: a start centuries back still lands within a day");
     const future = new Date(Date.now() + 5 * DAY).toISOString();
     sm = env(await call("schedule_message", { channel: "general", content: "later", send_at: future, repeat: "daily" }));
@@ -5900,7 +5953,7 @@ try {
     const undelivered = saveSchedule({ guildId: G, channelId: GENERAL, channelName: "general", content: "lost", sendAt: new Date(Date.now() - 60_000), repeat: "none", bot: "default" });
     fs.writeFileSync(path.join(process.env.DISCORD_MCP_DATA_DIR, "schedules", `${undelivered.id}.json`), JSON.stringify({ ...undelivered, failed: "Missing Access" }));
     const listed = env(await call("list_scheduled_messages", {}));
-    check(listed.data.scheduled.find((x) => x.id === undelivered.id)?.failed === "Missing Access" && listed.data.scheduled.filter((x) => x.failed).length === 1, "list_scheduled_messages: one that could not be delivered says why");
+    check(listed.data.scheduled.find((x) => x.schedule_id === undelivered.id)?.failed === "Missing Access" && listed.data.scheduled.filter((x) => x.failed).length === 1, "list_scheduled_messages: one that could not be delivered says why");
     const late = await call("schedule_message", { channel: "general", content: "x", send_at: ago(60_000) });
     check(late.isError && /in the past/.test(env(late).summary), "schedule_message: a one-off in the past is still refused");
   }

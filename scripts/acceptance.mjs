@@ -2863,17 +2863,17 @@ try {
     content: "omnitest scheduled fire",
     send_at: soon,
   });
-  expect(typeof sched.data?.id === "string", "message schedules");
+  expect(typeof sched.data?.schedule_id === "string", "message schedules");
   const schedList = await callTool("list_scheduled_messages");
   expect(
-    (schedList.data?.scheduled ?? []).some((s) => s.id === sched.data.id),
+    (schedList.data?.scheduled ?? []).some((s) => s.schedule_id === sched.data.schedule_id),
     "scheduled message lists"
   );
   // Wait for the scheduler tick to fire it, then confirm it sent and cleared.
   await new Promise((r) => setTimeout(r, 9000));
   const afterFire = await callTool("list_scheduled_messages");
   expect(
-    !(afterFire.data?.scheduled ?? []).some((s) => s.id === sched.data.id),
+    !(afterFire.data?.scheduled ?? []).some((s) => s.schedule_id === sched.data.schedule_id),
     "one-shot schedule clears after firing"
   );
   const firedFeed = await callTool("read_messages", { channel: "general", limit: 20 });
@@ -3196,9 +3196,9 @@ try {
       const queued = await callTool("schedule_message", { channel: open.id, content: "omnitest audit weekly", send_at: new Date(Date.now() - 60_000).toISOString(), repeat: "weekly" });
       const wait = new Date(queued.data?.send_at ?? 0).getTime() - Date.now();
       expect(wait > 6.9 * 86_400_000 && wait < 7 * 86_400_000, "behaviour: a weekly message whose start has passed waits for its next time");
-      const cancelPreview = await callTool("cancel_scheduled_message", { schedule_id: queued.data?.id });
+      const cancelPreview = await callTool("cancel_scheduled_message", { schedule_id: queued.data?.schedule_id });
       expect(cancelPreview.data?.executed === false && /which repeats weekly: "omnitest audit weekly"/.test(cancelPreview.summary ?? ""), "behaviour: cancelling a scheduled message previews what would be lost");
-      const cancelled = await callTool("cancel_scheduled_message", { schedule_id: queued.data?.id, confirm_token: cancelPreview.data?.confirm_token });
+      const cancelled = await callTool("cancel_scheduled_message", { schedule_id: queued.data?.schedule_id, confirm_token: cancelPreview.data?.confirm_token });
       expect(cancelled.data?.canceled === true, "behaviour: the token cancels it");
 
       // Invites.

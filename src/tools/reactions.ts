@@ -29,7 +29,9 @@ import {
   confirmTokenParam,
   messageIdParam,
   dryRunParam,
+  mentionsParam,
 } from "./common.js";
+import { allowedMentions } from "../discord/mentions.js";
 
 // Reactions and polls.
 
@@ -317,6 +319,7 @@ export function registerReactionTools(
           .describe("Allow choosing several answers."),
         content: z.string().max(2000).optional()
           .describe("Optional message text above the poll."),
+        mentions: mentionsParam,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
@@ -328,6 +331,7 @@ export function registerReactionTools(
       duration_hours,
       multi_select,
       content,
+      mentions,
     }) => {
       const { rest, guildId } = await enter(config, guild);
       const target = await resolveChannel(rest, guildId, channel, TEXT_BEARING_TYPES);
@@ -341,8 +345,8 @@ export function registerReactionTools(
 
       const body: RESTPostAPIChannelMessageJSONBody = {
         ...(content ? { content } : {}),
-        // Mentions suppressed in the optional text above the poll.
-        allowed_mentions: { parse: [] },
+        // Mentions in the optional text above the poll ping only as asked.
+        allowed_mentions: allowedMentions(mentions) as RESTPostAPIChannelMessageJSONBody["allowed_mentions"],
         poll: {
           question: { text: question },
           answers: answers.map((text) => ({ poll_media: { text } })),

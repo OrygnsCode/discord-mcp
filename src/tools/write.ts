@@ -76,7 +76,9 @@ import {
   postWithFiles,
   messageIdParam,
   dryRunParam,
+  mentionsParam,
 } from "./common.js";
+import { allowedMentions } from "../discord/mentions.js";
 import { sameOverwriteList } from "../builder/categorySync.js";
 import { filesParam, prepareFiles, unreferencedFiles, type PreparedFiles } from "../discord/uploads.js";
 import { channelSettingsBody, channelSettingsContext, channelSettingsFields, hasChannelSettings } from "./channelSettings.js";
@@ -94,14 +96,6 @@ function jumpLink(guildId: string, channelId: string, messageId: string) {
   return `https://discord.com/channels/${guildId}/${channelId}/${messageId}`;
 }
 
-// allowed_mentions presets. The default is none: a model echoing user text
-// must never be able to mass-ping by accident.
-const MENTION_MODES: Record<string, string[]> = {
-  none: [],
-  users: ["users"],
-  roles_and_users: ["users", "roles"],
-  everything: ["users", "roles", "everyone"],
-};
 
 export function registerWriteTools(
   server: McpServer,
@@ -130,10 +124,7 @@ export function registerWriteTools(
           .describe("Message text. May be left out when embeds, files, or components carry the message."),
         reply_to: messageIdParam.optional()
           .describe("Message to reply to: its ID or link."),
-        mentions: z
-          .enum(["none", "users", "roles_and_users", "everything"])
-          .optional()
-          .describe("Which mention types may ping. Default none."),
+        mentions: mentionsParam,
         silent: z.boolean().optional()
           .describe("Send without triggering notifications."),
         embeds: embedsParam,
@@ -280,10 +271,7 @@ export function registerWriteTools(
 
       const body: RESTPostAPIChannelMessageJSONBody = {
         ...(content !== undefined ? { content } : {}),
-        allowed_mentions: {
-          parse: MENTION_MODES[mode] as never,
-          replied_user: mode !== "none",
-        },
+        allowed_mentions: allowedMentions(mode, true) as RESTPostAPIChannelMessageJSONBody["allowed_mentions"],
         ...(reply_to ? { message_reference: { message_id: reply_to } } : {}),
         ...(flags !== 0 ? { flags } : {}),
         ...(cards ? { embeds: cards } : {}),

@@ -30,7 +30,9 @@ import {
   confirmTokenParam,
   messageIdParam,
   dryRunParam,
+  mentionsParam,
 } from "./common.js";
+import { hasOffset, hostTimeZone, isTimeZone, nextRepeat, parseInZone, showIn } from "../timezones.js";
 
 // Direct messages, single-message reads, bulk deletion, crossposting, and
 // the message scheduler.
@@ -382,37 +384,49 @@ export function registerMessagingTools(
         "knowing: delivery needs this server to be running at " +
         "that moment, so always-on scheduling needs a machine or container " +
         "that stays up rather than a laptop that sleeps. A message that came " +
-        "due during downtime is sent at the next start.",
+        "due while it was not running is sent at the next start if it is at " +
+        "most an hour late; later than that it is not sent and is listed as " +
+        "missed. A repeat keeps its local time across daylight-saving " +
+        "changes. Mentions do not ping unless mentions says so.",
       inputSchema: {
         channel: z.string().describe("Channel name or ID."),
         guild: guildParam,
         content: z.string().min(1).max(2000).describe("The text to post."),
         send_at: z.string()
-          .describe("When to send, ISO time like 2026-07-01T17:00:00Z."),
+          .describe("When to send: an ISO time. With an offset (2026-07-01T17:00:00Z, or -05:00) it is that moment; without one (2026-07-01T09:00) it is that local time in timezone."),
+        timezone: z.string().max(64).optional()
+          .describe(`The IANA time zone send_at is in when it has no offset, and that a repeat keeps its local time in, such as America/Chicago or Europe/Berlin. Default: this computer's (${hostTimeZone()}).`),
         repeat: z.enum(["none", "daily", "weekly"]).optional()
           .describe("Default none."),
+        mentions: mentionsParam,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    guarded(async ({ channel, guild, content, send_at, repeat }) => {
+    guarded(async ({ channel, guild, content, send_at, timezone, repeat, mentions }) => {
       const { rest, guildId, bot } = await enter(config, guild);
       const target = await resolveChannel(rest, guildId, channel, TEXT_BEARING_TYPES);
 
       const perms = await botPermissions(rest, guildId, target);
       requirePermissions(perms, [[P.SendMessages, "Send Messages"]], `in ${channelLabel(target)}`);
+      if (mentions === "everything") {
+        requirePermissions(perms, [[P.MentionEveryone, "Mention @everyone, @here, and All Roles"]], `in ${channelLabel(target)} to ping everyone`);
+      }
 
-      const when = new Date(send_at);
-      if (Number.isNaN(when.getTime())) {
+      const zone = timezone?.trim() || hostTimeZone();
+      if (!isTimeZone(zone)) {
+        return fail(`${quoted(zone)} is not a time zone. Use an IANA name such as America/Chicago or Europe/Berlin.`, { error_kind: "validation" });
+      }
+      const at = parseInZone(send_at, zone);
+      if (at === undefined) {
         return fail(`Could not parse send_at "${send_at}". Use ISO time.`);
       }
+      const when = new Date(at);
       if ((repeat ?? "none") === "none" && when.getTime() <= Date.now()) {
-        return fail("send_at is in the past. Pick a future time.");
+        return fail(`send_at is in the past (${showIn(zone, when.getTime())}). Pick a future time.`);
       }
       // A repeat given a past start begins at its next time.
-      if ((repeat ?? "none") !== "none") {
-        const step = repeat === "daily" ? 86_400_000 : 604_800_000;
-        const behind = Date.now() - when.getTime();
-        if (behind >= 0) when.setTime(when.getTime() + (Math.floor(behind / step) + 1) * step);
+      if ((repeat ?? "none") !== "none" && when.getTime() <= Date.now()) {
+        when.setTime(nextRepeat(when.getTime(), repeat === "daily" ? 1 : 7, zone, Date.now()));
       }
 
       const schedule = saveSchedule({
@@ -422,20 +436,26 @@ export function registerMessagingTools(
         content,
         sendAt: when,
         repeat: (repeat ?? "none") as Repeat,
+        timezone: zone,
+        ...(mentions && mentions !== "none" ? { mentions } : {}),
         // The bot that reaches this server sends it, not whichever bot is
         // the default.
         bot: bot.name,
       });
 
+      const readAs = hasOffset(send_at) ? "" : ` (send_at had no offset, so it was read as ${zone} time)`;
       return ok(
-        `Scheduled a message to ${channelLabel(target)} for ${schedule.send_at}` +
-          (schedule.repeat !== "none" ? `, repeating ${schedule.repeat}` : "") +
+        `Scheduled a message to ${channelLabel(target)} for ${showIn(zone, when.getTime())}${readAs}` +
+          (schedule.repeat !== "none" ? `, repeating ${schedule.repeat} at that local time` : "") +
+          (mentions && mentions !== "none" ? `, with ${mentions} mentions able to ping` : "") +
           `. Schedule id ${schedule.id}.`,
         {
-          id: schedule.id,
+          schedule_id: schedule.id,
           channel: { id: target.id, name: target.name },
           send_at: schedule.send_at,
+          timezone: zone,
           repeat: schedule.repeat,
+          mentions: mentions ?? "none",
         }
       );
     })
@@ -457,12 +477,15 @@ export function registerMessagingTools(
       const all = listSchedules().filter((s) => s.guild_id === guildId);
       return ok(`${all.length} scheduled message(s).`, {
         scheduled: all.map((s) => ({
-          id: s.id,
+          schedule_id: s.id,
           channel: s.channel_name,
           send_at: s.send_at,
+          ...(s.timezone && isTimeZone(s.timezone) ? { local_time: showIn(s.timezone, Date.parse(s.send_at)) } : {}),
           repeat: s.repeat,
+          mentions: s.mentions ?? "none",
           preview: s.content.slice(0, 80),
           ...(s.failed ? { failed: s.failed } : {}),
+          ...(s.missed_at ? { last_missed: s.missed_at } : {}),
         })),
       });
     })

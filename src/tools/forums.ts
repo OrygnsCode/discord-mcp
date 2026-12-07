@@ -29,7 +29,9 @@ import {
   archivedThreads,
   dryRunParam,
   reasonParam,
+  mentionsParam,
 } from "./common.js";
+import { allowedMentions } from "../discord/mentions.js";
 
 // Forum channels: posts are threads underneath, tags live on the channel.
 
@@ -121,10 +123,11 @@ export function registerForumTools(
         tags: z.array(z.string()).max(5).optional()
           .describe("Tag names to apply."),
         files: filesParam,
+        mentions: mentionsParam,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    guarded(async ({ forum, guild, title, content, tags, files }) => {
+    guarded(async ({ forum, guild, title, content, tags, files, mentions }) => {
       const { rest, guildId } = await enter(config, guild);
       const target = await resolveForum(rest, guildId, forum);
 
@@ -152,11 +155,11 @@ export function registerForumTools(
       const post = (await rest.post(Routes.threads(target.id), {
         body: {
           name: title,
-          // Mentions suppressed: a model echoing user text into a new
-          // forum post must not be able to mass-ping by accident.
+          // Mentions ping only as asked: a model echoing user text into a
+          // new forum post must not be able to mass-ping by accident.
           message: {
             content,
-            allowed_mentions: { parse: [] },
+            allowed_mentions: allowedMentions(mentions),
             ...(prepared ? { attachments: prepared.attachments } : {}),
           },
           ...(appliedTags.length > 0 ? { applied_tags: appliedTags } : {}),
@@ -232,10 +235,11 @@ export function registerForumTools(
         content: z.string().min(1).max(2000).optional()
           .describe("Reply text. May be left out when embeds carry the reply."),
         embeds: embedsParam,
+        mentions: mentionsParam,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    guarded(async ({ post, guild, content, embeds }) => {
+    guarded(async ({ post, guild, content, embeds, mentions }) => {
       if (content === undefined && !(embeds && embeds.length > 0)) {
         return fail("Pass content or embeds.");
       }
@@ -254,7 +258,7 @@ export function registerForumTools(
       const sent = (await rest.post(Routes.channelMessages(found.id), {
         body: {
           ...(content !== undefined ? { content } : {}),
-          allowed_mentions: { parse: [] },
+          allowed_mentions: allowedMentions(mentions),
           ...(cards ? { embeds: cards } : {}),
         },
       })) as { id: string };

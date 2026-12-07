@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -14,6 +14,8 @@ import type { ServerConfig } from "./config.js";
 import { getRest, getRestForToken } from "./discord/client.js";
 import { dataDir } from "./home.js";
 import { setting, settingSource } from "./settings.js";
+import { allowedMentions, type MentionMode } from "./discord/mentions.js";
+import { nextRepeat } from "./timezones.js";
 
 // The message scheduler. Schedules persist as JSON files so they survive a
 // restart, and the engine fires them with a periodic tick while the
@@ -53,7 +55,20 @@ export interface ScheduledMessage {
   // When it failed. A one-shot that failed is removed this long after
   // (FAILED_KEPT_MS), so a message that can never go out does not stay forever.
   failed_at?: string;
+  // The IANA time zone send_at was given in, which a repeat keeps its local
+  // time in (since 2.3.0; older ones repeat on a fixed 24 h or 7 d step).
+  timezone?: string;
+  // Which mentions in it may ping (since 2.3.0; absent: none).
+  mentions?: MentionMode;
+  // A repeat's last time that came and went while nothing was running to
+  // send it, more than LATE_LIMIT_MS ago.
+  missed_at?: string;
 }
+
+// A message is sent at most this late. One found later than this (the
+// computer was off or asleep when it came due) is not sent: a one-shot is
+// marked missed, a repeat moves on to its next time.
+export const LATE_LIMIT_MS = 60 * 60_000;
 
 function storeDir(): string {
   return join(dataDir(), "schedules");
@@ -98,6 +113,8 @@ export function saveSchedule(input: {
   sendAt: Date;
   repeat: Repeat;
   bot?: string;
+  timezone?: string;
+  mentions?: MentionMode;
 }): ScheduledMessage {
   const schedule: ScheduledMessage = {
     id: randomBytes(8).toString("hex"),
@@ -110,6 +127,8 @@ export function saveSchedule(input: {
     created_at: new Date().toISOString(),
     last_fired_at: null,
     ...(input.bot ? { bot: input.bot } : {}),
+    ...(input.timezone ? { timezone: input.timezone } : {}),
+    ...(input.mentions && input.mentions !== "none" ? { mentions: input.mentions } : {}),
   };
   mkdirSync(storeDir(), { recursive: true });
   writeFileSync(fileFor(schedule.id), JSON.stringify(schedule, null, 2) + "\n");
@@ -219,12 +238,9 @@ export function completeClaim(schedule: ScheduledMessage, claim: string): void {
   const cancelled = existsSync(cancelMark(schedule.id));
   if (cancelled) unlinkSync(cancelMark(schedule.id));
   if (schedule.repeat !== "none" && !cancelled) {
-    const next = new Date(schedule.send_at);
-    const stepMs = schedule.repeat === "daily" ? 86_400_000 : 604_800_000;
-    // Skip forward past now so a long downtime does not unleash a backlog.
-    do {
-      next.setTime(next.getTime() + stepMs);
-    } while (next.getTime() <= Date.now());
+    // The same local time a day or a week on, in its time zone; past now, so
+    // a long downtime does not unleash a backlog.
+    const next = new Date(nextRepeat(Date.parse(schedule.send_at), schedule.repeat === "daily" ? 1 : 7, schedule.timezone, Date.now()));
     const advanced = {
       ...schedule,
       send_at: next.toISOString(),
@@ -339,15 +355,39 @@ async function tick(config: ServerConfig): Promise<void> {
   }
 }
 
-async function fireOne(rest: ReturnType<typeof getRest>, id: string): Promise<void> {
-  const claimed = claimDue(id);
+// The nonce a send carries: the same for every try of one occurrence, so
+// Discord keeps only the first message if a lost answer led to a second try.
+export function sendNonce(schedule: Pick<ScheduledMessage, "id" | "send_at">): string {
+  return createHash("sha256").update(`${schedule.id}:${schedule.send_at}`).digest("hex").slice(0, 25);
+}
+
+async function fireOne(rest: ReturnType<typeof getRest>, id: string, now: number = Date.now()): Promise<void> {
+  const claimed = claimDue(id, now);
   if (!claimed) return;
   const { schedule, claim } = claimed;
+  // Too late to be what was meant: not sent.
+  const late = now - Date.parse(schedule.send_at);
+  if (late > LATE_LIMIT_MS) {
+    if (schedule.repeat === "none") {
+      const missed = {
+        ...schedule,
+        failed: `Not sent: it was due at ${schedule.send_at}, and nothing was running to send it until ${Math.round(late / 60_000)} minutes later. A scheduled message is sent at most an hour late.`,
+        failed_at: new Date(now).toISOString(),
+      };
+      writeFileSync(fileFor(schedule.id), JSON.stringify(missed, null, 2) + "\n");
+      unlinkSync(claim);
+    } else {
+      completeClaim({ ...schedule, missed_at: schedule.send_at }, claim);
+    }
+    return;
+  }
   try {
     await rest.post(Routes.channelMessages(schedule.channel_id), {
       body: {
         content: schedule.content,
-        allowed_mentions: { parse: [] },
+        allowed_mentions: allowedMentions(schedule.mentions),
+        nonce: sendNonce(schedule),
+        enforce_nonce: true,
       },
     });
   } catch (err) {

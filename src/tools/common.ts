@@ -24,6 +24,7 @@ import {
 } from "../discord/client.js";
 import { EveryoneRoleError, UnknownRoleError } from "../builder/overwrites.js";
 import { PERMISSION_PRESETS } from "../discord/preflight.js";
+import { MENTION_MODE_NAMES } from "../discord/mentions.js";
 import { inviteUrl } from "../wizardLib.js";
 import { resolveBotGuild, resolveBotName } from "../discord/botRouting.js";
 import {
@@ -148,6 +149,16 @@ export const confirmTokenParam = z
     "The token from this exact action's preview. Where the app can show a " +
       "confirmation dialog, calling with it asks the user there, and it " +
       "happens only if they agree."
+  );
+
+// Which mentions in a post's text may ping, described once for every tool
+// that posts.
+export const mentionsParam = z
+  .enum(MENTION_MODE_NAMES)
+  .optional()
+  .describe(
+    "Which mentions in the text may ping: none (the default: a mention shows but notifies nobody), users, " +
+      "roles_and_users, or everything (also @everyone and @here). Raise it only when the user asked for the ping."
   );
 
 // dry_run and an audit log reason, described once for every tool that takes

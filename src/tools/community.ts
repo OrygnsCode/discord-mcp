@@ -53,7 +53,9 @@ import {
   postWithFiles,
   dryRunParam,
   reasonParam,
+  mentionsParam,
 } from "./common.js";
+import { allowedMentions } from "../discord/mentions.js";
 import { filesParam, prepareFiles, type PreparedFiles } from "../discord/uploads.js";
 
 // Invites, webhooks, and custom emojis.
@@ -678,6 +680,7 @@ export function registerCommunityTools(
         username_override: z.string().min(1).max(80).optional().describe("Display name for this message only, instead of the webhook's own."),
         avatar_url_override: z.string().url().optional().describe("Public link to an avatar image for this message only."),
         files: filesParam,
+        mentions: mentionsParam,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
@@ -689,6 +692,7 @@ export function registerCommunityTools(
       username_override,
       avatar_url_override,
       files,
+      mentions,
     }) => {
       if (!content && (!embeds || embeds.length === 0) && !files) {
         return fail("Pass content, embeds, or files.");
@@ -709,7 +713,7 @@ export function registerCommunityTools(
         ...(cards ? { embeds: cards } : {}),
         ...(username_override ? { username: username_override } : {}),
         ...(avatar_url_override ? { avatar_url: avatar_url_override } : {}),
-        allowed_mentions: { parse: [] },
+        allowed_mentions: allowedMentions(mentions) as RESTPostAPIWebhookWithTokenJSONBody["allowed_mentions"],
       };
       let prepared: PreparedFiles | undefined;
       if (files) {
