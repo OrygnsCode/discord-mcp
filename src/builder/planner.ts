@@ -775,6 +775,12 @@ export function buildPlan(
         `Channel "${channel.name}" is ${kind}; Discord has no topics ` +
           "there, so the topic will be dropped."
       );
+    } else if (channel.topic && kind !== "forum" && channel.topic.length > 1024) {
+      // A forum's guidelines hold 4096 characters; other topics 1024.
+      errors.push(
+        `Channel "${channel.name}"'s topic is ${channel.topic.length} characters; a ${kind} channel's topic holds ` +
+          "at most 1024 (a forum's guidelines hold 4096)."
+      );
     }
     const liveReadOnly = existing ? liveSend(existing, guildId).readOnly : false;
     const effectiveReadOnly =

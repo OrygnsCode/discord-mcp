@@ -371,6 +371,24 @@ const { buildPlan } = await import("../dist/builder/planner.js");
 const { normalizedChannelName } = await import("../dist/builder/blueprint.js");
 
 check(normalizedChannelName("My Cool Chat", "text") === "my-cool-chat", "text channel names normalize like Discord");
+// What Discord stored for these names, seen live on 2026-12-07.
+{
+  const seen = [["Q&A!  general -- chat", "qa-general-chat"], ["  Café Talk  ", "café-talk"], ["rules_and--info", "rules_and-info"], ["Hello World!!", "hello-world"], ["UPPER Case", "upper-case"]];
+  const wrong = seen.filter(([given, stored]) => normalizedChannelName(given, "text") !== stored);
+  check(wrong.length === 0, `channel names: punctuation dropped and hyphens collapsed as Discord does, so a rebuild finds them (${wrong.map(([g]) => normalizedChannelName(g, "text")).join(", ") || "all match"})`);
+}
+{
+  const { blueprintSchema } = await import("../dist/builder/blueprint.js");
+  const parsed = blueprintSchema.safeParse({ roles: [{ name: "Mods", color: "#FA0" }], categories: [{ name: "Empty" }], channels: [{ name: "rules-forum", type: "forum", topic: "x".repeat(3000) }] });
+  check(parsed.success && parsed.data.roles[0].color === "#ffaa00" && Array.isArray(parsed.data.categories[0].channels) && parsed.data.categories[0].channels.length === 0, `blueprint: a short color is written out in full, an empty category is fine, a forum's long guidelines fit (${parsed.success ? parsed.data.roles[0].color : JSON.stringify(parsed.error?.issues?.[0])})`);
+  // A plan that deletes a role is not "changed" because someone joined, or
+  // because Discord held back the member count.
+  const { hashSteps } = await import("../dist/builder/store.js");
+  const del = (loses0, risk) => [{ order: 1, action: "delete_role", name: "Old", id: "1", details: { loses: [loses0, "its permission settings in 2 channels"] }, ...(risk ? { risks: [risk] } : {}) }];
+  const h3 = hashSteps(del("the role, from 3 members", "removed from 3 members"));
+  check(h3 === hashSteps(del("the role, from 4 members", "removed from 4 members")) && h3 === hashSteps(del("the role, from everyone who has it (the member count could not be read)", "removed from everyone who has it")) && h3 === hashSteps(del("the role (nobody has it)")), "plans: a deleted role's member count does not count as the server changing");
+  check(h3 !== hashSteps(del("the role, from 3 members").map((s) => ({ ...s, details: { loses: ["the role, from 3 members", "its permission settings in 5 channels"] } }))) && h3 !== hashSteps(del("the role, from 3 members").map((s) => ({ ...s, name: "Other", id: "2" }))), "plans: what the step does still counts");
+}
 check(normalizedChannelName("Game Room 1", "voice") === "Game Room 1", "voice channel names keep case and spaces");
 
 const emptyLive = {

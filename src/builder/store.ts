@@ -55,8 +55,21 @@ export function isValidPlanId(id: string): boolean {
 }
 
 // A stable digest of a step list: object keys sorted at every level, so the
-// same steps always hash the same however they were built.
+// same steps always hash the same however they were built. How many members
+// hold a role that a step deletes is shown, but is not part of what was
+// approved: it moves whenever someone joins, and Discord often holds back
+// the count (a few reads every two minutes), so a plan was refused as
+// "changed" when nothing it does had.
+function approvedPart(step: PlanStep): PlanStep {
+  if (step.action !== "delete_role") return step;
+  const { risks: _risks, ...rest } = step as PlanStep & { risks?: unknown };
+  const details = (rest as { details?: { loses?: unknown } }).details;
+  const loses = Array.isArray(details?.loses) ? details.loses.filter((l) => typeof l !== "string" || !/^the role\b/.test(l)) : details?.loses;
+  return { ...rest, ...(details ? { details: { ...details, loses } } : {}) } as PlanStep;
+}
+
 export function hashSteps(steps: PlanStep[]): string {
+  steps = steps.map(approvedPart);
   const canonical = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(canonical);
     if (v && typeof v === "object") {

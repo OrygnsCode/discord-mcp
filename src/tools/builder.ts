@@ -430,8 +430,9 @@ export function registerBuilderTools(
         staged = getPlan(plan_id);
         if (staged.status === "used") {
           return fail(
-            `Plan ${plan_id} has already been executed. Plans that change ` +
-              "existing items run once; plan again to make further changes."
+            `Plan ${plan_id} has already been executed. A plan runs once; plan again for anything still ` +
+              "missing or to make further changes.",
+            { error_kind: "confirm" }
           );
         }
         if (staged.status === "missing") {
@@ -519,11 +520,16 @@ export function registerBuilderTools(
           dialogLines: shown.map(stepLine),
         });
         if (gate) return gate;
-        if (!consumePlan(plan.planId)) {
-          return fail(
-            `Plan ${plan.planId} is already being executed or was just used. Nothing more was built.`
-          );
-        }
+      }
+      // Every plan runs once: an app that gave up waiting on a long build and
+      // called again would otherwise run it a second time alongside the
+      // first, creating everything twice.
+      if (plan && !consumePlan(plan.planId)) {
+        return fail(
+          `Plan ${plan.planId} is already being executed or was just used. Nothing more was built. ` +
+            "list_changes shows what the run did; plan again for anything still missing.",
+          { error_kind: "confirm" }
+        );
       }
 
       // The record undo_change works from, kept after every step under one

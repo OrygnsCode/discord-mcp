@@ -7,9 +7,15 @@ import { z } from "zod";
 // references roles by name rather than ID so it stays portable across
 // servers and across time.
 
+// The short form (#fff) is taken too, and written out in full (#ffffff) so
+// everything after this reads six digits.
 const hexColor = z
   .string()
-  .regex(/^#?[0-9a-fA-F]{6}$/, "Use a hex color like #5865f2");
+  .regex(/^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/, "Use a hex color like #5865f2")
+  .transform((v) => {
+    const hex = v.replace(/^#/, "");
+    return `#${hex.length === 3 ? hex.replace(/./g, (c) => c + c) : hex}`.toLowerCase();
+  });
 
 // Exports carry each item's Discord id. With an id, a blueprint item means
 // that exact role or channel, so a different name renames it. Without one,
@@ -67,7 +73,8 @@ export const blueprintChannelSchema = z.object({
     .enum(["text", "voice", "forum", "stage", "announcement"])
     .optional()
     .describe("Default text."),
-  topic: z.string().max(1024).optional(),
+  topic: z.string().max(4096).optional()
+    .describe("Shown under the name: up to 1024 characters, or 4096 for a forum's guidelines."),
   slowmode_seconds: z.number().int().min(0).max(21600).optional(),
   nsfw: z.boolean().optional(),
   private_to: privateTo.describe(
@@ -92,7 +99,8 @@ export const blueprintCategorySchema = z.object({
       "null makes it visible to everyone."
   ),
   permissions: rolePermissions,
-  channels: z.array(blueprintChannelSchema).max(50),
+  channels: z.array(blueprintChannelSchema).max(50).default([])
+    .describe("The channels in it. An empty category is fine."),
 });
 
 // Discord's structural limits, from the developer docs. The schema caps
@@ -138,12 +146,21 @@ export type BlueprintRole = z.infer<typeof blueprintRoleSchema>;
 export type BlueprintChannel = z.infer<typeof blueprintChannelSchema>;
 export type BlueprintCategory = z.infer<typeof blueprintCategorySchema>;
 
-// Discord rewrites text-like channel names on creation: lowercased, spaces
-// become hyphens. Collision detection has to compare what Discord will
-// store, not what the blueprint says. Voice, stage, and category names
-// keep their spacing and case.
+// Discord rewrites text-like channel names on creation, and collision
+// detection has to compare what Discord will store, not what the blueprint
+// says. Seen live (2026-12-07): "Q&A!  general -- chat" is stored as
+// "qa-general-chat", "Hello World!!" as "hello-world", "rules_and--info" as
+// "rules_and-info", "  Café Talk  " as "café-talk": lowercased, ASCII
+// punctuation other than - and _ dropped, runs of spaces and hyphens made
+// one hyphen, none at either end; letters beyond ASCII (and emoji) kept.
+// Voice, stage, and category names keep their spacing and case.
 export function normalizedChannelName(name: string, type?: string): string {
   const kind = type ?? "text";
   if (kind === "voice" || kind === "stage") return name.trim();
-  return name.trim().toLowerCase().replace(/\s+/g, "-");
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[!"#$%&'()*+,./:;<=>?@[\\\]^`{|}~]/g, "")
+    .replace(/[\s-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
