@@ -133,9 +133,15 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
 //   only works with what this install keeps locally.
 // - idempotentHint: true where calling again with the same arguments
 //   changes nothing more, false where it would add another of something.
-const OVERWRITES = /^(update_|set_|edit_|clear_|remove_|unpin_|unban_|lock_|unlock_|reorder_|sync_|disconnect_|unsubscribe_|delete_|ban_|bulk_|kick_|timeout_|prune_|undo_|cancel_|end_|leave_)/;
+const OVERWRITES = /^(update_|set_|edit_|clear_|remove_|unpin_|unban_|lock_|unlock_|reorder_|sync_|disconnect_|unsubscribe_|delete_|ban_|bulk_|kick_|timeout_|prune_|undo_|cancel_|end_|leave_|archive_)/;
 const ADDS_AGAIN = /^(create_|send_|schedule_|clone_|forward_|crosspost_|reply_|import_|register_|save_|export_|start_)/;
-const SAME_AGAIN = /^(update_|set_|assign_role$|remove_|lock_|unlock_|pin_|unpin_|delete_|clear_|unban_|add_reactions$|follow_)/;
+const SAME_AGAIN = /^(update_|set_|assign_role$|remove_|lock_|unlock_|pin_|unpin_|delete_|clear_|unban_|add_reactions$|follow_|archive_)/;
+
+// Whether a tool, by its name, changes or removes something already there:
+// what destructiveHint says for every tool that does not set it true itself.
+export function changesSomethingThere(name: string): boolean {
+  return OVERWRITES.test(name);
+}
 export const LOCAL_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "save_blueprint",
   "get_blueprint",

@@ -36,7 +36,8 @@ import {
 } from "../discord/components.js";
 import { gateDestructive } from "../safety.js";
 import { plainText, quoted } from "../discord/names.js";
-import { decideMove, syncPermissionsParam, type ChannelForMove } from "./categoryMove.js";
+import { decideMove, hiddenFromEveryone, syncPermissionsParam, type ChannelForMove } from "./categoryMove.js";
+import { gateBitsFor, patchOverwrites } from "../builder/overwrites.js";
 import { channelLabel, grantLines, grantPhrase, grantsForRoleChange, grantsKey, hasGrants, joinWords, type Scene } from "../discord/grants.js";
 import { CONFIRM_STEPS, POWER_EXAMPLES, hiddenNote, holdersPhrase, loadScene, roleMemberCount } from "./grantGate.js";
 import { roleHolders } from "../builder/executor.js";
@@ -365,6 +366,151 @@ export function registerManageTools(
   );
 
   server.registerTool(
+    "archive_channel",
+    {
+      title: "Archive channel",
+      description:
+        "Put a channel away instead of deleting it. It moves into an Archive category that members cannot " +
+        "see, keeps every message, and follows that category's permissions, so it is hidden and read-only; " +
+        "admins can still read it. The category is made, hidden, the first time. The result's change_id " +
+        "lets undo_change put the channel back where it was, with its own permissions. Supports dry_run.",
+      inputSchema: {
+        channel: z.string().describe("Channel name or ID. Not a category or a thread."),
+        guild: guildParam,
+        archive_category: z.string().min(1).max(100).optional()
+          .describe('The category to archive into, by name or ID. Default "Archive", made when there is none.'),
+        dry_run: dryRunParam,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    },
+    guarded(async ({ channel, guild, archive_category, dry_run }) => {
+      const { rest, guildId } = await enter(config, guild);
+      const target = await resolveChannel(rest, guildId, channel);
+      const label = channelLabel(target);
+      if (target.type === 4) {
+        return fail(
+          `${quoted(target.name)} is a category. Archive its channels one at a time; the empty category can then be deleted.`,
+          { error_kind: "validation" }
+        );
+      }
+      if (THREAD_TYPES.includes(target.type)) {
+        return fail(`${label} is a thread. update_thread with archived true archives a thread.`, { error_kind: "validation" });
+      }
+      const perms = await botPermissions(rest, guildId);
+      requirePermissions(perms, [[P.ManageChannels, "Manage Channels"], [P.ManageRoles, "Manage Roles"]], "in this server");
+
+      const all = (await getChannels(rest, guildId, { fresh: true })) as unknown as Array<ChannelForMove & { position?: number }>;
+      const inServer = all.filter((c) => !THREAD_TYPES.includes(c.type));
+      const wanted = (archive_category ?? "Archive").trim();
+      const categories = inServer.filter((c) => c.type === 4);
+      const named = categories.filter((c) => (c.name ?? "").toLowerCase() === wanted.toLowerCase());
+      if (named.length > 1 && !categories.some((c) => c.id === wanted)) {
+        return fail(
+          `${named.length} categories are named ${quoted(wanted)}. Pass archive_category with the ID of the one to use: ` +
+            `${named.map((c) => c.id).join(", ")}.`,
+          { error_kind: "ambiguous", candidates: named.map((c) => ({ id: c.id, name: c.name })) }
+        );
+      }
+      let archive = categories.find((c) => c.id === wanted) ?? named[0];
+      if (archive && target.parent_id === archive.id) {
+        return ok(`${label} is already in ${quoted(archive.name)}. Nothing was changed.`, { id: target.id, archived: true, changed: false });
+      }
+      if (archive && inServer.filter((c) => c.parent_id === archive!.id).length >= 50) {
+        return fail(
+          `${quoted(archive.name)} already holds 50 channels, Discord's limit for a category. Pass archive_category with another name, and it is made.`,
+          { error_kind: "server_limit" }
+        );
+      }
+      if (!archive) {
+        if (inServer.length >= 500) {
+          return fail("This server already has 500 channels, Discord's limit (categories included), so no Archive category can be made.", { error_kind: "server_limit" });
+        }
+        if (categories.length >= 50) {
+          return fail("This server already has 50 categories, Discord's limit, so no Archive category can be made. Pass archive_category with an existing one.", { error_kind: "server_limit" });
+        }
+      }
+
+      const botUser = await getBotUser(rest);
+      // A new Archive category: hidden from @everyone and read-only, with the
+      // bot keeping its own access so it can bring a channel back later.
+      const archiveOverwrites = archive
+        ? undefined
+        : patchOverwrites([], { privacy: { private: true, roles: [] }, send: { readOnly: true, postingRoles: [] } }, {
+            guildId,
+            botUserId: botUser.id,
+            gateBits: gateBitsFor("category"),
+            settable: perms,
+          }).overwrites;
+      const parentForDecision: ChannelForMove =
+        archive ?? { id: "new", name: wanted, type: 4, permission_overwrites: archiveOverwrites };
+      const current = all.find((c) => c.id === target.id) ?? (target as unknown as ChannelForMove);
+      const move = decideMove(current, parentForDecision, all, guildId, true, perms);
+      if (move.refusal) return fail(move.refusal.replace("Nothing was moved.", "Nothing was archived."), { error_kind: "permission" });
+      const willBeHidden = hiddenFromEveryone(parentForDecision.permission_overwrites, guildId);
+      const visibleNote = willBeHidden
+        ? []
+        : [`${quoted(archive?.name ?? wanted)} is visible to members, so ${label} stays visible too, with that category's permissions.`];
+
+      if (dry_run) {
+        return ok(
+          `Dry run: would ${archive ? "" : `make the hidden category ${quoted(wanted)} and `}move ${label} into ` +
+            `${quoted(archive?.name ?? wanted)}, following its permissions. Nothing was changed.`,
+          { executed: false, archive_category: archive ? { id: archive.id, name: archive.name } : { name: wanted, new: true }, hidden: willBeHidden },
+          visibleNote
+        );
+      }
+
+      if (!archive) {
+        const made = (await rest.post(Routes.guildChannels(guildId), {
+          body: { name: wanted, type: 4, permission_overwrites: archiveOverwrites },
+          reason: "Archive category made via discord-mcp",
+        })) as ChannelForMove;
+        archive = { ...made, permission_overwrites: made.permission_overwrites ?? archiveOverwrites };
+      }
+      const overwrites = (archive.permission_overwrites ?? []).map(({ id, type, allow, deny }) => ({ id, type, allow, deny }));
+      const before = (await channelNow(rest, target.id)) ?? (target as unknown as Record<string, unknown>);
+      const after = (await rest.patch(Routes.channel(target.id), {
+        body: { parent_id: archive.id, permission_overwrites: overwrites },
+        reason: "Archived via discord-mcp",
+      })) as Record<string, unknown> | undefined;
+      invalidateGuildCaches(guildId);
+
+      // Undo puts the channel back: its category, place, and permissions.
+      // A category made here stays, for the next channel archived.
+      const recorded = await recordChange(rest, guildId, "archive_channel", [
+        {
+          op: "updated",
+          kind: "channel",
+          id: target.id,
+          name: target.name ?? target.id,
+          channelType: target.type,
+          fields: {
+            parent_id: { before: before.parent_id ?? null, after: archive.id },
+            position: { before: before.position ?? null, after: after?.position ?? before.position ?? null },
+          },
+          overwrites: {
+            before: ((before.permission_overwrites as ChannelForMove["permission_overwrites"]) ?? []).map((o) => ({ ...o, type: Number(o.type) })),
+            after: overwrites.map((o) => ({ ...o, type: Number(o.type) })),
+          },
+        } as RecordEntry,
+      ]);
+      const hiddenNow = hiddenFromEveryone(overwrites, guildId);
+      return ok(
+        `Archived ${label} in ${quoted(archive.name ?? wanted)}${hiddenNow ? ": members no longer see it, and its messages are kept" : ""}.` +
+          undoNote(recorded),
+        {
+          id: target.id,
+          archived: true,
+          archive_category: { id: archive.id, name: archive.name ?? wanted, ...(archiveOverwrites ? { new: true } : {}) },
+          hidden: hiddenNow,
+          ...changeData(recorded),
+        },
+        [...(hiddenNow ? [] : visibleNote), ...(recorded.warning ? [recorded.warning] : [])]
+      );
+    })
+  );
+
+  server.registerTool(
     "delete_channel",
     {
       title: "Delete channel",
@@ -424,7 +570,7 @@ export function registerManageTools(
           `Would delete ${what} (${target.id}).` +
           (target.type === 4
             ? childNote
-            : " Every message in it is lost forever.") ,
+            : " Every message in it is lost forever. archive_channel hides it instead and keeps the messages.") ,
         previewDetails: { id: target.id, name: target.name, type: kind },
       });
       if (gate) return gate;

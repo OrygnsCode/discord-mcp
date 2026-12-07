@@ -8808,6 +8808,12 @@ try {
     if (p === `/guilds/${G}/emojis` && method === "POST") { const e = { id: String(990000000000000700n + BigInt(nextEmoji++)), name: opts.body.name, animated: false, ...(opts.body.roles ? { roles: opts.body.roles } : {}) }; emojis.push(e); return structuredClone(e); }
     if (p === `/guilds/${G}/roles` && method === "PATCH") return structuredClone(roles);
     if ((m = p.match(/^\/channels\/(\d+)$/))) { const c = channels.find((x) => x.id === m[1]); if (method === "PATCH") Object.assign(c, opts.body); return structuredClone(c); }
+    if ((m = p.match(/^\/channels\/(\d+)\/permissions\/(\d+)$/)) && (method === "PUT" || method === "DELETE")) {
+      const c = channels.find((x) => x.id === m[1]);
+      c.permission_overwrites = (c.permission_overwrites ?? []).filter((o) => o.id !== m[2]);
+      if (method === "PUT") c.permission_overwrites.push({ id: m[2], ...opts.body });
+      return null;
+    }
     throw new Error(`fake Discord: no route for ${method} ${p}`);
   }
   const TOKEN = "unit-settings-fake-token";
@@ -9250,6 +9256,48 @@ try {
   check(!r.isError && writes.some((w) => w.method === "PATCH" && w.path === `/guilds/${G}/roles`), `reorder_roles: the bot's own position number is allowed; Discord moves the role in just below (${r.summary})`);
   r = await call("reorder_roles", { moves: [{ role: "VIP", position: 5 }] });
   check(!r.isError && writes.some((w) => w.method === "PATCH" && w.path === `/guilds/${G}/roles`), `reorder_roles: below the bot, the move goes ahead (${r.summary})`);
+
+  // archive_channel: hidden, read-only, messages kept, and undone.
+  {
+    reset();
+    const OLD = "990000000000000301";
+    const OTHER = "990000000000000302";
+    const vipSees = { id: VIP, type: 0, allow: s(P.ViewChannel), deny: "0" };
+    channels.push({ id: OLD, name: "old-news", type: 0, position: 3, parent_id: null, permission_overwrites: [vipSees] });
+    channels.push({ id: OTHER, name: "older-news", type: 0, position: 4, parent_id: null, permission_overwrites: [] });
+    let a = await call("archive_channel", { channel: "old-news", dry_run: true });
+    check(!a.isError && writes.length === 0 && a.summary.startsWith('Dry run: would make the hidden category "Archive" and move #old-news into "Archive"') && a.data.hidden === true, `archive_channel: a dry run says it would make the hidden category, and changes nothing (${a.summary})`);
+    a = await call("archive_channel", { channel: "old-news" });
+    const made = writes.find((w) => w.method === "POST" && w.path === `/guilds/${G}/channels`);
+    const everyone = made?.body.permission_overwrites.find((o) => o.id === G);
+    const botOwn = made?.body.permission_overwrites.find((o) => o.id === BOT);
+    check(made?.body.type === 4 && made.body.name === "Archive" && (BigInt(everyone.deny) & P.ViewChannel) !== 0n && (BigInt(everyone.deny) & P.SendMessages) !== 0n && botOwn && (BigInt(botOwn.allow) & P.ViewChannel) !== 0n, `archive_channel: the Archive category is made hidden and read-only, with the bot keeping its access (${JSON.stringify(made?.body.permission_overwrites)})`);
+    const moved = writes.find((w) => w.method === "PATCH" && w.path === `/channels/${OLD}`);
+    const archiveId = made ? channels.find((c) => c.type === 4 && c.name === "Archive")?.id : undefined;
+    check(moved?.body.parent_id === archiveId && JSON.stringify(moved.body.permission_overwrites) === JSON.stringify(made.body.permission_overwrites.map(({ id, type, allow, deny }) => ({ id, type, allow, deny }))), "archive_channel: the channel moves in and follows the category's permissions, the VIP access it had included");
+    check(!a.isError && a.summary.startsWith('Archived #old-news in "Archive": members no longer see it, and its messages are kept.') && a.data.hidden === true && a.data.archive_category.new === true && /^[\w-]+$/.test(a.data.change_id ?? ""), `archive_channel: the result says it is hidden, and gives a change_id (${a.summary})`);
+    writes.length = 0;
+    const again = await call("archive_channel", { channel: "old-news" });
+    check(!again.isError && again.data.changed === false && writes.length === 0 && /already in "Archive"/.test(again.summary), "archive_channel: a channel already archived is left as it is");
+    const second = await call("archive_channel", { channel: "older-news" });
+    check(!second.isError && !writes.some((w) => w.method === "POST") && second.data.archive_category.id === archiveId && !second.data.archive_category.new, "archive_channel: the next one goes into the same category, nothing new made");
+
+    let u = await call("undo_change", { change_id: a.data.change_id });
+    u = await call("undo_change", { change_id: a.data.change_id, confirm_token: u.data?.confirm_token });
+    const back = channels.find((c) => c.id === OLD);
+    check(!u.isError && back.parent_id === null && back.position === 3 && JSON.stringify(back.permission_overwrites.map(({ id, type, allow, deny }) => ({ id, type: Number(type), allow, deny }))) === JSON.stringify([vipSees]), `archive_channel: undo puts it back in its place with its own permissions (${u.summary}; ${JSON.stringify(back)})`);
+    check(channels.some((c) => c.id === archiveId), "archive_channel: and the Archive category stays for next time");
+
+    // Refused: a category, a name two categories share; a visible category is said.
+    channels.push({ id: "990000000000000311", name: "Archive", type: 4, position: 9, permission_overwrites: [] });
+    writes.length = 0;
+    const twins = await call("archive_channel", { channel: "old-news" });
+    check(twins.isError && /2 categories are named "Archive"/.test(twins.summary) && twins.data.candidates.length === 2 && writes.length === 0, `archive_channel: two categories with the name are refused, with their IDs (${twins.summary})`);
+    const visible = await call("archive_channel", { channel: "old-news", archive_category: "990000000000000311" });
+    check(!visible.isError && visible.data.hidden === false && visible.warnings.some((w) => /^"Archive" is visible to members, so #old-news stays visible too, with that category.s permissions.$/.test(w)), `archive_channel: a category members can see is said to keep the channel visible (${JSON.stringify(visible.warnings)})`);
+    const cat = await call("archive_channel", { channel: "990000000000000311" });
+    check(cat.isError && /is a category/.test(cat.summary), "archive_channel: a category is refused");
+  }
 
   delete process.env.DISCORD_MCP_ALLOW_PRIVATE_URLS;
   imagesModule.__testing.cdnBase = realCdn;

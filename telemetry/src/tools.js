@@ -3,7 +3,7 @@
 // The main unit suite fails while a tool is missing from this list: deploy
 // the receiver with the new names before releasing a version that adds one.
 export const TOOLS = new Set([
-  'add_reactions', 'add_thread_member', 'assign_role', 'audit_server_security', 'ban_member', 'bulk_ban',
+  'add_reactions', 'add_thread_member', 'archive_channel', 'assign_role', 'audit_server_security', 'ban_member', 'bulk_ban',
   'bulk_delete_messages', 'bulk_update_roles', 'cancel_event', 'cancel_scheduled_message', 'catch_up',
   'clear_channel_permissions', 'clear_reactions', 'clone_channel', 'clone_role', 'create_automod_rule',
   'create_channel', 'create_emoji', 'create_event', 'create_forum_post', 'create_forum_tag', 'create_invite',

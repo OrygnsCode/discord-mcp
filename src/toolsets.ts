@@ -90,6 +90,7 @@ const OPTIONAL: Record<string, readonly string[]> = {
     "create_channel",
     "update_channel",
     "delete_channel",
+    "archive_channel",
     "get_channel",
     "clone_channel",
     "reorder_channels",

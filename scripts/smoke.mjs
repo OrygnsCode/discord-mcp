@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const { changesSomethingThere } = await import(new URL("../dist/server.js", import.meta.url).href);
 const entry = join(root, "dist", "index.js");
 
 // Pin the token to an empty string rather than deleting it. The server
@@ -334,7 +335,11 @@ try {
       if (row.d !== "no" && !confirms) problems.push(`${tool.name}: D is ${row.d}, but the tool takes no confirm_token`);
       if (row.d === "no" && confirms) problems.push(`${tool.name}: D is no, but the tool takes a confirm_token`);
       if (row.d === "yes" && !destructive) problems.push(`${tool.name}: D is yes, but the tool is not marked destructive`);
-      if (row.d === "no" && destructive) problems.push(`${tool.name}: D is no, but the tool is marked destructive`);
+      // destructiveHint has MCP's meaning, wider than D: true for every tool
+      // that changes or removes something already there, gated or not.
+      if (row.d === "no" && destructive !== changesSomethingThere(tool.name) && tool.annotations?.readOnlyHint !== true) {
+        problems.push(`${tool.name}: destructiveHint is ${destructive}, but the tool ${changesSomethingThere(tool.name) ? "changes" : "only adds to"} what is there`);
+      }
       for (const [param, schema] of Object.entries(props)) {
         if (implied.has(param)) continue;
         if (!new RegExp(`\\b${param}\\b`).test(row.text)) {

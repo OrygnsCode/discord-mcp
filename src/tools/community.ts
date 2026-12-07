@@ -671,7 +671,7 @@ export function registerCommunityTools(
       description:
         "Post through a webhook with an optional display name and avatar " +
         "override, and up to 10 files, fetched from public URLs or given as text or base64. Mentions " +
-        "are suppressed.",
+        "notify nobody unless mentions allows it.",
       inputSchema: {
         webhook: z.string().describe("Webhook name or ID."),
         guild: guildParam,
