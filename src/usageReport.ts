@@ -451,7 +451,7 @@ export async function sendIfDue(now: Date = new Date()): Promise<"sent" | "skipp
 
 // --- the setup wizard ---
 
-export const SETUP_FLOWS = ["fresh", "add_bot", "reregister", "upgrade"] as const;
+export const SETUP_FLOWS = ["fresh", "add_bot", "reregister", "upgrade", "update"] as const;
 export const SETUP_OUTCOMES = ["completed", "unfinished", "cancelled", "failed"] as const;
 export const SETUP_STEPS = ["start", "token", "intents", "name", "invite", "server", "save", "register"] as const;
 export const SETUP_ERRORS = ["network", "certificate", "files", "terminal", "old_node", "other"] as const;

@@ -323,6 +323,10 @@ try {
   const lostCodes = [];
   for (const code of client.SETUP_CODES) if (!(await kept("setup_code", `network|${code}`))) lostCodes.push(code);
   check(lostCodes.length === 0 && client.SETUP_CODES.length > 40, `and every error code (${client.SETUP_CODES.length}; not kept: ${lostCodes.join(", ") || "none"})`);
+  for (const flow of client.SETUP_FLOWS) await client.sendSetupEvent({ flow, outcome: "unfinished", apps: [], step: "register" });
+  const lostFlows = [];
+  for (const flow of client.SETUP_FLOWS) if (!(await kept("setup", `${flow}|unfinished`))) lostFlows.push(flow);
+  check(lostFlows.length === 0 && client.SETUP_FLOWS.includes("update"), `and every path a run takes, update included (not kept: ${lostFlows.join(", ") || "none"})`);
   for (const file of client.SETUP_FILES) await client.sendSetupEvent({ flow: "fresh", outcome: "failed", apps: [], step: "save", error: "files", code: "EBUSY", file });
   const lostFiles = [];
   for (const file of client.SETUP_FILES) if (!(await kept("setup_file", `${file}|EBUSY`))) lostFiles.push(file);

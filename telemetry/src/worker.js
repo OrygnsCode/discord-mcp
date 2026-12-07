@@ -56,7 +56,7 @@ const ERRORS = new Set([
   'confirm', 'no_token', 'network', 'discord_error', 'no_server', 'community_required', 'blueprint_invalid',
   'discord_5xx', 'timeout', 'internal', 'other',
 ]);
-const FLOWS = new Set(['fresh', 'add_bot', 'reregister', 'upgrade']);
+const FLOWS = new Set(['fresh', 'add_bot', 'reregister', 'upgrade', 'update']);
 const OUTCOMES = new Set(['completed', 'unfinished', 'cancelled', 'failed']);
 const SETUP_APPS = new Set(['claude-desktop', 'claude-code', 'cursor', 'windsurf', 'snippet', 'other']);
 const SETUP_STEPS = new Set(['start', 'token', 'intents', 'name', 'invite', 'server', 'save', 'register']);

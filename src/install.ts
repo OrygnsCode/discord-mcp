@@ -44,8 +44,7 @@ export function npxCacheWarning(
     `discord-mcp is running from npm's npx cache (${packageRoot}), which npm ` +
     "does not keep. When that folder is cleared, your AI client will fail " +
     'to start it and show "Server disconnected". Run ' +
-    "`npx @orygn/discord-mcp@latest init` and choose to re-register, which " +
-    "moves it to a permanent folder."
+    "`npx -y @orygn/discord-mcp@latest update`, which moves it to a permanent folder."
   );
 }
 

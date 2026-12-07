@@ -7,7 +7,7 @@
 // Run with: node scripts/smoke-wizard.mjs (after npm run build)
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -59,7 +59,7 @@ async function runWizard(name, discord, answers, opts = {}) {
   });
   mkdirSync(box, { recursive: true });
   opts.before?.(box);
-  const child = spawn(process.execPath, ["--import", stub, entry, "init"], {
+  const child = spawn(process.execPath, ["--import", stub, entry, opts.command ?? "init"], {
     cwd: box,
     env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -249,6 +249,78 @@ try {
   checkReport("bug", bug);
   check(bug.code === 1 && bug.out.includes("likely a bug") && /\n\s+at /.test(bug.out), "bug: says it is likely a bug, and shows where");
   check(bug.report.error === "other" && bug.report.code === "TypeError" && bug.report.step === "token", `bug: reports other, TypeError, at the token step (${JSON.stringify(bug.report)})`);
+
+  // update: nothing registered anywhere.
+  const nothing = await runWizard("update-nothing", "fine", [], { command: "update" });
+  checkReport("update-nothing", nothing);
+  check(nothing.code === 1 && nothing.out.includes("not registered in any app this can find") && nothing.out.includes("init") && nothing.out.includes("discord-mcp.mcpb") && nothing.report.flow === "update" && nothing.report.outcome === "unfinished", `update: with nothing registered it says how to set it up, and exits 1 (${nothing.code}, ${nothing.report.outcome})`);
+
+  // update: every kind of entry, in the files setup knows and the projects
+  // Claude Code knows.
+  const current = join(root, "dist", "index.js");
+  const oldCopy = (box) => join(box, "home", "app", "2.0.0", "node_modules", "@orygn", "discord-mcp", "dist", "index.js");
+  const files = {};
+  const updated = await runWizard("update-all", "fine", [], {
+    command: "update",
+    before: (box) => {
+      const write = (path, value) => {
+        mkdirSync(dirname(path), { recursive: true });
+        const text = typeof value === "string" ? value : JSON.stringify(value, null, 2) + "\n";
+        writeFileSync(path, text);
+        files[path] = text;
+      };
+      const project = join(box, "proj");
+      const other = join(box, "other-proj");
+      files.cursor = join(box, ".cursor", "mcp.json");
+      write(files.cursor, { mcpServers: { "discord-mcp": { command: "node", args: [oldCopy(box)], env: { DISCORD_MCP_TOOLS: "all" }, disabled: false }, "someone-else": { command: "x", args: ["y"] } } });
+      files.windsurf = join(box, ".codeium", "windsurf", "mcp_config.json");
+      write(files.windsurf, { mcpServers: { "discord-mcp": { command: "npx", args: ["-y", "@orygn/discord-mcp"] } } });
+      files.project = join(project, ".mcp.json");
+      write(files.project, { mcpServers: { "discord-mcp": { command: "node", args: [oldCopy(box)] } } });
+      files.pinned = join(other, ".mcp.json");
+      write(files.pinned, { mcpServers: { "discord-mcp": { command: "cmd", args: ["/c", "npx", "-y", "@orygn/discord-mcp@2.1.0"] } } });
+      files.claudeJson = join(box, ".claude.json");
+      write(files.claudeJson, {
+        numStartups: 7,
+        mcpServers: { "discord-mcp": { type: "stdio", command: "node", args: [oldCopy(box)], env: { DISCORD_TOKEN: "secret-token-value" } } },
+        projects: { [project]: { mcpServers: {} }, [other]: {}, [join(box, "gone")]: {} },
+      });
+    },
+  });
+  checkReport("update-all", updated);
+  const cursorNow = JSON.parse(readFileSync(files.cursor, "utf8")).mcpServers;
+  check(updated.code === 0 && cursorNow["discord-mcp"].args[0] === current && cursorNow["discord-mcp"].command === "node" && cursorNow["discord-mcp"].env.DISCORD_MCP_TOOLS === "all" && cursorNow["discord-mcp"].disabled === false && cursorNow["someone-else"].command === "x", `update: a copy is pointed at this version, keeping its settings and the other servers (${updated.code})`);
+  const backups = readdirSync(join(updated.box, ".cursor")).filter((n) => n.startsWith("mcp.json.bak-discord-mcp-"));
+  check(backups.length === 1 && readFileSync(join(updated.box, ".cursor", backups[0]), "utf8") === files[files.cursor], "update: the file is backed up first, as it was");
+  check(JSON.parse(readFileSync(files.project, "utf8")).mcpServers["discord-mcp"].args[0] === current, "update: a project Claude Code knows has its .mcp.json updated too");
+  check(readFileSync(files.windsurf, "utf8") === files[files.windsurf] && updated.out.includes("Windsurf starts it through npx, which gets"), "update: an npx entry is left alone, with why");
+  check(readFileSync(files.pinned, "utf8") === files[files.pinned] && updated.out.includes("is set to version 2.1.0"), "update: a set version is named, not changed");
+  check(readFileSync(files.claudeJson, "utf8") === files[files.claudeJson] && updated.out.includes(`claude mcp add discord-mcp -s user -- node "${current}"`) && updated.out.includes("-e (DISCORD_TOKEN)") && !updated.out.includes("secret-token-value"), "update: Claude Code's own config is only read; the commands are printed, setting names without values");
+  check(/Restart [^\n]*Cursor[^\n]*Claude Code[^\n]* fully/.test(updated.out) && updated.out.includes("Bots and settings were not changed"), "update: it says which apps to restart");
+  check(updated.report.flow === "update" && updated.report.outcome === "completed" && updated.report.apps.includes("cursor") && updated.report.apps.includes("claude-code"), `update: reported as an update, with the apps changed (${JSON.stringify(updated.report.apps)})`);
+
+  // A second run finds everything current.
+  const again = await runWizard("update-again", "fine", [], {
+    command: "update",
+    before: (box) => {
+      mkdirSync(join(box, ".cursor"), { recursive: true });
+      writeFileSync(join(box, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { "discord-mcp": { command: "node", args: [current] } } }));
+    },
+  });
+  check(again.code === 0 && again.out.includes(`Cursor (global) already runs`) && !again.out.includes("Backed up") && !again.out.includes("Restart"), "update: an entry already on this version is left alone and nothing needs a restart");
+
+  // The old name and a broken file.
+  const legacyRun = await runWizard("update-legacy", "fine", [], {
+    command: "update",
+    before: (box) => {
+      mkdirSync(join(box, ".cursor"), { recursive: true });
+      writeFileSync(join(box, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { omnicord: { command: "npx", args: ["-y", "omnicord"] } } }));
+      mkdirSync(join(box, ".codeium", "windsurf"), { recursive: true });
+      writeFileSync(join(box, ".codeium", "windsurf", "mcp_config.json"), '{ "mcpServers": { "discord-mcp": ');
+    },
+  });
+  checkReport("update-legacy", legacyRun);
+  check(legacyRun.code === 0 && legacyRun.out.includes("under its old name, Omnicord") && legacyRun.out.includes("is not valid JSON, so it was left as it is") && legacyRun.trouble.includes("config_invalid"), `update: the old name is sent to init, and a broken file is left alone (${legacyRun.code})`);
 
   // The terminal fails while the wizard waits for an answer.
   const terminal = await runWizard("terminal", "fine", null, { env: { SMOKE_STDIN_ERROR: "1" } });

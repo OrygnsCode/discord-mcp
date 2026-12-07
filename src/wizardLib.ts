@@ -175,6 +175,100 @@ export function claudeCodeLegacyScopes(text: string | undefined): string[] {
   return scopes;
 }
 
+// --- Updating what is registered ---
+
+// What a registered entry of this server runs, which decides how it is
+// updated. A copy (node on an installed dist/index.js: the wizard's own copy,
+// a global install, or a file in npx's cache) is pointed at the new copy.
+// npx by name alone looks for a newer version each time the app starts it
+// (npm 9 and later), so a restart updates it. A set version stays that
+// version until the entry changes. A source checkout is updated with git.
+export type EntryRun =
+  | { kind: "copy"; script: string }
+  | { kind: "npx" }
+  | { kind: "pinned"; version: string }
+  | { kind: "docker" }
+  | { kind: "source"; script: string }
+  | { kind: "other" };
+
+export function entryRun(entry: unknown): EntryRun {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return { kind: "other" };
+  const { command, args } = entry as { command?: unknown; args?: unknown };
+  const list = Array.isArray(args) ? args.filter((a): a is string => typeof a === "string") : [];
+  const program = typeof command === "string" ? command.split(/[\\/]/).pop()!.toLowerCase().replace(/\.(cmd|exe)$/, "") : "";
+  if (program === "docker" || program === "podman") return { kind: "docker" };
+  const spec = list.map((a) => a.match(/^@orygn\/discord-mcp(?:@(.+))?$/i)).find((m) => m !== null);
+  if (spec && (program === "npx" || program === "cmd" || list.some((a) => /^npx(\.cmd)?$/i.test(a)))) {
+    const version = spec[1];
+    return version === undefined || version.toLowerCase() === "latest" ? { kind: "npx" } : { kind: "pinned", version };
+  }
+  const script = list.find((a) => /[\\/]dist[\\/]index\.js$/i.test(a));
+  if (script && /^node\d*$/.test(program)) {
+    return script.split(/[\\/]/).includes("node_modules") ? { kind: "copy", script } : { kind: "source", script };
+  }
+  return { kind: "other" };
+}
+
+// This server's entry in a client config's text: the one under discord-mcp
+// when it is ours (by what it runs, or because it runs self, the file this
+// is: a source checkout has no package name in its path), and whether the
+// pre-2.0 one is there. Throws on invalid JSON, like mergeClientConfig.
+export function registeredEntry(
+  text: string | undefined,
+  self?: string
+): { entry: unknown | undefined; legacy: boolean } {
+  const servers = serversOf(parseConfigObject(text));
+  const current = servers[CLIENT_KEY];
+  const args = (current as { args?: unknown } | null)?.args;
+  const runsSelf =
+    self !== undefined && Array.isArray(args) && args.some((a) => typeof a === "string" && samePath(a, self));
+  return {
+    entry: current !== undefined && (isOurEntry(current) || runsSelf) ? current : undefined,
+    legacy: Object.prototype.hasOwnProperty.call(servers, LEGACY_CLIENT_KEY),
+  };
+}
+
+// The same entry with its script pointed at another file. Everything else
+// in it (the node it runs with, other arguments) stays as it was.
+export function pointedAt(entry: unknown, from: string, to: string): { command: string; args: string[] } {
+  const { command, args } = entry as { command: string; args: unknown[] };
+  return { command, args: args.map((a) => (a === from ? to : String(a))) };
+}
+
+// From Claude Code's own config (~/.claude.json): the project folders it
+// knows, whose .mcp.json may register this server, and this server's
+// entries in the config itself, by scope ("user", or a project folder for
+// its local scope). Read only: Claude Code keeps live state in that file.
+export function claudeCodeConfig(text: string | undefined): {
+  projects: string[];
+  entries: Array<{ scope: string; entry: unknown }>;
+} {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parseConfigObject(text);
+  } catch {
+    return { projects: [], entries: [] };
+  }
+  const entries: Array<{ scope: string; entry: unknown }> = [];
+  const own = serversOf(parsed)[CLIENT_KEY];
+  if (own !== undefined && isOurEntry(own)) entries.push({ scope: "user", entry: own });
+  const projects: string[] = [];
+  const known = parsed.projects;
+  if (typeof known === "object" && known !== null && !Array.isArray(known)) {
+    for (const [folder, project] of Object.entries(known as Record<string, unknown>)) {
+      projects.push(folder);
+      if (typeof project !== "object" || project === null) continue;
+      const entry = serversOf(project as Record<string, unknown>)[CLIENT_KEY];
+      if (entry !== undefined && isOurEntry(entry)) entries.push({ scope: folder, entry });
+    }
+  }
+  return { projects, entries };
+}
+
+export function sameFile(a: string, b: string): boolean {
+  return samePath(a, b);
+}
+
 // Sets KEY=value in dotenv-style text, replacing an existing line or
 // appending one. Comments and unrelated lines survive byte for byte.
 export function envUpsert(content: string, key: string, value: string): string {

@@ -193,9 +193,7 @@ export function registerDiagnostics(
             `Running from npm's npx cache (${PACKAGE_ROOT}), which npm does ` +
             "not keep. When it is cleared, the AI client fails to start " +
             'it and shows "Server disconnected".',
-          fix:
-            "Run `npx @orygn/discord-mcp@latest init`, choose \"Re-register " +
-            'with your AI client", then fully restart the client.',
+          fix: "Run `npx -y @orygn/discord-mcp@latest update`, then fully restart the client.",
         });
       }
 

@@ -73,8 +73,8 @@ Then fully restart your AI client and ask it:
 
 Plain English results, and the exact fix for anything that is wrong.
 
-To update later, run `npx @orygn/discord-mcp@latest init` and choose
-**Re-register with your AI client**. Your bots and settings carry over.
+To update later, run `npx -y @orygn/discord-mcp@latest update` and restart
+your AI app. Your bots and settings carry over.
 
 ### One-click installs
 
@@ -278,7 +278,7 @@ are configured in a `bots.json` in the same directory; see
 | `DISCORD_MCP_TELEMETRY` | Default on for an installed copy: the anonymous daily usage report described in [Privacy](docs/privacy.md). `off` turns it off, and so does `DO_NOT_TRACK=1`. |
 | `DISCORD_MCP_SAFE_MODE` | Default on. Destructive tools preview first and require a confirm token; set to `false` only for trusted automation. |
 | `DISCORD_MCP_CONFIRM` | How destructive actions are confirmed. `auto` (default): in a dialog when the app can show one, by the preview token otherwise. `token`: always by the token, for setups with nobody to answer a dialog (Claude Code run with `-p` closes every dialog unanswered). `dialog`: only in a dialog; apps that cannot show one are refused. |
-| `DISCORD_MCP_UPDATE_CHECK` | Default on for an installed copy and the Claude Desktop bundle: once a day it asks the npm registry for the latest version number, and a newer one is mentioned once per session and in `run_setup_check`. Set `false` to never ask. A source checkout and the Docker image never ask. |
+| `DISCORD_MCP_UPDATE_CHECK` | Default on for an installed copy and the Claude Desktop bundle: once a day it asks the npm registry for the latest version, and your AI is asked to mention a newer one, at most once a day; `run_setup_check` says so too. Set `false` to never ask. A source checkout and the Docker image never ask. |
 | `DISCORD_MCP_STRICT_PARAMS` | Default on: a tool that changes something refuses a parameter it does not have, or a key inside one, and a read-only tool says which it ignored. Set `false` only for a host that adds keys of its own to every call and is refused for it. |
 | `DISCORD_MCP_ALLOW_PRIVATE_URLS` | Off by default: files, emoji, stickers, sounds, and avatars are fetched only from public addresses, never from this machine or its private network. Set `true` only if you serve your own files from a private address. |
 | `DISCORD_MCP_FILES_DIR` | Optional. A folder whose images and sounds can be uploaded by file name: emoji, stickers, and soundboard sounds, role icons, the server icon and banner, and the bot's avatar and banner (the `_file` parameters). Off unless set; nothing else on this machine is read, a name that points outside the folder is refused, and a file counts only if its first bytes show an image or a sound. Message attachments still take links only. |
@@ -342,8 +342,8 @@ you or your servers. To turn it off, set `DISCORD_MCP_TELEMETRY=off`.
 [What's included](docs/privacy.md)
 
 **Update check.** An installed copy asks npm once a day whether a newer
-version is out and, when one is, tells your AI once per session;
-`run_setup_check` says so too. The request carries the package name and
+version is out and, when one is, asks your AI to tell you, at most once a
+day; `run_setup_check` says so too. The request carries the package name and
 nothing about your servers. `DISCORD_MCP_UPDATE_CHECK=false` turns it off.
 
 ## Documentation

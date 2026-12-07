@@ -19,10 +19,18 @@ import {
 import { COMMAND, PACKAGE_NAME } from "./identity.js";
 import { copyToStableHome, inNpxCache } from "./install.js";
 import { removeFile, replaceFile, whileHeld } from "./fsRetry.js";
+import { BUNDLE_URL } from "./updateCheck.js";
+import { plainText } from "./discord/names.js";
 import { bold, cyan, dim, green, red, rule, underline, yellow } from "./term.js";
 import { readIntents, type IntentStatus } from "./discord/intents.js";
 import {
   CLIENT_KEY,
+  claudeCodeConfig,
+  entryRun,
+  pointedAt,
+  registeredEntry,
+  sameFile,
+  type EntryRun,
   carriedSettings,
   clientConfigState,
   claudeCodeLegacyScopes,
@@ -1027,6 +1035,166 @@ function printRestartSteps(): void {
     console.log(dim("\n  Anonymous usage stats are on; DISCORD_MCP_TELEMETRY=off turns them off."));
   }
   console.log("");
+}
+
+// `update`: no questions. Every app config this can find that registers
+// this server is brought to this version: an entry running an installed
+// copy is pointed at this one (copied out of npx's cache first, as setup
+// does), keeping its settings. Entries that update another way are named
+// with what to do. Bots and settings are not touched. Exits 1 when nothing
+// registered was found or a file could not be written.
+export async function runUpdate(): Promise<void> {
+  setup.flow = "update";
+  setup.step = "register";
+  console.log("");
+  console.log(`  ${bold(cyan("Discord MCP"))} ${dim(`update to ${VERSION}`)}`);
+  console.log(`  ${dim(rule())}`);
+
+  try {
+    // Where it is registered: the configs setup knows, and the .mcp.json of
+    // each project Claude Code knows.
+    const files = detectClients().filter((c) => c.exists);
+    const claudeJson = join(homedir(), ".claude.json");
+    const code = claudeCodeConfig(
+      existsSync(claudeJson) ? whileHeld(() => readFileSync(claudeJson, "utf8")) : undefined
+    );
+    for (const folder of code.projects) {
+      const path = join(folder, ".mcp.json");
+      if (existsSync(path) && !files.some((f) => sameFile(f.path, path))) {
+        files.push({ client: "claude-code", label: `Claude Code (${folder})`, path, exists: true, appPresent: true });
+      }
+    }
+
+    const toPoint: Array<{ target: ConfigCandidate; entry: unknown; script: string }> = [];
+    const lines: string[] = [];
+    const restart = new Set<string>();
+    let found = 0;
+    const appName = (label: string) => label.replace(/ \(.*\)$/, "");
+    const say = (label: string, run: EntryRun, where: string): void => {
+      if (run.kind === "npx") {
+        lines.push(`${label} starts it through npx, which gets ${VERSION} by itself when the app restarts.`);
+        restart.add(appName(label));
+      } else if (run.kind === "pinned") {
+        lines.push(`${label} is set to version ${plainText(run.version, 40)} in ${where}. Change that to update it.`);
+      } else if (run.kind === "docker") {
+        lines.push(`${label} runs the Docker image, which updates when you pull the new image.`);
+      } else if (run.kind === "source") {
+        lines.push(`${label} runs a source checkout (${run.script}). Update it with git pull, then npm run build.`);
+      } else if (run.kind === "other") {
+        lines.push(`${label} has a discord-mcp entry this cannot read in ${where}; it was left as it is.`);
+      }
+    };
+
+    for (const target of files) {
+      const text = saving("client_config", () => whileHeld(() => readFileSync(target.path, "utf8")));
+      let state: ReturnType<typeof registeredEntry>;
+      try {
+        state = registeredEntry(text, join(packageRoot, "dist", "index.js"));
+      } catch {
+        // Not JSON, or not an object. Only worth saying when it seems to
+        // register this server.
+        if (/discord-mcp|omnicord/i.test(text)) {
+          note("config_invalid");
+          lines.push(`${target.path} is not valid JSON, so it was left as it is.`);
+        }
+        continue;
+      }
+      if (state.legacy && state.entry === undefined) {
+        found += 1;
+        lines.push(
+          `${target.label} still has it under its old name, Omnicord. Run ${cyan(`npx -y ${PACKAGE_NAME}@latest init`)} once to move it over.`
+        );
+        continue;
+      }
+      if (state.entry === undefined) continue;
+      found += 1;
+      const run = entryRun(state.entry);
+      if (run.kind === "copy") toPoint.push({ target, entry: state.entry, script: run.script });
+      else if (run.kind === "source" && sameFile(run.script, join(packageRoot, "dist", "index.js"))) {
+        lines.push(`${target.label} already runs ${VERSION}.`);
+      } else say(target.label, run, target.path);
+    }
+
+    // Claude Code's own config is only read: it keeps live state there.
+    const codeSteps: string[] = [];
+    for (const { scope, entry } of code.entries) {
+      found += 1;
+      const label = scope === "user" ? "Claude Code (all projects)" : `Claude Code (${scope})`;
+      const run = entryRun(entry);
+      if (run.kind === "copy") codeSteps.push(scope);
+      else say(label, run, claudeJson);
+    }
+
+    let entryPath: string | undefined;
+    if (toPoint.length > 0 || codeSteps.length > 0) {
+      entryPath = durableEntryPath();
+      if (!entryPath) {
+        setup.outcome = "failed";
+        setup.error = "files";
+        setup.code = "other";
+        setup.file = "other";
+        process.exitCode = 1;
+        return;
+      }
+    }
+
+    for (const { target, entry, script } of toPoint) {
+      if (sameFile(script, entryPath!)) {
+        lines.push(`${target.label} already runs ${VERSION}.`);
+        continue;
+      }
+      console.log("");
+      if (await writeClientEntry(target, pointedAt(entry, script, entryPath!))) restart.add(appName(target.label));
+    }
+
+    for (const scope of codeSteps) {
+      const entry = code.entries.find((e) => e.scope === scope)!.entry;
+      const run = entryRun(entry) as { kind: "copy"; script: string };
+      if (sameFile(run.script, entryPath!)) {
+        lines.push(`Claude Code (${scope === "user" ? "all projects" : scope}) already runs ${VERSION}.`);
+        continue;
+      }
+      const flag = scope === "user" ? " -s user" : "";
+      const env = (entry as { env?: unknown }).env;
+      const names = env && typeof env === "object" && !Array.isArray(env) ? Object.keys(env as Record<string, unknown>) : [];
+      lines.push(
+        `Claude Code keeps its own list${scope === "user" ? "" : ` for ${scope}`}, which this does not edit. To switch it, run` +
+          `${scope === "user" ? "" : " in that folder"}:\n    ${cyan(`claude mcp remove ${CLIENT_KEY}${flag}`)}\n    ` +
+          cyan(`claude mcp add ${CLIENT_KEY}${flag} -- node "${entryPath}"`) +
+          (names.length > 0 ? `\n  and add its settings again with -e (${names.join(", ")}).` : "")
+      );
+      restart.add("Claude Code");
+    }
+
+    if (found === 0) {
+      setup.outcome = "unfinished";
+      console.log(`\n  discord-mcp is not registered in any app this can find.`);
+      console.log(`  To set it up: ${cyan(`npx -y ${PACKAGE_NAME}@latest init`)}`);
+      console.log(dim(`  Installed as the Claude Desktop extension? Download the new bundle and open it:`));
+      console.log(dim(`  ${BUNDLE_URL}\n`));
+      process.exitCode = 1;
+      return;
+    }
+
+    if (lines.length > 0) console.log("");
+    for (const line of lines) console.log(`  ${line}`);
+    setup.outcome = "completed";
+    console.log("");
+    if (restart.size > 0) {
+      console.log(`  ${bold(green(`Restart ${[...restart].join(", ")} fully`))} to start using ${VERSION}.`);
+      console.log(dim("  Quit from the system tray or menu bar, not just the window."));
+    }
+    console.log(dim("  Bots and settings were not changed.\n"));
+  } catch (err) {
+    setup.outcome = "failed";
+    setup.error = failureKind(err, nodeMajor());
+    setup.code = failureCode(err, SETUP_CODES);
+    if (setup.error === "files") setup.file = savedFileOf(err);
+    explainFailure(err, setup.error);
+    process.exitCode = 1;
+  } finally {
+    await sendReportOnce();
+  }
 }
 
 // A single bot supersedes any prior bots.json, so remove it: the one .env

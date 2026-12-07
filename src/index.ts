@@ -13,6 +13,7 @@ import { setting } from "./settings.js";
 //   orygn-discord-mcp          stdio, the default; for desktop MCP clients
 //   orygn-discord-mcp --http   Streamable HTTP on 127.0.0.1:3414
 //   orygn-discord-mcp init     the setup wizard ("setup" works too)
+//   orygn-discord-mcp update   points every registered app at this version
 //
 // One hard rule in stdio mode and everything it pulls in: nothing writes
 // to stdout except the MCP protocol itself. Logs go to stderr.
@@ -49,6 +50,14 @@ function parseArgs(argv: string[]): {
 if (process.argv[2] === "init" || process.argv[2] === "setup") {
   const { runWizard } = await import("./wizard.js");
   await runWizard();
+  process.exit();
+}
+
+// The update subcommand points every app that registers this server at this
+// version, asking nothing, and exits; 1 when it could not.
+if (process.argv[2] === "update") {
+  const { runUpdate } = await import("./wizard.js");
+  await runUpdate();
   process.exit();
 }
 

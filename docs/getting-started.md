@@ -85,11 +85,15 @@ To add another bot later, or to change your setup, run `init` again. It
 detects your existing configuration and offers to add a bot, re-register
 with your AI client, reconfigure from scratch, or quit.
 
-To update, run `npx @orygn/discord-mcp@latest init` and choose to re-register.
-The new version is copied alongside the old one and your client is pointed
-at it; your bots and settings are left as they are. Older versions stay in
-`.orygn/discord-mcp/app` until you delete them, which is safe once no client config
-points at them.
+To update, run `npx -y @orygn/discord-mcp@latest update` and restart your AI
+app. It asks nothing: the new version is copied alongside the old one and
+every app config it finds that runs discord-mcp is pointed at it, keeping the
+entry's settings. An entry that runs `npx -y @orygn/discord-mcp` needs only
+the restart, since npx fetches the newest version itself. Claude Code's own
+config is not edited; the command prints the two `claude mcp` commands to run
+instead. Your bots and settings are left as they are. Older versions stay in
+`.orygn/discord-mcp/app` until you delete them, which is safe once no client
+config points at them.
 
 ## Manual setup
 
@@ -135,7 +139,7 @@ If you would rather not use the wizard:
 | `DISCORD_MCP_READ_ONLY` | Off by default. `true` loads only the 60 tools that change nothing, and scheduled messages wait for an install that may send them. |
 | `DISCORD_MCP_ALLOWED_SERVERS` | Optional. Server ids, separated by commas, that the tools may act in; every other server is refused. A default server, if set, must be one of them. |
 | `DISCORD_MCP_TELEMETRY` | Default on for an installed copy: the anonymous daily usage report described in [privacy.md](privacy.md). `off` turns it off, and so does `DO_NOT_TRACK=1`. |
-| `DISCORD_MCP_UPDATE_CHECK` | Default on for an installed copy and the Claude Desktop bundle: once a day it asks the npm registry for the latest version number, and a newer one is mentioned once per session and in `run_setup_check`. Set `false` to never ask. |
+| `DISCORD_MCP_UPDATE_CHECK` | Default on for an installed copy and the Claude Desktop bundle: once a day it asks the npm registry for the latest version, and your AI is asked to mention a newer one, at most once a day; `run_setup_check` says so too. Set `false` to never ask. |
 | `DISCORD_MCP_STRICT_PARAMS` | Default on: a tool that changes something refuses a parameter it does not have, or a key inside one, and a read-only tool says which it ignored. Set `false` only for a host that adds keys of its own to every call and is refused for it. |
 | `DISCORD_MCP_ALLOW_PRIVATE_URLS` | Off by default: files, emoji, stickers, sounds, and avatars are fetched only from public addresses. Set `true` only if you serve your own files from a private address. |
 | `DISCORD_MCP_FILES_DIR` | Optional. A folder whose images and sounds can be uploaded by file name: emoji, stickers, and soundboard sounds, role icons, the server icon and banner, and the bot's avatar and banner (the `_file` parameters). Off unless set; nothing else on this machine is read, a name that points outside the folder is refused, and a file counts only if its first bytes show an image or a sound. Message attachments still take links only. |

@@ -69,5 +69,10 @@
   "overrides": {
     "undici": "^6.29.1"
   },
-  "mcpName": "io.github.OrygnsCode/discord-mcp"
+  "mcpName": "io.github.OrygnsCode/discord-mcp",
+  "releaseHighlights": [
+    "Channels moved into a private category stay private",
+    "Scheduled messages follow your time zone and never post twice",
+    "Clearer errors that say what to do next"
+  ]
 }
