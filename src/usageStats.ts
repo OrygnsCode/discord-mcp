@@ -78,6 +78,13 @@ export const ERROR_CLASSES = [
   "no_token",
   "network",
   "discord_error",
+  // Since 2.3.0: errors that carry their kind (error_kind in the result).
+  "no_server",
+  "community_required",
+  "blueprint_invalid",
+  "discord_5xx",
+  "timeout",
+  "internal",
   "other",
 ] as const;
 export type ErrorClass = (typeof ERROR_CLASSES)[number];
@@ -99,7 +106,11 @@ export interface DayTally {
 // narrow classes come before the broad words ("permission", "match") that
 // their messages also contain.
 export function errorClass(summary: string, data: unknown): ErrorClass {
-  const d = (data ?? {}) as { rate_limited?: unknown; candidates?: unknown; discord_error?: { code?: unknown; status?: unknown } };
+  const d = (data ?? {}) as { rate_limited?: unknown; candidates?: unknown; error_kind?: unknown; discord_error?: { code?: unknown; status?: unknown } };
+  // A result that says its own kind is taken at its word.
+  if (typeof d.error_kind === "string" && d.error_kind !== "other" && (ERROR_CLASSES as readonly string[]).includes(d.error_kind)) {
+    return d.error_kind as ErrorClass;
+  }
   if (d.rate_limited === true || /rate.?limit|Discord is holding further|changed too many times/i.test(summary)) return "rate_limited";
   if (/No Discord bot token|rejected the bot token/i.test(summary)) return "no_token";
   if (/\bintents?\b/i.test(summary)) return "intents";
@@ -115,11 +126,15 @@ export function errorClass(summary: string, data: unknown): ErrorClass {
   if (/Multiple \w+ match|More than one|matches more than one|Several \w+ match|^\d+ \w+ match /i.test(summary) || (/No single/.test(summary) && Array.isArray(d.candidates) && d.candidates.length > 1)) return "ambiguous";
   if (/No (?:single |configured )?\w*.{0,40}match|not found|Unknown \w+|does not exist|no longer exists|is not one of the servers|^There is no|^No (?:layout|template|staged plan|change|integration|subscription|scheduled message|bot) |is not banned|has no poll|Could not load member|disappeared mid-call|in this server has the ID|already been undone|Nothing is left to undo|(?:is|are) not among the items/i.test(summary)) return "not_found";
   const code = typeof d.discord_error?.code === "number" ? d.discord_error.code : undefined;
+  const status = typeof d.discord_error?.status === "number" ? d.discord_error.status : undefined;
+  if (status === 401) return "no_token";
+  if (status !== undefined && status >= 500) return "discord_5xx";
   if (code !== undefined) {
     if (code >= 10000 && code < 11000) return "not_found";
     if (code >= 30000 && code < 31000) return "server_limit";
-    if (code === 50013 || code === 50001) return "permission";
-    if (code === 50035 || code === 50006 || code === 50109) return "validation";
+    if (code === 50013 || code === 50001 || code === 60003 || code === 160005) return "permission";
+    if (code === 50035 || code === 50006 || code === 50109 || code === 50024 || code === 50034 || code === 160004) return "validation";
+    if (code === 40007 || code === 40032) return "not_found";
   }
   if (/Discord API error|Discord refused to delete|then Discord refused/.test(summary)) return "discord_error";
   return "other";

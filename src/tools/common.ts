@@ -10,7 +10,21 @@ import type {
 import { DiscordAPIError, type REST } from "@discordjs/rest";
 import type { CallToolResult, InputRequiredResult } from "@modelcontextprotocol/server";
 import type { BotConfig, ServerConfig } from "../config.js";
-import { describeRateLimit, getRestForToken, NoTokenError, UnsafeRouteError } from "../discord/client.js";
+import {
+  describeRateLimit,
+  failedRequestMethod,
+  getRestForToken,
+  isDiscordServerError,
+  isNetworkError,
+  isTimeout,
+  isTokenRejected,
+  NoTokenError,
+  tokenRejectedMessage,
+  UnsafeRouteError,
+} from "../discord/client.js";
+import { EveryoneRoleError, UnknownRoleError } from "../builder/overwrites.js";
+import { PERMISSION_PRESETS } from "../discord/preflight.js";
+import { inviteUrl } from "../wizardLib.js";
 import { resolveBotGuild, resolveBotName } from "../discord/botRouting.js";
 import {
   addResultNote,
@@ -77,26 +91,6 @@ export class ToolProblem extends Error {
 // trouble) are transient and worth a retry; surfacing them as raw stack
 // noise leaves the model guessing. They arrive as undici
 // ConnectTimeoutErrors, among others.
-function isNetworkError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  const codes = [
-    "UND_ERR_CONNECT_TIMEOUT",
-    "ECONNRESET",
-    "ECONNREFUSED",
-    "ENOTFOUND",
-    "ETIMEDOUT",
-    "EAI_AGAIN",
-  ];
-  const code = (err as { code?: string }).code;
-  if (code && codes.includes(code)) return true;
-  const cause = (err as { cause?: { code?: string; name?: string } }).cause;
-  if (cause?.code && codes.includes(cause.code)) return true;
-  if (err.name === "ConnectTimeoutError" || cause?.name === "ConnectTimeoutError") {
-    return true;
-  }
-  return /connect timeout|fetch failed/i.test(err.message);
-}
-
 // The public archived threads of a channel, newest first. Discord hands
 // them out a page at a time and says whether more remain. Read up to a cap,
 // with "more" saying whether older ones were left out.
@@ -196,21 +190,53 @@ export function guarded<A>(
     });
 }
 
-// What a thrown error becomes as a tool result. Anything unrecognized is
-// thrown on.
-function problemResult(err: unknown): CallToolResult {
+// Where an unexpected failure is worth reporting.
+export const ISSUES_URL = "https://github.com/OrygnsCode/discord-mcp/issues";
+
+// What to say about a request whose answer never came: a read changed
+// nothing, but a change may have gone through before the connection failed.
+function lostAnswer(err: unknown): string {
+  const method = failedRequestMethod(err);
+  const read = method === undefined || method === "GET" || method === "HEAD";
+  return read
+    ? "Nothing was changed; trying again in a moment usually works."
+    : "The change may or may not have been made. Check first (for example, list the channels or read the latest " +
+        "messages) before trying again, so it is not done twice.";
+}
+
+// What a thrown error becomes as a tool result. Each kind of failure says
+// what happened and what to do, and carries its kind for the usage stats.
+// An error nothing here recognizes keeps its own message, and a bug in the
+// code (a TypeError and the like) says it is one.
+export function problemResult(err: unknown): CallToolResult {
   if (err instanceof ToolProblem) return err.result;
-  if (err instanceof UnsafeRouteError) return fail(err.message);
+  if (err instanceof UnsafeRouteError) return fail(err.message, { error_kind: "validation" });
   if (err instanceof MessageLinkError) return fail(err.message);
+  if (err instanceof UnknownRoleError || err instanceof EveryoneRoleError) return fail(err.message, { error_kind: "validation" });
   const rateLimited = describeRateLimit(err);
   if (rateLimited) return fail(rateLimited, { rate_limited: true });
+  if (isTokenRejected(err)) {
+    return fail(tokenRejectedMessage(), {
+      error_kind: "no_token",
+      ...(err instanceof DiscordAPIError ? { discord_error: { code: err.code, status: err.status } } : {}),
+    });
+  }
+  if (isDiscordServerError(err)) {
+    const status = (err as { status: number }).status;
+    return fail(`Discord had a temporary problem (${status}) and did not finish this. ${lostAnswer(err)}`, {
+      error_kind: "discord_5xx",
+      discord_error: { code: err instanceof DiscordAPIError ? err.code : 0, status },
+    });
+  }
+  if (isTimeout(err)) {
+    return fail(`Discord did not answer in time. ${lostAnswer(err)}`, { error_kind: "timeout", network_error: true });
+  }
   if (isNetworkError(err)) {
+    const code = (err as { code?: string; cause?: { code?: string } }).code ?? (err as { cause?: { code?: string } }).cause?.code;
     return fail(
-      "Could not reach Discord: the connection timed out at the " +
-        "network level before any API was involved. This is usually " +
-        "transient local network or routing trouble; retrying the " +
-        "same call typically works.",
-      { network_error: true }
+      `Could not reach Discord${code ? ` (${code})` : ""}: a problem with this computer's network connection, a ` +
+        `firewall or VPN, or Discord itself. ${lostAnswer(err)}`,
+      { error_kind: "network", network_error: true }
     );
   }
   if (err instanceof DiscordAPIError) {
@@ -229,18 +255,42 @@ function problemResult(err: unknown): CallToolResult {
         { discord_error: { code: err.code, status: err.status } }
       );
     }
-    if (err.status === 403) {
+    // A server that requires two-factor authentication for moderation asks
+    // it of the bot's owner: no role or permission changes that.
+    if (err.code === 60003) {
       return fail(
-        "Discord refused access (403). The bot is missing a permission " +
-          "for this, or cannot see the channel. Check the bot's role " +
-          "and the channel's permission overrides.",
-        { discord_error: { code: err.code, status: err.status } }
+        "This server requires two-factor authentication for moderation, so Discord refused (60003). Turn on " +
+          "two-factor authentication on the Discord account that owns the bot's app (or the team's owner), then try again.",
+        { error_kind: "permission", discord_error: { code: err.code, status: err.status } }
+      );
+    }
+    if (err.status === 403) {
+      // Changing a member or a role is refused for role order as often as
+      // for a missing permission.
+      const people = /\/guilds\/\d+\/(?:members|roles|bans)\b/.test(err.url);
+      return fail(
+        "Discord refused (403" + (err.code ? `, code ${err.code}` : "") + "). The bot is missing a permission for this" +
+          (people ? ", or the member or role is not below the bot's highest role (role order)" : ", or cannot see the channel") +
+          ". explain_permissions with actor bot shows what it has and why" +
+          (people ? "; list_roles marks the roles the bot cannot change." : ", including the channel's overrides."),
+        { error_kind: "permission", discord_error: { code: err.code, status: err.status } }
       );
     }
     return fail(`Discord API error ${err.status}: ${err.message}`, {
       discord_error: { code: err.code, status: err.status },
     });
   }
+  // A mistake in this code, not in the request.
+  if (err instanceof TypeError || err instanceof ReferenceError || err instanceof RangeError || err instanceof SyntaxError) {
+    const kind = err.constructor.name;
+    const first = err.message.split("\n")[0]!.slice(0, 200);
+    return fail(
+      `discord-mcp ran into a bug (${kind}: ${first}). Whether anything was ` +
+        `changed is not known; check before trying again. Please report it: ${ISSUES_URL}`,
+      { error_kind: "internal" }
+    );
+  }
+  if (err instanceof Error) return fail(err.message.split("\n")[0]!.slice(0, 500));
   throw err;
 }
 
@@ -317,38 +367,31 @@ export async function enter(
     candidates = config.bots.filter((b) => b.name === picked.botName);
   }
 
-  const wanted = guildArg ?? config.defaultGuild;
-  if (!wanted) {
-    throw new ToolProblem(
-      fail(
-        "No server specified and no default configured. Pass a server name " +
-          `or ID, or set ${settingSource("GUILD")}.`
-      )
-    );
-  }
-
   // Each candidate bot's servers, fetched through that bot's own client and
   // cached per bot. A bot whose list cannot be fetched (a reset token, a
   // transient error) contributes no servers rather than breaking routing for
-  // the healthy bots; run_setup_check is where a bad token gets surfaced.
-  const botGuilds = await Promise.all(
+  // the healthy bots. When no bot's list could be read at all, that failure
+  // is the answer: it is not a missing invite.
+  const fetched = await Promise.all(
     candidates.map(async (b) => {
       try {
         const guilds = await getGuildList(getRestForToken(b.token));
-        return {
-          name: b.name,
-          guilds: guilds.map((g) => ({ id: g.id, name: g.name })),
-        };
-      } catch {
-        return { name: b.name, guilds: [] };
+        return { name: b.name, guilds: guilds.map((g) => ({ id: g.id, name: g.name })), error: undefined as unknown };
+      } catch (err) {
+        return { name: b.name, guilds: [] as Array<{ id: string; name: string }>, error: err };
       }
     })
   );
+  const firstError = fetched.find((b) => b.error !== undefined)?.error;
+  if (fetched.every((b) => b.error !== undefined) && firstError !== undefined) throw firstError;
+  const botGuilds = fetched.map(({ name, guilds }) => ({ name, guilds }));
 
   // DISCORD_MCP_ALLOWED_SERVERS: a server outside the list does not exist as
   // far as the tools are concerned, whether it is named, given by id, or
   // reached through a message link.
   const visible = allowedGuildsOnly(botGuilds, config.allowedServers);
+
+  const wanted = guildArg ?? config.defaultGuild ?? onlyServer(visible, candidates);
 
   const defaultBot = config.bots.find((b) => b.isDefault)?.name;
   const prefer = { defaultBot, byServer: config.serverBots };
@@ -437,6 +480,67 @@ export async function enter(
         )
       );
   }
+}
+
+// The server to use when none was named and no default is set: the only one
+// the bots can reach, said once a session. With none, or several, the
+// answer says what to do, with the servers to choose from or the link that
+// adds the bot.
+let onlyServerSaid = false;
+
+export function onlyServer(
+  visible: Array<{ name: string; guilds: Array<{ id: string; name: string }> }>,
+  candidates: BotConfig[]
+): string {
+  const servers = new Map<string, string>();
+  for (const b of visible) for (const g of b.guilds) servers.set(g.id, g.name);
+  if (servers.size === 1) {
+    const [[id, name]] = [...servers];
+    if (!onlyServerSaid) {
+      onlyServerSaid = true;
+      addResultNote(
+        `No server was named and none is set as the default, so this used ${quoted(name!)}, the only server your bot ` +
+          `is in. Running the setup again (npx @orygn/discord-mcp init) saves a default server.`
+      );
+    }
+    return id!;
+  }
+  if (servers.size === 0) {
+    const appId = botIdFromToken(candidates[0]?.token ?? "");
+    throw new ToolProblem(
+      fail(
+        "Your bot is not in any server yet" +
+          (appId ? `. Add it to your server with this link, then try again: ${inviteUrl(appId, PERMISSION_PRESETS.admin)}` : ": add it to your server first, then try again."),
+        { error_kind: "no_server" }
+      )
+    );
+  }
+  const list = [...servers].slice(0, 25).map(([id, name]) => ({ id, name }));
+  throw new ToolProblem(
+    fail(
+      `No server was named and no default is set, and your bot is in ${servers.size} servers: ` +
+        list.map((s) => `${quoted(s.name)} (${s.id})`).join(", ") +
+        (servers.size > list.length ? ", and more" : "") +
+        `. Pass guild with one of them, or set a default with ${settingSource("GUILD")} (the setup does this: npx @orygn/discord-mcp init).`,
+      { error_kind: "no_server", servers: list }
+    )
+  );
+}
+
+// A bot token starts with its bot's user ID, which is the app's ID, in
+// base64. Undefined when it does not.
+export function botIdFromToken(token: string): string | undefined {
+  try {
+    const id = Buffer.from(token.split(".")[0] ?? "", "base64").toString("utf8");
+    return /^\d{17,20}$/.test(id) ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// For tests: say the only-server note again.
+export function resetOnlyServerNote(): void {
+  onlyServerSaid = false;
 }
 
 // Each bot's server list narrowed to the allowed servers, or as it is when

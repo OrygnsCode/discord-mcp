@@ -1356,6 +1356,115 @@ check(getRestForToken("aaa") === getRestForToken("aaa"), "same token returns the
 check(getRestForToken("aaa") !== getRestForToken("bbb"), "different tokens return different REST clients");
 }
 
+// Retries: a read Discord or the network failed is tried again, a write
+// never (its answer may be lost after it was done); a refused token drops
+// the client. The library's own request is swapped for a script.
+{
+  const { REST, DiscordAPIError, HTTPError } = await import("@discordjs/rest");
+  const client = await import("../dist/discord/client.js");
+  const original = REST.prototype.request;
+  const methods = [];
+  let script = [];
+  REST.prototype.request = async function (options) {
+    methods.push(options.method);
+    const step = script.shift();
+    if (step instanceof Error) throw step;
+    return step ?? { ok: true };
+  };
+  const body = { body: undefined, files: undefined };
+  const unavailable = (method) => new HTTPError(503, "Service Unavailable", method, "https://discord.com/api/v10/x", body);
+  const aborted = () => Object.assign(new Error("This operation was aborted"), { name: "AbortError" });
+  const reset = () => Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+  try {
+    const waits = [];
+    const rest = client.getRestForToken("unit-retry-token", async (ms) => waits.push(ms));
+    script = [unavailable("GET"), aborted(), { id: "1" }];
+    const got = await rest.get("/guilds/1");
+    check(got.id === "1" && methods.length === 3 && waits.join() === "500,1000", `retry: a read Discord or the network failed is tried again, up to ${client.READ_TRIES} times in all, with a pause (${methods.length} tries, waits ${waits.join()})`);
+    methods.length = 0;
+    script = [unavailable("GET"), unavailable("GET"), unavailable("GET"), { id: "2" }];
+    let lastErr;
+    try { await rest.get("/guilds/2"); } catch (err) { lastErr = err; }
+    check(methods.length === client.READ_TRIES && lastErr instanceof HTTPError && client.failedRequestMethod(lastErr) === "GET", "retry: a read that keeps failing stops after the last try and says it was a read");
+    script = [];
+    for (const [label, make] of [["a 503", () => unavailable("POST")], ["a timeout", aborted], ["a reset connection", reset]]) {
+      methods.length = 0;
+      script = [make(), { id: "never" }];
+      let err;
+      try { await rest.post("/channels/1/messages", { body: { content: "hi" } }); } catch (e) { err = e; }
+      check(methods.length === 1 && err !== undefined && client.failedRequestMethod(err) === "POST", `retry: a write that met ${label} is never sent again, and says it was a write`);
+      const { problemResult } = await import("../dist/tools/common.js");
+      const said = JSON.parse(problemResult(err).content[0].text).summary;
+      check(/may or may not have been made/.test(said) && /before trying again/.test(said), `retry: and its answer says to check before trying again (${label}: ${said})`);
+    }
+    // A 400 is an answer, not trouble: no second try even for a read.
+    methods.length = 0;
+    script = [new DiscordAPIError({ code: 50035, message: "Invalid Form Body" }, 50035, 400, "GET", "https://discord.com/api/v10/x", body), {}];
+    try { await rest.get("/guilds/3"); } catch {}
+    check(methods.length === 1, "retry: Discord's own refusal of a read is not tried again");
+    // A refused token: the client is forgotten, so the next one is fresh.
+    script = [new DiscordAPIError({ code: 0, message: "401: Unauthorized" }, 0, 401, "GET", "https://discord.com/api/v10/x", body)];
+    try { await rest.get("/users/@me"); } catch {}
+    check(client.getRestForToken("unit-retry-token") !== rest, "retry: a refused token drops its client, so the next call builds a new one");
+    check(client.isTokenRejected(new Error("Expected token to be set for this request, but none was present")) && client.isTimeout(aborted()) && !client.isTimeout(new DiscordAPIError({ code: 1, message: "timed out" }, 1, 400, "GET", "u", body)) && client.isNetworkError(reset()), "retry: a refused token, a timeout and a network failure are each told apart, and Discord's answer is never a timeout");
+  } finally {
+    REST.prototype.request = original;
+  }
+}
+
+// What a thrown error becomes: each kind says what happened, what to do,
+// and its kind for the stats.
+{
+  const { DiscordAPIError, HTTPError } = await import("@discordjs/rest");
+  const { problemResult, ISSUES_URL } = await import("../dist/tools/common.js");
+  const { errorClass } = await import("../dist/usageStats.js");
+  const body = { body: undefined, files: undefined };
+  const env = (err) => { const r = problemResult(err); const e = JSON.parse(r.content[0].text); return { isError: r.isError, ...e, kind: errorClass(e.summary, e.data) }; };
+  let e = env(new DiscordAPIError({ code: 0, message: "401: Unauthorized" }, 0, 401, "GET", "https://discord.com/api/v10/users/@me", body));
+  check(e.isError && e.kind === "no_token" && /rejected the bot token \(401\)/.test(e.summary) && /Reset Token/.test(e.summary), `errors: a refused token says so and how to fix it (${e.summary})`);
+  e = env(new Error("Expected token to be set for this request, but none was present"));
+  check(e.kind === "no_token" && /rejected the bot token/.test(e.summary), "errors: the library's stuck-token message says the same");
+  e = env(new HTTPError(503, "Service Unavailable", "GET", "https://discord.com/api/v10/x", body));
+  check(e.kind === "discord_5xx" && /temporary problem \(503\)/.test(e.summary) && /Nothing was changed/.test(e.summary), `errors: Discord's temporary failure of a read (${e.summary})`);
+  e = env(Object.assign(new Error("This operation was aborted"), { name: "AbortError" }));
+  check(e.kind === "timeout" && /did not answer in time/.test(e.summary), "errors: a timeout says Discord did not answer");
+  e = env(Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } }));
+  check(e.kind === "network" && /\(ENOTFOUND\)/.test(e.summary) && !/before any API/.test(e.summary), `errors: a network failure names its code and no longer claims nothing was sent (${e.summary})`);
+  e = env(new TypeError("Cannot read properties of undefined (reading 'roles')"));
+  check(e.kind === "internal" && /ran into a bug \(TypeError: Cannot read/.test(e.summary) && e.summary.includes(ISSUES_URL), "errors: a bug in the code says it is one, with where to report it");
+  e = env(new Error("Invalid plan id."));
+  check(e.isError && e.summary === "Invalid plan id." && e.kind !== "internal", "errors: a plain error keeps its own message and is not called a bug");
+  e = env(new DiscordAPIError({ code: 60003, message: "Two factor is required for this operation" }, 60003, 403, "DELETE", "https://discord.com/api/v10/channels/1/messages/2", body));
+  check(e.kind === "permission" && /two-factor/.test(e.summary), "errors: a server requiring 2FA says whose account needs it");
+  e = env(new DiscordAPIError({ code: 50013, message: "Missing Permissions" }, 50013, 403, "PATCH", "https://discord.com/api/v10/guilds/1/members/2", body));
+  check(e.kind === "permission" && /role order/.test(e.summary) && /explain_permissions/.test(e.summary), `errors: a refused change to a member mentions role order and how to see why (${e.summary})`);
+  e = env(new DiscordAPIError({ code: 50001, message: "Missing Access" }, 50001, 403, "GET", "https://discord.com/api/v10/channels/1/messages", body));
+  check(e.kind === "permission" && /cannot see the channel/.test(e.summary) && !/role order/.test(e.summary), "errors: a refused channel read says the bot may not see it");
+}
+
+// No server named and no default: the only one the bot is in is used (said
+// once), and otherwise the answer lists the servers or gives the add link.
+{
+  const { onlyServer, botIdFromToken, resetOnlyServerNote } = await import("../dist/tools/common.js");
+  const { runWithActingContext, getResultNotes } = await import("../dist/discord/actingContext.js");
+  const botId = "123456789012345678";
+  const token = `${Buffer.from(botId).toString("base64")}.abc.def`;
+  const bots = [{ name: "main", token, isDefault: true }];
+  check(botIdFromToken(token) === botId && botIdFromToken("garbage") === undefined && botIdFromToken("") === undefined, "only server: the bot's id is read from its token, or not at all");
+  resetOnlyServerNote();
+  const used = runWithActingContext(() => ({ id: onlyServer([{ name: "main", guilds: [{ id: "111", name: "Gaming" }] }], bots), notes: getResultNotes() }));
+  check(used.id === "111" && used.notes.length === 1 && /the only server your bot is in/.test(used.notes[0]) && /"Gaming"/.test(used.notes[0]), `only server: one reachable server is used, and the answer says so (${used.notes[0]})`);
+  const again = runWithActingContext(() => ({ id: onlyServer([{ name: "main", guilds: [{ id: "111", name: "Gaming" }] }], bots), notes: getResultNotes() }));
+  check(again.id === "111" && again.notes.length === 0, "only server: said once a session, not on every call");
+  const sameTwice = runWithActingContext(() => onlyServer([{ name: "a", guilds: [{ id: "111", name: "Gaming" }] }, { name: "b", guilds: [{ id: "111", name: "Gaming" }] }], bots));
+  check(sameTwice === "111", "only server: two bots in the same one server still make one server");
+  const thrown = (visible) => { try { onlyServer(visible, bots); return undefined; } catch (err) { return JSON.parse(err.result.content[0].text); } };
+  const none = thrown([{ name: "main", guilds: [] }]);
+  check(none?.data?.error_kind === "no_server" && none.summary.includes(`client_id=${botId}`) && /not in any server yet/.test(none.summary), `only server: a bot in no server gets the link that adds it (${none?.summary})`);
+  const many = thrown([{ name: "main", guilds: [{ id: "111", name: "Gaming" }, { id: "222", name: "Community" }] }]);
+  check(many?.data?.error_kind === "no_server" && many.data.servers.length === 2 && /"Gaming" \(111\)/.test(many.summary) && /Pass guild/.test(many.summary), `only server: several servers are listed to choose from (${many?.summary})`);
+}
+
 // Multi-bot routing: which bot acts for a server.
 {
 const { resolveBotGuild, resolveBotName, chooseSharedBot } = await import("../dist/discord/botRouting.js");
@@ -5869,7 +5978,7 @@ try {
     check(/Server Members intent/.test(search.summary), "members: so is a refused member search");
     const one = await refusedAs("GET", "https://discord.com/api/v10/guilds/123456789012345678/members/123456789012345679");
     const channel = await refusedAs("GET", "https://discord.com/api/v10/channels/123456789012345678/messages");
-    check(!/intent/.test(one.summary) && /Discord refused access \(403\)/.test(channel.summary), "members: other refusals keep the general message");
+    check(!/intent/.test(one.summary) && /Discord refused \(403/.test(channel.summary), "members: other refusals keep the general message");
   }
   const tpl = tools.delete_server_template.def.inputSchema.code;
   check(tpl.safeParse("aB3-xY9").success && !tpl.safeParse("..").success && !tpl.safeParse("a/b").success && !tools.sync_server_template.def.inputSchema.code.safeParse("../x").success, "ids: a template code is letters, digits, and dashes");
@@ -7508,7 +7617,7 @@ try {
     failMembers = () => new DiscordAPIError({ code: 50013, message: "Missing Permissions" }, 50013, 403, "GET", "", {});
     fresh();
     r = await call("list_members", { guild: S });
-    check(r.isError && /Discord refused access \(403\)/.test(r.summary) && r.warnings.length === 1 && /^Ran as the bot "second"\./.test(r.warnings[0]), `shared server: a refusal carries the line as well (${JSON.stringify(r.warnings)})`);
+    check(r.isError && /Discord refused \(403/.test(r.summary) && r.warnings.length === 1 && /^Ran as the bot "second"\./.test(r.warnings[0]), `shared server: a refusal carries the line as well (${JSON.stringify(r.warnings)})`);
     failMembers = undefined;
 
     // Events are heard by the default bot whatever handles the server otherwise.
@@ -10537,7 +10646,7 @@ try {
     ["Discord API error 400: Invalid Form Body", { discord_error: { code: 50035, status: 400 } }, "validation"],
     ["Discord API error 400: Missing Permissions", { discord_error: { code: 50013, status: 400 } }, "permission"],
     ["Discord API error 404: Unknown Emoji", { discord_error: { code: 10014, status: 404 } }, "not_found"],
-    ["Discord API error 500: Internal Server Error", { discord_error: { code: 0, status: 500 } }, "discord_error"],
+    ["Discord API error 500: Internal Server Error", { discord_error: { code: 0, status: 500 } }, "discord_5xx"],
     ['"red" is not a hex color. Use the form #5865f2.', {}, "validation"],
     ["Pass at least one field to change.", {}, "validation"],
     ["Unknown permission name(s): manage_everything.", {}, "validation"],

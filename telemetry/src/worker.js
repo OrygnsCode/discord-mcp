@@ -49,7 +49,13 @@ const COUNTS = new Set(['1-9', '10-99', '100+']);
 // server_limit, file, confirm and discord_error. An older client never
 // sends them.
 const GATE = new Set(['preview', 'confirmed', 'declined', 'expired']);
-const ERRORS = new Set(['permission', 'hierarchy', 'intents', 'rate_limited', 'not_found', 'ambiguous', 'validation', 'server_limit', 'file', 'confirm', 'no_token', 'network', 'discord_error', 'other']);
+// Since 2.3.0 also no_server, community_required, blueprint_invalid,
+// discord_5xx, timeout and internal.
+const ERRORS = new Set([
+  'permission', 'hierarchy', 'intents', 'rate_limited', 'not_found', 'ambiguous', 'validation', 'server_limit', 'file',
+  'confirm', 'no_token', 'network', 'discord_error', 'no_server', 'community_required', 'blueprint_invalid',
+  'discord_5xx', 'timeout', 'internal', 'other',
+]);
 const FLOWS = new Set(['fresh', 'add_bot', 'reregister', 'upgrade']);
 const OUTCOMES = new Set(['completed', 'unfinished', 'cancelled', 'failed']);
 const SETUP_APPS = new Set(['claude-desktop', 'claude-code', 'cursor', 'windsurf', 'snippet', 'other']);

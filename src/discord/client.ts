@@ -1,4 +1,4 @@
-import { REST, RateLimitError, type RateLimitData } from "@discordjs/rest";
+import { DiscordAPIError, HTTPError, REST, RateLimitError, type RateLimitData } from "@discordjs/rest";
 import type { ServerConfig } from "../config.js";
 import { assertRouteMatchesLinks } from "./messageLinks.js";
 import { attachRateLimitObserver } from "./rateLimit.js";
@@ -99,25 +99,113 @@ export class NoTokenError extends Error {
   }
 }
 
+// Network trouble below the API: the request may not have left this
+// machine, or its answer may not have come back.
+const NETWORK_CODES = ["UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET", "ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "EAI_AGAIN", "EPIPE"];
+
+export function isNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as { code?: string }).code;
+  if (code && NETWORK_CODES.includes(code)) return true;
+  const cause = (err as { cause?: { code?: string; name?: string } }).cause;
+  if (cause?.code && NETWORK_CODES.includes(cause.code)) return true;
+  if (err.name === "ConnectTimeoutError" || cause?.name === "ConnectTimeoutError") return true;
+  return /connect timeout|fetch failed|socket hang up|other side closed/i.test(err.message);
+}
+
+// A request that gave up waiting for Discord's answer (the client's own
+// timeout, 15 seconds a try).
+export function isTimeout(err: unknown): boolean {
+  // An answer from Discord is never a timeout, whatever its text says.
+  if (!(err instanceof Error) || err instanceof DiscordAPIError || err instanceof HTTPError) return false;
+  return err.name === "AbortError" || err.name === "TimeoutError" || /operation was aborted|timed? ?out/i.test(err.message);
+}
+
+// Discord's own temporary failures (500, 502, 503, 504).
+export function isDiscordServerError(err: unknown): boolean {
+  const status = err instanceof HTTPError || err instanceof DiscordAPIError ? err.status : undefined;
+  return status !== undefined && status >= 500;
+}
+
+// Discord refused the token itself. After a 401 the library drops the token
+// from that client for good, so every later request through it fails with
+// "Expected token to be set"; both mean the same thing to a person.
+export function isTokenRejected(err: unknown): boolean {
+  if (err instanceof DiscordAPIError && err.status === 401) return true;
+  return err instanceof Error && /Expected token to be set for this request/i.test(err.message);
+}
+
+// Which verb a failed request used, attached to the error on its way out, so
+// the answer can say whether a change may have been applied before it failed.
+const METHOD = Symbol("discordMcpMethod");
+
+export function failedRequestMethod(err: unknown): string | undefined {
+  return err && typeof err === "object" ? ((err as { [METHOD]?: string })[METHOD] ?? undefined) : undefined;
+}
+
+// Reads are tried up to this many times when Discord or the network fails
+// them. Writes are tried once: a write whose answer was lost may already be
+// done, and sending it again would make a second channel, role or message.
+export const READ_TRIES = 3;
+
+function noteMethod(err: unknown, method: string): void {
+  if (!err || typeof err !== "object") return;
+  try {
+    Object.defineProperty(err, METHOD, { value: method, enumerable: false, configurable: true });
+  } catch {
+    // A frozen error keeps no note; the answer then makes no claim either way.
+  }
+}
+
+// What a person does about a token Discord refused.
+export function tokenRejectedMessage(): string {
+  return (
+    "Discord rejected the bot token (401): it was reset, or copied wrong. Copy a new one in the Discord " +
+    "Developer Portal (your app, Bot, Reset Token), then " +
+    (packagedAs() === "mcpb"
+      ? `paste it into "Discord bot token" in ${BUNDLE_SETTINGS} and save.`
+      : "run the setup again to save it: npx @orygn/discord-mcp init")
+  );
+}
+
 // The REST client for a specific bot token, built lazily and cached.
-export function getRestForToken(token: string): REST {
+export function getRestForToken(token: string, wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): REST {
   let rest = restByToken.get(token);
   if (!rest) {
     // The library reports invalid requests (401, 403, 429) only when given
     // an interval, and its default is never. An interval of 1 reports every
-    // one, for get_rate_limit_status.
-    rest = new REST({ version: "10", rejectOnRateLimit: rejectsRateLimit, invalidRequestWarningInterval: 1 }).setToken(token);
+    // one, for get_rate_limit_status. Its own retries (3, on any verb) are
+    // off: reads are retried below, writes never.
+    rest = new REST({ version: "10", rejectOnRateLimit: rejectsRateLimit, invalidRequestWarningInterval: 1, retries: 0 }).setToken(token);
+    const client = rest;
     // Every verb goes through request(), so this one check covers them all.
     const send = rest.request.bind(rest);
-    rest.request = (options) => {
+    rest.request = async (options) => {
       assertSafeRoute(options.fullRoute);
       assertRouteMatchesLinks(options.fullRoute);
-      // A request Discord answered is what makes a day count as real use
-      // in the usage stats (see usageStats.ts).
-      return send(options).then((answer) => {
-        noteDiscordReached();
-        return answer;
-      });
+      const method = String(options.method ?? "GET").toUpperCase();
+      const reads = method === "GET" || method === "HEAD";
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          const answer = await send(options);
+          // A request Discord answered is what makes a day count as real
+          // use in the usage stats (see usageStats.ts).
+          noteDiscordReached();
+          return answer;
+        } catch (err) {
+          // A rejected token: forget this client, so the next call builds a
+          // fresh one and gets Discord's own answer again, not the
+          // library's "Expected token".
+          if (isTokenRejected(err) && restByToken.get(token) === client) restByToken.delete(token);
+          const transient = isDiscordServerError(err) || isTimeout(err) || isNetworkError(err);
+          if (reads && transient && attempt < READ_TRIES) {
+            await wait(500 * attempt);
+            continue;
+          }
+          noteMethod(err, method);
+          throw err;
+        }
+      }
     };
     attachRateLimitObserver(rest);
     restByToken.set(token, rest);
