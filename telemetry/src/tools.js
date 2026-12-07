@@ -17,7 +17,7 @@ export const TOOLS = new Set([
   'get_blueprint', 'get_bot_info', 'get_channel', 'get_channel_access', 'get_channel_permissions',
   'get_event', 'get_event_attendees', 'get_invite', 'get_member', 'get_member_access',
   'get_member_permissions', 'get_message', 'get_onboarding', 'get_poll_results', 'get_rate_limit_status',
-  'get_reactions', 'get_recent_events', 'get_reference_layout', 'get_role_members', 'get_server_overview',
+  'get_reactions', 'get_recent_events', 'get_reference_layout', 'get_role_members', 'get_rules_screening', 'get_server_overview',
   'get_server_preview', 'get_server_widget', 'get_thread', 'get_welcome_screen', 'import_server_template',
   'kick_member', 'leave_server', 'list_app_commands', 'list_automod_rules', 'list_bans', 'list_blueprints',
   'list_changes', 'list_channels', 'list_emojis', 'list_event_subscriptions', 'list_events',
@@ -33,6 +33,6 @@ export const TOOLS = new Set([
   'unban_member', 'undo_change', 'unlock_channel', 'unpin_message', 'unsubscribe_events',
   'update_app_command', 'update_automod_rule', 'update_bot_profile', 'update_channel', 'update_emoji',
   'update_event', 'update_forum_post', 'update_forum_tag', 'update_member', 'update_onboarding',
-  'update_role', 'update_server', 'update_server_widget', 'update_soundboard_sound', 'update_stage',
+  'update_role', 'update_rules_screening', 'update_server', 'update_server_widget', 'update_soundboard_sound', 'update_stage',
   'update_sticker', 'update_thread', 'update_webhook', 'update_welcome_screen',
 ]);

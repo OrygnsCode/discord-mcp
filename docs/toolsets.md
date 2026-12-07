@@ -1,13 +1,13 @@
 # Toolsets
 
-discord-mcp ships 164 tools. Every one of them is described to your AI client
+discord-mcp ships 167 tools. Every one of them is described to your AI client
 before you type anything, which costs context on every request and gives the
 model more options to choose between than most sessions need. The full set is
-about 205 KB of JSON, roughly 51,000 tokens.
+about 222 KB of JSON, roughly 55,000 tokens.
 
 `DISCORD_MCP_TOOLS` narrows that to the groups you actually use.
 
-This is optional. Leave the variable unset and all 164 tools load, exactly as
+This is optional. Leave the variable unset and all 167 tools load, exactly as
 they always have.
 
 ## Using it
@@ -47,16 +47,16 @@ selected, minus the payload of `core` alone.
 
 | Group | Tools | Size | What it covers |
 |---|---|---|---|
-| `core` | 15 | 11.7 KB | Always on. Diagnostics, setup check, server and channel and role listings, message and member search, `find`, `catch_up`. |
-| `messaging` | 21 | 30.6 KB | Sending (with files), editing, replies, DMs, reactions, polls, pins, scheduled messages. |
-| `moderation` | 17 | 19.9 KB | Bans, kicks, timeouts, prune, the audit log, raid actions, AutoMod rules. |
-| `structure` | 28 | 37.0 KB | Channels, roles, and permission overwrites, including locking and cloning, undoing any recorded change, and the security review with its who-can-reach views. |
-| `builder` | 11 | 31.4 KB | Planning a server from a brief or a template link, editing an existing one, executing plans, blueprints and diffs. |
-| `threads` | 8 | 6.4 KB | Threads and their members. |
-| `forums` | 8 | 9.0 KB | Forum posts, replies, and tags. |
-| `community` | 31 | 29.0 KB | Invites, webhooks, events, stages, emojis, stickers, soundboard. |
-| `server` | 21 | 22.9 KB | Server settings, widget, welcome screen, onboarding, templates, the bot's presence and profile, leaving a server, slash commands. |
-| `realtime` | 4 | 2.8 KB | Live gateway event subscriptions. |
+| `core` | 15 | 12.1 KB | Always on. Diagnostics, setup check, server and channel and role listings, message and member search, `find`, `catch_up`. |
+| `messaging` | 21 | 33.0 KB | Sending (with files), editing, replies, DMs, reactions, polls, pins, scheduled messages. |
+| `moderation` | 17 | 20.3 KB | Bans, kicks, timeouts, prune, the audit log, raid actions, AutoMod rules. |
+| `structure` | 29 | 40.6 KB | Channels, roles, and permission overwrites, including locking, cloning, and archiving, undoing any recorded change, and the security review with its who-can-reach views. |
+| `builder` | 11 | 32.8 KB | Planning a server from a brief or a template link, editing an existing one, executing plans, blueprints and diffs. |
+| `threads` | 8 | 6.7 KB | Threads and their members. |
+| `forums` | 8 | 10.3 KB | Forum posts, replies, and tags. |
+| `community` | 31 | 30.7 KB | Invites, webhooks, events, stages, emojis, stickers, soundboard. |
+| `server` | 23 | 27.3 KB | Server settings, widget, welcome screen, rules screening, onboarding, templates, the bot's presence and profile, leaving a server, slash commands. |
+| `realtime` | 4 | 2.9 KB | Live gateway event subscriptions. |
 
 ## What it saves
 
@@ -65,14 +65,14 @@ bytes each:
 
 | Setting | Tools | Payload | Tokens | Saved |
 |---|---|---|---|---|
-| unset (everything) | 164 | 205,494 B | ~51,400 | |
-| `core` only | 15 | 11,992 B | ~3,000 | 94% |
-| `messaging` | 36 | 43,325 B | ~10,800 | 79% |
-| `builder` | 26 | 44,117 B | ~11,000 | 79% |
-| `messaging,moderation` | 53 | 63,652 B | ~15,900 | 69% |
-| `messaging,moderation,structure` | 81 | 101,556 B | ~25,400 | 51% |
-| `DISCORD_MCP_READ_ONLY=true` | 60 | 49,984 B | ~12,500 | 76% |
-| read-only with `messaging,moderation` | 24 | 18,303 B | ~4,600 | 91% |
+| unset (everything) | 167 | 221,991 B | ~55,500 | |
+| `core` only | 15 | 12,405 B | ~3,100 | 94% |
+| `messaging` | 36 | 46,219 B | ~11,600 | 79% |
+| `builder` | 26 | 45,954 B | ~11,500 | 79% |
+| `messaging,moderation` | 53 | 67,052 B | ~16,800 | 70% |
+| `messaging,moderation,structure` | 82 | 108,657 B | ~27,200 | 51% |
+| `DISCORD_MCP_READ_ONLY=true` | 61 | 52,524 B | ~13,100 | 76% |
+| read-only with `messaging,moderation` | 24 | 18,906 B | ~4,700 | 91% |
 
 ## Choosing a set
 

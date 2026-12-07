@@ -46,7 +46,7 @@ const P = PermissionFlagsBits;
 const TEMPLATE_REF =
   /^\s*(?:(?:https?:\/\/)?(?:discord\.new|discord(?:app)?\.com\/template)\/)?[A-Za-z0-9-]{2,64}\s*$/i;
 
-const VERIFICATION_LEVELS: Record<string, number> = {
+export const VERIFICATION_LEVELS: Record<string, number> = {
   none: 0,
   low: 1,
   medium: 2,
@@ -54,7 +54,7 @@ const VERIFICATION_LEVELS: Record<string, number> = {
   very_high: 4,
 };
 
-const MEDIA_FILTERS: Record<string, number> = { off: 0, members_without_roles: 1, all_members: 2 };
+export const MEDIA_FILTERS: Record<string, number> = { off: 0, members_without_roles: 1, all_members: 2 };
 
 function templateDigest(t: APITemplate) {
   return {
@@ -93,6 +93,39 @@ async function welcomeScreenProblem(rest: import("@discordjs/rest").REST, guildI
 // The channel types a welcome card can point to.
 const WELCOME_CARD_TYPES = [0, 5, 15, 16];
 
+// Rules screening (Discord's membership screening): new members accept the
+// server's rules before they can talk. Discord shows it on Community
+// servers. The form holds one list of rules, and whether it applies is the
+// server feature below, which the form's enabled switch sets. Discord's
+// limits, measured: 1 to 16 rules of up to 300 characters, and a
+// description of up to 300.
+const SCREENING_GATE = "MEMBER_VERIFICATION_GATE_ENABLED";
+export const MAX_SCREENING_RULES = 16;
+const SCREENING_LABEL = "Read and agree to the server rules";
+
+interface ScreeningForm {
+  description?: string | null;
+  form_fields?: Array<{ field_type: string; label?: string; values?: string[] | null; required?: boolean }>;
+}
+
+function screeningPath(guildId: string): `/${string}` {
+  return `/guilds/${guildId}/member-verification`;
+}
+
+// The form, or undefined when the server has never had one.
+async function screeningForm(rest: import("@discordjs/rest").REST, guildId: string): Promise<ScreeningForm | undefined> {
+  try {
+    return (await rest.get(screeningPath(guildId))) as ScreeningForm;
+  } catch (err) {
+    if (err instanceof DiscordAPIError && err.code === 10068) return undefined;
+    throw err;
+  }
+}
+
+export function screeningRules(form: ScreeningForm | undefined): string[] {
+  return form?.form_fields?.find((f) => f.field_type === "TERMS")?.values ?? [];
+}
+
 // A card's emoji as Discord stores it: a Unicode emoji by itself, or one of
 // the server's own by its ID (and name). Given as the emoji, <:name:id>, its
 // ID, or its name.
@@ -116,6 +149,34 @@ async function welcomeEmoji(
   }
   if (v.length > 0 && v.length <= 16 && !/[\w\s]/.test(v)) return { emoji_id: null, emoji_name: v };
   return `${quoted(v)} is not an emoji. Use one such as 👋, or one of the server's own by name or ID.`;
+}
+
+// The messages Discord posts in the system channel. Discord stores each as
+// a flag that turns it off (system_channel_flags), so showing one clears it.
+export const SYSTEM_MESSAGES = {
+  join: { bit: 1 << 0, label: "join messages" },
+  boosts: { bit: 1 << 1, label: "boost messages" },
+  setup_tips: { bit: 1 << 2, label: "setup tips" },
+  join_sticker_replies: { bit: 1 << 3, label: "sticker replies to join messages" },
+  role_purchases: { bit: 1 << 4, label: "role purchase messages" },
+  role_purchase_sticker_replies: { bit: 1 << 5, label: "sticker replies to role purchase messages" },
+} as const;
+export type SystemMessage = keyof typeof SYSTEM_MESSAGES;
+
+export function shown(flags: number, key: SystemMessage): boolean {
+  return (flags & SYSTEM_MESSAGES[key].bit) === 0;
+}
+
+// The flags with each given message shown or turned off; the rest as they were.
+export function systemFlags(flags: number, given: ReadonlyArray<readonly [SystemMessage, boolean]>): number {
+  let next = flags;
+  for (const [key, show] of given) next = show ? next & ~SYSTEM_MESSAGES[key].bit : next | SYSTEM_MESSAGES[key].bit;
+  return next;
+}
+
+// Which system messages are shown, for reading back.
+export function systemMessagesNow(flags: number): Record<SystemMessage, boolean> {
+  return Object.fromEntries((Object.keys(SYSTEM_MESSAGES) as SystemMessage[]).map((k) => [k, shown(flags, k)])) as Record<SystemMessage, boolean>;
 }
 
 export function registerSettingsTools(
@@ -149,6 +210,17 @@ export function registerSettingsTools(
           .describe("Voice channel name or ID, or none to clear."),
         system_channel: z.string().optional()
           .describe("Channel for join notices, or none to clear."),
+        system_messages: z
+          .object({
+            join: z.boolean().optional().describe("A message when someone joins."),
+            join_sticker_replies: z.boolean().optional().describe("The button under a join message to wave back with a sticker."),
+            boosts: z.boolean().optional().describe("A message when someone boosts the server."),
+            setup_tips: z.boolean().optional().describe("Discord's tips for setting up the server."),
+            role_purchases: z.boolean().optional().describe("A message when someone buys a role subscription."),
+            role_purchase_sticker_replies: z.boolean().optional().describe("The sticker reply button under those."),
+          })
+          .optional()
+          .describe("Which messages Discord posts in the system channel: true shows one, false turns it off. Only those passed change."),
         community: z.boolean().optional()
           .describe(
             "Enable or disable the Community feature. Enabling needs " +
@@ -187,6 +259,7 @@ export function registerSettingsTools(
       afk_timeout_seconds,
       afk_channel,
       system_channel,
+      system_messages,
       community,
       rules_channel,
       public_updates_channel,
@@ -352,6 +425,23 @@ export function registerSettingsTools(
           changes.push(`system channel to ${channelLabel(target)}`);
         }
       }
+      let sameMessages = false;
+      if (system_messages !== undefined) {
+        const given = Object.entries(system_messages).filter(([, v]) => v !== undefined) as Array<[SystemMessage, boolean]>;
+        if (given.length === 0) return fail("system_messages needs at least one of its switches, such as join: false.", { error_kind: "validation" });
+        const flagsNow = Number((await serverNow()).system_channel_flags ?? 0);
+        const next = systemFlags(flagsNow, given);
+        const turned = given.filter(([key, show]) => shown(flagsNow, key) !== show);
+        if (turned.length > 0) {
+          body.system_channel_flags = next;
+          changes.push(...turned.map(([key, show]) => `${SYSTEM_MESSAGES[key].label} ${show ? "on" : "off"}`));
+        } else {
+          sameMessages = true;
+        }
+      }
+      if (changes.length === 0 && sameMessages) {
+        return ok("The system messages are already as asked. Nothing was changed.", { changed: [] });
+      }
       if (changes.length === 0) return fail("Pass at least one field to change.");
 
       // Settings that guard the server can be raised at once. Lowering one
@@ -391,6 +481,7 @@ export function registerSettingsTools(
             afk_timeout_seconds: afk_timeout_seconds ?? null,
             afk_channel: afk_channel ?? null,
             system_channel: system_channel ?? null,
+            system_messages: system_messages ?? null,
             community: community ?? null,
             rules_channel: rules_channel ?? null,
             public_updates_channel: public_updates_channel ?? null,
@@ -595,6 +686,118 @@ export function registerSettingsTools(
       return ok(
         `Widget is now ${widget.enabled ? "enabled" : "disabled"}.`,
         widget
+      );
+    })
+  );
+
+  server.registerTool(
+    "get_rules_screening",
+    {
+      title: "Get rules screening",
+      description:
+        "Rules screening (membership screening): whether new members must accept the server's rules before " +
+        "they can talk, and the rules and description they are shown.",
+      inputSchema: { guild: guildParam },
+      annotations: { readOnlyHint: true },
+    },
+    guarded(async ({ guild }) => {
+      const { rest, guildId } = await enter(config, guild);
+      const server = (await rest.get(Routes.guild(guildId))) as APIGuild;
+      const community = server.features.includes(GuildFeature.Community);
+      const enabled = server.features.includes(SCREENING_GATE as GuildFeature);
+      const form = await screeningForm(rest, guildId);
+      const rules = screeningRules(form);
+      const summary = enabled
+        ? `Rules screening is on: new members accept ${rules.length} rule${rules.length === 1 ? "" : "s"} before they can talk.`
+        : rules.length > 0
+          ? `Rules screening is off; ${rules.length} rule${rules.length === 1 ? " is" : "s are"} saved for when it is turned on.`
+          : "Rules screening is off, and no rules are set.";
+      return ok(
+        summary + (community ? "" : " Discord shows it on Community servers, and this one is not."),
+        { enabled, community, description: form?.description ?? "", rules }
+      );
+    })
+  );
+
+  server.registerTool(
+    "update_rules_screening",
+    {
+      title: "Update rules screening",
+      description:
+        "Set rules screening (membership screening): the rules new members must accept before they can talk, " +
+        "the description above them, and whether it is on. Passing rules replaces the list. Turning it off " +
+        `lowers the server's protection, so that needs confirming: ${CONFIRM_STEPS}. Needs a Community server.`,
+      inputSchema: {
+        guild: guildParam,
+        enabled: z.boolean().optional().describe("true makes new members accept the rules first; false stops it."),
+        rules: z.array(z.string().trim().min(1).max(300)).min(1).max(MAX_SCREENING_RULES).optional()
+          .describe("The rules, in order, 1 to 16 of up to 300 characters each. Replaces the list."),
+        description: z.string().max(300).optional().describe("Text shown above the rules; an empty string clears it."),
+        dry_run: dryRunParam,
+        confirm_token: confirmTokenParam,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    },
+    guarded(async ({ guild, enabled, rules, description, dry_run, confirm_token }) => {
+      if (enabled === undefined && rules === undefined && description === undefined) {
+        return fail("Pass enabled, rules, description, or more than one of them.", { error_kind: "validation" });
+      }
+      const { rest, guildId } = await enter(config, guild);
+      const perms = await botPermissions(rest, guildId);
+      requirePermissions(perms, [[P.ManageGuild, "Manage Server"]], "in this server");
+      const server = (await rest.get(Routes.guild(guildId))) as APIGuild;
+      if (!server.features.includes(GuildFeature.Community)) {
+        return fail(
+          "Rules screening works on Community servers, and this one is not. update_server with community true " +
+            "(and a rules and an updates channel) turns Community on. Nothing was changed.",
+          { error_kind: "community_required" }
+        );
+      }
+      const wasOn = server.features.includes(SCREENING_GATE as GuildFeature);
+      const form = await screeningForm(rest, guildId);
+      const rulesBefore = screeningRules(form);
+      const rulesAfter = rules ?? rulesBefore;
+      if (enabled === true && rulesAfter.length === 0) {
+        return fail("Rules screening shows new members a list of rules to accept, and none is set. Pass rules too.", { error_kind: "validation" });
+      }
+
+      const changes: string[] = [];
+      if (enabled !== undefined && enabled !== wasOn) changes.push(enabled ? "turned on" : "turned off");
+      if (rules !== undefined && JSON.stringify(rules) !== JSON.stringify(rulesBefore)) changes.push(`${rules.length} rule${rules.length === 1 ? "" : "s"}`);
+      if (description !== undefined && description !== (form?.description ?? "")) changes.push(description === "" ? "description cleared" : "description");
+      const before = { enabled: wasOn, description: form?.description ?? "", rules: rulesBefore };
+      if (changes.length === 0) {
+        return ok("Rules screening is already as asked. Nothing was changed.", { changed: [], before });
+      }
+
+      // Turning it off lets new members talk without accepting anything.
+      if (enabled === false && wasOn) {
+        const gate = gateDestructive({
+          tool: "update_rules_screening",
+          args: { enabled, rules: rules ?? null, description: description ?? null },
+          dryRun: dry_run,
+          confirmToken: confirm_token,
+          previewSummary:
+            `Would turn rules screening off${changes.length > 1 ? ` and set ${changes.filter((c) => c !== "turned off").join(", ")}` : ""}: ` +
+            "new members could talk without accepting the rules first.",
+          previewDetails: { changes, before },
+        });
+        if (gate) return gate;
+      }
+      if (dry_run) {
+        return ok(`Dry run: would set rules screening: ${changes.join(", ")}. Nothing was changed.`, { executed: false, before });
+      }
+
+      const body: Record<string, unknown> = {};
+      if (rules !== undefined) body.form_fields = [{ field_type: "TERMS", label: SCREENING_LABEL, values: rules, required: true }];
+      if (description !== undefined) body.description = description;
+      if (enabled !== undefined) body.enabled = enabled;
+      const saved = (await rest.patch(screeningPath(guildId), { body, reason: "Rules screening set via discord-mcp" })) as ScreeningForm;
+      const isOn = ((await rest.get(Routes.guild(guildId))) as APIGuild).features.includes(SCREENING_GATE as GuildFeature);
+      return ok(
+        `Rules screening set: ${changes.join(", ")}. It is ${isOn ? "on" : "off"}.` +
+          " update_rules_screening with the earlier values in before puts it back.",
+        { enabled: isOn, description: saved.description ?? "", rules: screeningRules(saved), changed: changes, before }
       );
     })
   );

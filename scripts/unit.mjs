@@ -6576,6 +6576,8 @@ try {
   let event;
   let otherEvent;
   let messages;
+  let screening;
+  const { DiscordAPIError } = await import("@discordjs/rest");
   let widget = { enabled: false, channel_id: null };
   let guildReads = 0;
   const writes = [];
@@ -6617,6 +6619,18 @@ try {
       return structuredClone(members[m[1]]);
     }
     if (p === `/guilds/${G}/incident-actions` && method === "PUT") { guild.incidents_data = { ...(guild.incidents_data ?? {}), ...opts.body }; return structuredClone(opts.body); }
+    if (p === `/guilds/${G}/member-verification`) {
+      // As measured live: no form is 404 10068; enabled sets the server's
+      // gate feature and is not part of the form Discord answers with.
+      if (method === "GET") {
+        if (!screening) throw new DiscordAPIError({ message: "Unknown Guild Member Verification Form", code: 10068 }, 10068, 404, "GET", p, {});
+        return structuredClone(screening);
+      }
+      const { enabled, ...form } = opts.body;
+      screening = { version: "v", description: "", form_fields: [], ...(screening ?? {}), ...form };
+      if (enabled !== undefined) guild.features = enabled ? [...new Set([...guild.features, "MEMBER_VERIFICATION_GATE_ENABLED"])] : guild.features.filter((f) => f !== "MEMBER_VERIFICATION_GATE_ENABLED");
+      return structuredClone(screening);
+    }
     if (p === `/guilds/${G}/widget`) { if (method === "PATCH") Object.assign(widget, opts.body); return structuredClone(widget); }
     if (p === `/guilds/${G}/auto-moderation/rules` && method === "GET") return structuredClone(rules);
     if ((m = p.match(/^\/guilds\/\d+\/auto-moderation\/rules\/(\d+)$/))) { const rule = rules.find((x) => x.id === m[1]); if (method === "PATCH") Object.assign(rule, opts.body); return structuredClone(rule); }
@@ -6903,7 +6917,7 @@ try {
   const lowToken = r.data.confirm_token;
   r = await call("update_server", { verification_level: "none", confirm_token: lowToken });
   check(r.isError && /issued for a different action/.test(r.summary) && guild.verification_level === 3, "update_server: a token for one level does not lower it further");
-  const extras = { name: "Renamed", description: "d", afk_timeout_seconds: 60, afk_channel: "none", system_channel: "none", community: false, rules_channel: "general", public_updates_channel: "general", icon_url: "none", banner_url: "none", invite_background_url: "none", discovery_background_url: "none", explicit_media_filter: "all_members", default_notifications: "only_mentions" };
+  const extras = { name: "Renamed", description: "d", afk_timeout_seconds: 60, afk_channel: "none", system_channel: "none", system_messages: { join: false }, community: false, rules_channel: "general", public_updates_channel: "general", icon_url: "none", banner_url: "none", invite_background_url: "none", discovery_background_url: "none", explicit_media_filter: "all_members", default_notifications: "only_mentions" };
   for (const [key, value] of Object.entries(extras)) {
     r = await call("update_server", { verification_level: "low", [key]: value, confirm_token: lowToken });
     check(r.isError && /issued for a different action/.test(r.summary) && writes.length === 0, `update_server: nor carry ${key} along`);
@@ -6945,6 +6959,54 @@ try {
   r = await call("update_server", { verification_level: "none" });
   delete process.env.DISCORD_MCP_SAFE_MODE;
   check(!r.isError && guild.verification_level === 0 && r.data.executed === undefined, "update_server: with safe mode off nothing is asked");
+
+  // ---- system messages ----
+  reset();
+  guild.system_channel_flags = 0;
+  r = await call("update_server", { system_messages: { join: false, boosts: false } });
+  check(!r.isError && guild.system_channel_flags === 3 && r.summary.startsWith("Updated the server: join messages off, boost messages off.") && typeof r.data.change_id === "string", `update_server: system messages are turned off as Discord's flags, recorded for undo (${r.summary})`);
+  r = await call("update_server", { system_messages: { join: false } });
+  check(!r.isError && writes.length === 0 && r.summary === "The system messages are already as asked. Nothing was changed.", "update_server: one already off is left alone");
+  r = await call("update_server", { system_messages: { join: true, setup_tips: false } });
+  check(!r.isError && guild.system_channel_flags === 6 && /join messages on, setup tips off/.test(r.summary), `update_server: one turned back on clears its flag, the others stay (${guild.system_channel_flags})`);
+  r = await call("update_server", { system_messages: {} });
+  check(r.isError && /at least one of its switches/.test(r.summary) && writes.length === 0, "update_server: system_messages with no switch is refused");
+  Object.assign(guild, { roles: [], emojis: [], premium_tier: 0, system_channel_id: GENERAL, afk_timeout: 300, verification_level: 2, explicit_content_filter: 1, default_message_notifications: 0 });
+  let ov = await call("get_server_overview");
+  check(JSON.stringify(ov.data.settings) === JSON.stringify({ verification_level: "medium", explicit_media_filter: "members_without_roles", default_notifications: "all_messages", system_channel_id: GENERAL, system_messages: { join: true, boosts: false, setup_tips: false, join_sticker_replies: true, role_purchases: true, role_purchase_sticker_replies: true }, rules_channel_id: null, afk_channel_id: null, afk_timeout_seconds: 300 }), `overview: the settings update_server sets, in its words (${JSON.stringify(ov.data.settings)})`);
+
+  // ---- rules screening ----
+  reset();
+  screening = undefined;
+  r = await call("update_rules_screening", { enabled: true, rules: ["Be kind."] });
+  check(r.isError && r.data.error_kind === "community_required" && writes.length === 0, "rules screening: a server that is not Community is told so, and nothing is sent");
+  r = await call("get_rules_screening");
+  check(!r.isError && r.data.enabled === false && r.data.rules.length === 0 && r.summary === "Rules screening is off, and no rules are set. Discord shows it on Community servers, and this one is not.", `rules screening: with no form, it is off with no rules (${r.summary})`);
+  guild.features = ["COMMUNITY"];
+  r = await call("update_rules_screening", { enabled: true });
+  check(r.isError && /none is set\. Pass rules too/.test(r.summary) && writes.length === 0, "rules screening: turning it on with no rules asks for them");
+  r = await call("update_rules_screening", { enabled: true, rules: ["Be kind.", "No spam."], description: "Welcome!" });
+  const sent = writes.find((w) => w.path === `/guilds/${G}/member-verification`);
+  check(!r.isError && sent && sent.body.enabled === true && JSON.stringify(sent.body.form_fields) === JSON.stringify([{ field_type: "TERMS", label: "Read and agree to the server rules", values: ["Be kind.", "No spam."], required: true }]) && sent.body.description === "Welcome!", `rules screening: the rules go as one list to accept, with the description (${JSON.stringify(sent?.body)})`);
+  check(r.data.enabled === true && guild.features.includes("MEMBER_VERIFICATION_GATE_ENABLED") && r.data.changed.join() === "turned on,2 rules,description" && r.data.before.enabled === false && r.summary.startsWith("Rules screening set: turned on, 2 rules, description. It is on."), `rules screening: turning it on happens at once, with what it was before (${r.summary})`);
+  r = await call("get_rules_screening");
+  check(r.data.enabled === true && r.data.rules.join("|") === "Be kind.|No spam." && r.data.description === "Welcome!" && r.summary === "Rules screening is on: new members accept 2 rules before they can talk.", `rules screening: read back as set (${r.summary})`);
+  r = await call("update_rules_screening", { enabled: true, rules: ["Be kind.", "No spam."] });
+  check(!r.isError && writes.length === 0 && r.summary === "Rules screening is already as asked. Nothing was changed.", "rules screening: the same again sends nothing");
+  r = await call("update_rules_screening", { rules: ["Be kind.", "No spam.", "No NSFW."] });
+  check(!r.isError && screening.form_fields[0].values.length === 3 && guild.features.includes("MEMBER_VERIFICATION_GATE_ENABLED"), "rules screening: changing the rules happens at once and keeps it on");
+  r = await call("update_rules_screening", { enabled: false });
+  check(previews(r) && guild.features.includes("MEMBER_VERIFICATION_GATE_ENABLED") && /new members could talk without accepting the rules first/.test(r.summary), `rules screening: turning it off previews first (${r.summary})`);
+  const screeningOff = r.data.confirm_token;
+  r = await call("update_rules_screening", { enabled: false, description: "x", confirm_token: screeningOff });
+  check(r.isError && /different action/.test(r.summary) && writes.length === 0, "rules screening: the token carries nothing else along");
+  r = await call("update_rules_screening", { enabled: false, confirm_token: screeningOff });
+  check(!r.isError && !guild.features.includes("MEMBER_VERIFICATION_GATE_ENABLED") && r.data.enabled === false && screening.form_fields[0].values.length === 3, "rules screening: the token turns it off, and the rules stay saved");
+  r = await call("get_rules_screening");
+  check(r.summary === "Rules screening is off; 3 rules are saved for when it is turned on.", `rules screening: off with rules saved is said (${r.summary})`);
+  const { z } = await import("zod");
+  const ruleSchema = z.object(tools.update_rules_screening.def.inputSchema);
+  check(!ruleSchema.safeParse({ rules: Array(17).fill("r") }).success && ruleSchema.safeParse({ rules: Array(16).fill("r") }).success && !ruleSchema.safeParse({ rules: ["x".repeat(301)] }).success && !ruleSchema.safeParse({ rules: ["   "] }).success && !ruleSchema.safeParse({ description: "d".repeat(301) }).success, "rules screening: Discord's limits, as measured, are checked first (16 rules, 300 characters, no empty rule)");
 
   if (savedData === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
   else process.env.DISCORD_MCP_DATA_DIR = savedData;

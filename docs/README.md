@@ -10,7 +10,7 @@ covers installation and first use, start to finish.
 - [Multiple bots](multi-bot.md): running several bots, one per server, from
   a single install.
 - [Toolsets](toolsets.md): loading only the tool groups a session needs,
-  instead of all 164.
+  instead of all 167.
 - [Connecting AI clients](clients.md): exact configuration for Claude
   Desktop (bundle or config file), Claude Code, VS Code, Cursor, Windsurf,
   Codex CLI, Cline, ChatGPT, and any other MCP client.

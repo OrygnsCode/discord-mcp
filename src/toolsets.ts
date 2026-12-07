@@ -205,6 +205,8 @@ const OPTIONAL: Record<string, readonly string[]> = {
     "update_server_widget",
     "get_welcome_screen",
     "update_welcome_screen",
+    "get_rules_screening",
+    "update_rules_screening",
     "get_onboarding",
     "update_onboarding",
     "list_integrations",

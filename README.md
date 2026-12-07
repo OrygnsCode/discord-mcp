@@ -272,7 +272,7 @@ are configured in a `bots.json` in the same directory; see
 |---|---|
 | `DISCORD_TOKEN` | The bot token. Required for anything real; the server boots without it and the diagnostics explain what to fix. |
 | `DISCORD_MCP_GUILD` | Optional default server ID so tools can omit the guild parameter. |
-| `DISCORD_MCP_TOOLS` | Which tool groups to load. Unset loads all 164. See [Toolsets](docs/toolsets.md). |
+| `DISCORD_MCP_TOOLS` | Which tool groups to load. Unset loads all 167. See [Toolsets](docs/toolsets.md). |
 | `DISCORD_MCP_READ_ONLY` | Off by default. `true` loads only the 60 tools that change nothing, and scheduled messages wait for an install that may send them. |
 | `DISCORD_MCP_ALLOWED_SERVERS` | Optional. Server IDs, separated by commas, that the tools may act in; every other server is refused. A default server, if set, must be one of them. |
 | `DISCORD_MCP_TELEMETRY` | Default on for an installed copy: the anonymous daily usage report described in [Privacy](docs/privacy.md). `off` turns it off, and so does `DO_NOT_TRACK=1`. |
@@ -359,7 +359,7 @@ nothing about your servers. `DISCORD_MCP_UPDATE_CHECK=false` turns it off.
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and their fixes. |
 | [Security whitepaper](docs/security-whitepaper.md) | Plain language: what discord-mcp can and cannot touch, for whoever decides whether to install it. |
 | [SECURITY.md](SECURITY.md) | The engineering level threat model and audit findings. |
-| [Tool catalog](docs/tool-catalog.md) | The full contract of all 164 tools. |
+| [Tool catalog](docs/tool-catalog.md) | The full contract of all 167 tools. |
 
 The docs are written to be read by AI assistants too: paste a page at
 your AI and have it walk you through.

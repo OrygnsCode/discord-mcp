@@ -21,6 +21,12 @@ import { rankCandidates, resolveOne, type Resolvable, noSingleMatch } from "../d
 import { compareRolesLowToHigh } from "../discord/preflight.js";
 import { boostUnlocks, emojiSlots, missingUnlocks, soundSlots, stickerSlots } from "../discord/limits.js";
 import { ok, fail } from "../envelope.js";
+import { MEDIA_FILTERS, VERIFICATION_LEVELS, systemMessagesNow } from "./settings.js";
+
+// A setting's value in the words update_server takes.
+function settingName(table: Record<string, number>, value: number): string {
+  return Object.entries(table).find(([, v]) => v === value)?.[0] ?? String(value);
+}
 import {
   enter,
   guarded,
@@ -185,6 +191,17 @@ export function registerReadTools(
           slots,
           unlocked: boostUnlocks(features),
           features: guildData.features.slice(0, 10),
+          // What update_server sets, in the words it takes.
+          settings: {
+            verification_level: settingName(VERIFICATION_LEVELS, guildData.verification_level),
+            explicit_media_filter: settingName(MEDIA_FILTERS, guildData.explicit_content_filter),
+            default_notifications: guildData.default_message_notifications === 1 ? "only_mentions" : "all_messages",
+            system_channel_id: guildData.system_channel_id ?? null,
+            system_messages: systemMessagesNow(Number(guildData.system_channel_flags ?? 0)),
+            rules_channel_id: guildData.rules_channel_id ?? null,
+            afk_channel_id: guildData.afk_channel_id ?? null,
+            afk_timeout_seconds: guildData.afk_timeout,
+          },
           ...(hidden.count === 0 ? {} : { hidden_from_bot: hidden }),
           ...(paused.length > 0 || flagged
             ? {
