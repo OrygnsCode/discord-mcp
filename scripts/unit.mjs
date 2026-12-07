@@ -6985,6 +6985,18 @@ try {
   let ov = await call("get_server_overview");
   check(JSON.stringify(ov.data.settings) === JSON.stringify({ verification_level: "medium", explicit_media_filter: "members_without_roles", default_notifications: "all_messages", system_channel_id: GENERAL, system_messages: { join: true, boosts: false, setup_tips: false, join_sticker_replies: true, role_purchases: true, role_purchase_sticker_replies: true }, rules_channel_id: null, afk_channel_id: null, afk_timeout_seconds: 300 }), `overview: the settings update_server sets, in its words (${JSON.stringify(ov.data.settings)})`);
 
+  // ---- an empty category still shows in list_channels ----
+  guildChannels = [
+    { id: "987000000000000901", name: "Archive", type: 4, position: 5, permission_overwrites: [] },
+    { id: "987000000000000902", name: "Text Channels", type: 4, position: 0, permission_overwrites: [] },
+    { id: GENERAL, name: "general", type: 0, position: 0, parent_id: "987000000000000902", permission_overwrites: [] },
+  ];
+  let lc = await call("list_channels");
+  check(!lc.isError && JSON.stringify(lc.data.empty_categories) === JSON.stringify([{ id: "987000000000000901", name: "Archive" }]) && lc.data.channels.length === 1 && lc.summary === '1 channel(s) in this server. 1 category has no channel the bot can see: "Archive".', `list_channels: a category with nothing in it is listed on its own (${lc.summary})`);
+  lc = await call("list_channels", { type: "category" });
+  check(!lc.isError && !("empty_categories" in lc.data) && lc.data.channels.length === 2, "list_channels: asking for categories lists them all, empty or not, and adds nothing");
+  guildChannels = undefined;
+
   // ---- rules screening ----
   reset();
   screening = undefined;

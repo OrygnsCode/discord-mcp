@@ -225,7 +225,7 @@ export function registerReadTools(
       description:
         "The channels in a server the bot can see, grouped by category, with " +
         "type and topic. Filter by type: text, voice, forum, stage, " +
-        "announcement, category. Channels the bot lacks View Channel on are " +
+        "announcement, category. A category with no channel the bot can see is listed in empty_categories. Channels the bot lacks View Channel on are " +
         "left out by Discord; hidden_from_bot says how many when any are.",
       inputSchema: {
         guild: guildParam,
@@ -267,13 +267,30 @@ export function registerReadTools(
           ...(c.topic ? { topic: c.topic } : {}),
         }));
 
+      // A category is named only through the channels in it, so one with
+      // none the bot can see is listed on its own; otherwise it would not
+      // show at all.
+      const empty = type
+        ? []
+        : channels
+            .filter((c) => c.type === 4 && !channels.some((x) => x.parent_id === c.id))
+            .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+            .map((c) => ({ id: c.id, name: c.name }));
       const hidden = hiddenChannelSummary(rest, guildId, channels);
       return ok(
         `${listed.length} channel(s)` +
           (type ? ` of type ${type}` : "") +
           ` in this server.` +
+          (empty.length
+            ? ` ${empty.length === 1 ? "1 category has" : `${empty.length} categories have`} no channel the bot can see: ` +
+              `${empty.slice(0, 10).map((c) => quoted(c.name)).join(", ")}${empty.length > 10 ? ", and more" : ""}.`
+            : "") +
           (hidden.count ? ` ${hidden.count} more are hidden from the bot.` : ""),
-        { channels: listed, ...(hidden.count === 0 ? {} : { hidden_from_bot: hidden }) }
+        {
+          channels: listed,
+          ...(empty.length ? { empty_categories: empty } : {}),
+          ...(hidden.count === 0 ? {} : { hidden_from_bot: hidden }),
+        }
       );
     })
   );
