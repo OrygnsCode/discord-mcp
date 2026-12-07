@@ -67,16 +67,55 @@ function templateDigest(t: APITemplate) {
   };
 }
 
-// Welcome screens only exist on Community servers; the raw 403/404 from
-// Discord is unhelpful, so both read and write translate it.
-function welcomeScreenProblem(err: unknown): string | null {
-  if (err instanceof DiscordAPIError && (err.status === 404 || err.status === 403)) {
-    return (
-      "This server has no welcome screen. Discord only offers one on " +
-      "Community servers (Server Settings, Enable Community)."
+// Welcome screens only exist on Community servers. Discord answers 403 or
+// 404 both when the server is not one and when the bot may not manage it,
+// so the server's features decide which to say.
+async function welcomeScreenProblem(rest: import("@discordjs/rest").REST, guildId: string, err: unknown): Promise<ReturnType<typeof fail> | null> {
+  if (!(err instanceof DiscordAPIError) || (err.status !== 404 && err.status !== 403)) return null;
+  const features = await rest
+    .get(Routes.guild(guildId))
+    .then((g) => (g as APIGuild).features ?? [])
+    .catch(() => undefined);
+  if (features && !features.includes(GuildFeature.Community)) {
+    return fail(
+      "This server has no welcome screen: Discord only offers one on Community servers. update_server with " +
+        "community true (and a rules and an updates channel) turns Community on.",
+      { error_kind: "community_required", discord_error: { code: err.code, status: err.status } }
     );
   }
-  return null;
+  return fail(
+    `Discord refused (${err.status}${err.code ? `, code ${err.code}` : ""}) on this Community server's welcome screen. ` +
+      "The bot needs the Manage Server permission for it.",
+    { error_kind: "permission", discord_error: { code: err.code, status: err.status } }
+  );
+}
+
+// The channel types a welcome card can point to.
+const WELCOME_CARD_TYPES = [0, 5, 15, 16];
+
+// A card's emoji as Discord stores it: a Unicode emoji by itself, or one of
+// the server's own by its ID (and name). Given as the emoji, <:name:id>, its
+// ID, or its name.
+async function welcomeEmoji(
+  rest: import("@discordjs/rest").REST,
+  guildId: string,
+  value: string
+): Promise<{ emoji_id: string | null; emoji_name: string | null } | string> {
+  const v = value.trim();
+  const custom = /^<a?:(\w{2,32}):(\d{17,20})>$/.exec(v);
+  if (custom) return { emoji_id: custom[2]!, emoji_name: custom[1]! };
+  const own = async () => ((await rest.get(Routes.guildEmojis(guildId))) as Array<{ id: string; name: string | null }>);
+  if (/^\d{17,20}$/.test(v)) {
+    const found = (await own()).find((e) => e.id === v);
+    return found ? { emoji_id: found.id, emoji_name: found.name } : `No emoji with the ID ${v} in this server.`;
+  }
+  const name = /^:?(\w{2,32}):?$/.exec(v)?.[1];
+  if (name && /[a-z_]/i.test(name)) {
+    const found = (await own()).find((e) => e.name === name);
+    return found ? { emoji_id: found.id, emoji_name: found.name } : `This server has no emoji named ${quoted(name)}. Use a Unicode emoji such as 👋, or one of the server's own.`;
+  }
+  if (v.length > 0 && v.length <= 16 && !/[\w\s]/.test(v)) return { emoji_id: null, emoji_name: v };
+  return `${quoted(v)} is not an emoji. Use one such as 👋, or one of the server's own by name or ID.`;
 }
 
 export function registerSettingsTools(
@@ -574,19 +613,25 @@ export function registerSettingsTools(
         const screen = (await rest.get(
           Routes.guildWelcomeScreen(guildId)
         )) as APIGuildWelcomeScreen;
+        // A server that left Community keeps its old screen, readable but
+        // not shown and not changeable.
+        const features = await rest.get(Routes.guild(guildId)).then((g) => (g as APIGuild).features ?? []).catch(() => undefined);
+        const stale = features !== undefined && !features.includes(GuildFeature.Community);
         return ok(
-          `Welcome screen with ${screen.welcome_channels.length} channel card(s).`,
+          `Welcome screen with ${screen.welcome_channels.length} channel card(s)` +
+            (stale ? ", kept from when this was a Community server: new members do not see it, and it cannot be changed until Community is on again." : "."),
           {
             description: screen.description ?? null,
             channels: screen.welcome_channels.map((c) => ({
               channel_id: c.channel_id,
               description: c.description,
+              emoji: c.emoji_id ? `<:${c.emoji_name ?? "emoji"}:${c.emoji_id}>` : (c.emoji_name ?? null),
             })),
           }
         );
       } catch (err) {
-        const problem = welcomeScreenProblem(err);
-        if (problem) return fail(problem);
+        const problem = await welcomeScreenProblem(rest, guildId, err);
+        if (problem) return problem;
         throw err;
       }
     })
@@ -598,7 +643,11 @@ export function registerSettingsTools(
       title: "Update welcome screen",
       description:
         "Edit the Community welcome screen: the description and up to " +
-        "five channel cards.",
+        "five channel cards, each a text, announcement or forum channel with " +
+        "a short line and an optional emoji. Passing channels replaces the " +
+        "cards; a card for a channel that already had one keeps its emoji " +
+        "unless a new one is given. The result holds the screen as it was " +
+        "before, to put it back with another call.",
       inputSchema: {
         guild: guildParam,
         enabled: z.boolean().optional().describe("Whether new members see the welcome screen."),
@@ -606,14 +655,16 @@ export function registerSettingsTools(
         channels: z
           .array(
             z.object({
-              channel: z.string(),
-              description: z.string().min(1).max(50),
+              channel: z.string().describe("Text, announcement or forum channel name or ID."),
+              description: z.string().min(1).max(50).describe("The short line on the card."),
+              emoji: z.string().max(64).optional()
+                .describe("The card's emoji: one such as 👋, or one of the server's own by name, ID or <:name:id>. \"none\" removes it. Leave out to keep the card's current emoji."),
             })
           )
           .max(5)
-          .optional().describe("Up to five channel cards, each a channel and a short line about it. Replaces the current cards."),
+          .optional().describe("Up to five channel cards. Replaces the current cards."),
       },
-      annotations: { readOnlyHint: false, destructiveHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true },
     },
     guarded(async ({ guild, enabled, description, channels }) => {
       const { rest, guildId } = await enter(config, guild);
@@ -623,19 +674,44 @@ export function registerSettingsTools(
         return fail("Pass at least one field to change.");
       }
 
+      let before: APIGuildWelcomeScreen;
+      try {
+        before = (await rest.get(Routes.guildWelcomeScreen(guildId))) as APIGuildWelcomeScreen;
+      } catch (err) {
+        const problem = await welcomeScreenProblem(rest, guildId, err);
+        if (problem) return problem;
+        throw err;
+      }
+      const emojiBefore = new Map(before.welcome_channels.map((c) => [c.channel_id, { emoji_id: c.emoji_id ?? null, emoji_name: c.emoji_name ?? null }]));
+
+      const warnings: string[] = [];
       let welcomeChannels:
-        | Array<{ channel_id: string; description: string; emoji_id: null; emoji_name: null }>
+        | Array<{ channel_id: string; description: string; emoji_id: string | null; emoji_name: string | null }>
         | undefined;
       if (channels) {
         welcomeChannels = [];
         for (const entry of channels) {
           const target = await resolveChannel(rest, guildId, entry.channel, TEXT_BEARING_TYPES);
-          welcomeChannels.push({
-            channel_id: target.id,
-            description: entry.description,
-            emoji_id: null,
-            emoji_name: null,
-          });
+          if (!WELCOME_CARD_TYPES.includes(target.type)) {
+            return fail(
+              `${channelLabel(target)} cannot be a welcome card: Discord takes text, announcement and forum channels only.`,
+              { error_kind: "validation" }
+            );
+          }
+          let emoji = emojiBefore.get(target.id) ?? { emoji_id: null, emoji_name: null };
+          if (entry.emoji !== undefined) {
+            if (["none", ""].includes(entry.emoji.trim().toLowerCase())) emoji = { emoji_id: null, emoji_name: null };
+            else {
+              const found = await welcomeEmoji(rest, guildId, entry.emoji);
+              if (typeof found === "string") return fail(found, { error_kind: "validation" });
+              emoji = found;
+            }
+          }
+          const everyone = (target.permission_overwrites ?? []).find((o) => o.id === guildId);
+          if (everyone && (BigInt(everyone.deny) & P.ViewChannel) !== 0n) {
+            warnings.push(`${channelLabel(target)} is hidden from @everyone, so new members cannot open its card.`);
+          }
+          welcomeChannels.push({ channel_id: target.id, description: entry.description, ...emoji });
         }
       }
 
@@ -651,11 +727,25 @@ export function registerSettingsTools(
           reason: "Updated via discord-mcp",
         });
       } catch (err) {
-        const problem = welcomeScreenProblem(err);
-        if (problem) return fail(problem);
+        const problem = await welcomeScreenProblem(rest, guildId, err);
+        if (problem) return problem;
         throw err;
       }
-      return ok("Updated the welcome screen.", { updated: true });
+      return ok(
+        "Updated the welcome screen.",
+        {
+          updated: true,
+          before: {
+            description: before.description ?? null,
+            channels: before.welcome_channels.map((c) => ({
+              channel_id: c.channel_id,
+              description: c.description,
+              emoji: c.emoji_id ? `<:${c.emoji_name ?? "emoji"}:${c.emoji_id}>` : (c.emoji_name ?? null),
+            })),
+          },
+        },
+        warnings
+      );
     })
   );
 

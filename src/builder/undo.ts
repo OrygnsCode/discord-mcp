@@ -139,8 +139,11 @@ function same(a: unknown, b: unknown): boolean {
 function show(field: string, v: unknown): string {
   if (norm(v) === null) return field === "parent_id" ? "no category" : "none";
   if (field === "color" && typeof v === "number") return `#${v.toString(16).padStart(6, "0")}`;
-  // A value such as a name or a topic was written by whoever set it.
-  return quoted(typeof v === "string" ? v : JSON.stringify(v), 60);
+  // A value such as a name or a topic was written by whoever set it. A list
+  // is shown in the same fixed order it is compared in: the preview is what
+  // a confirmation is tied to, and Discord returns a server's features in a
+  // different order from one read to the next.
+  return quoted(typeof v === "string" ? v : JSON.stringify(norm(v)), 60);
 }
 
 function permissionChange(from: unknown, to: unknown): string {

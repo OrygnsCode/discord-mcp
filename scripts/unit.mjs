@@ -4138,6 +4138,12 @@ try {
   const restore = s1.find((a) => a.type === "restore");
   check(restore?.kind === "server" && restore.fields.afk_timeout === 300 && restore.fields.name === undefined, "undo: a server setting goes back; one changed since stays");
   check(restore?.fields.features !== undefined, "undo: a list such as features compares regardless of order");
+  // Found live: Discord gives a server's features in a different order each
+  // read, and a confirmation is tied to the preview's words, so an undo of a
+  // Community switch could never be confirmed. The preview must not change.
+  const order1 = planUndo(rec([{ op: "updated", kind: "server", id: G, name: "Dev", fields: { features: { before: ["SOUNDBOARD"], after: ["SOUNDBOARD", "NEWS", "COMMUNITY"] } } }]), { ...base, guild: { features: ["COMMUNITY", "NEWS", "SOUNDBOARD"] } });
+  const order2 = planUndo(rec([{ op: "updated", kind: "server", id: G, name: "Dev", fields: { features: { before: ["SOUNDBOARD"], after: ["SOUNDBOARD", "NEWS", "COMMUNITY"] } } }]), { ...base, guild: { features: ["NEWS", "SOUNDBOARD", "COMMUNITY"] } });
+  check(JSON.stringify(order1.map((a) => a.lines)) === JSON.stringify(order2.map((a) => a.lines)) && /COMMUNITY/.test(JSON.stringify(order1.map((a) => a.lines))), "undo: the preview of a features change reads the same whatever order Discord lists them in");
   calls.length = 0;
   const r2 = rec([serverEdit]);
   await executeUndo(rest, G, r2, s1, base, () => {});
