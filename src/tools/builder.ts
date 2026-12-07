@@ -312,9 +312,9 @@ export function registerBuilderTools(
 
       if (result.errors.length > 0) {
         return fail(
-          `The blueprint has ${result.errors.length} problem(s). Nothing ` +
-            "was staged. Fix them and plan again.",
-          { errors: result.errors, warnings: result.warnings }
+          `The blueprint has ${result.errors.length} problem(s), the first: ${result.errors[0]} Nothing ` +
+            "was staged. Fix them (all are in errors) and plan again.",
+          { errors: result.errors, warnings: result.warnings, error_kind: "blueprint_invalid" }
         );
       }
 
@@ -470,8 +470,8 @@ export function registerBuilderTools(
       if (validated.errors.length > 0) {
         return fail(
           `Validation against the current server state found ` +
-            `${validated.errors.length} problem(s). Nothing was built.`,
-          { errors: validated.errors, warnings: validated.warnings }
+            `${validated.errors.length} problem(s), the first: ${validated.errors[0]} Nothing was built.`,
+          { errors: validated.errors, warnings: validated.warnings, error_kind: "blueprint_invalid" }
         );
       }
 

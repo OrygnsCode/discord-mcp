@@ -14,6 +14,7 @@ import type { ServerConfig } from "../config.js";
 import {
   getRoles,
   getBotUser,
+  getChannels,
   invalidateGuildCaches,
   type GuildChannelLite,
 } from "../discord/guildData.js";
@@ -496,7 +497,26 @@ export function registerWriteTools(
       const typeCode = typeMap[kind];
 
       if (category && kind === "category") {
-        return fail("A category cannot be placed inside another category.");
+        return fail("A category cannot be placed inside another category.", { error_kind: "validation" });
+      }
+      // What Discord would refuse anyway, said plainly before asking it.
+      if (kind === "announcement" || kind === "stage") {
+        const features = ((await rest.get(Routes.guild(guildId))) as { features?: string[] }).features ?? [];
+        if (!features.includes("COMMUNITY")) {
+          return fail(
+            `${kind === "stage" ? "A stage" : "An announcement"} channel needs Community to be on in this server. ` +
+              "update_server with community true turns it on (it needs a rules and an updates channel), or create a text channel instead.",
+            { error_kind: "community_required" }
+          );
+        }
+      }
+      const listed = await getChannels(rest, guildId);
+      const inServer = listed.filter((c) => ![10, 11, 12].includes(c.type));
+      if (inServer.length >= 500) {
+        return fail("This server already has 500 channels, Discord's limit (categories included). Delete one first.", { error_kind: "server_limit" });
+      }
+      if (kind === "category" && inServer.filter((c) => c.type === 4).length >= 50) {
+        return fail("This server already has 50 categories, Discord's limit. Delete one first, or put the channels in an existing one.", { error_kind: "server_limit" });
       }
       let settings: { body: Record<string, unknown>; changes: string[] } = { body: {}, changes: [] };
       if (hasChannelSettings(settingsInput)) {
@@ -532,6 +552,9 @@ export function registerWriteTools(
       let parent: GuildChannelLite | undefined;
       if (category) {
         parent = await resolveChannel(rest, guildId, category, [4]);
+        if (inServer.filter((c) => c.parent_id === parent!.id).length >= 50) {
+          return fail(`${quoted(parent.name ?? parent.id)} already holds 50 channels, Discord's limit for a category. Use another category.`, { error_kind: "server_limit" });
+        }
       }
 
       let overwrites: OverwriteSpec[] = [];

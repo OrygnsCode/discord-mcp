@@ -561,8 +561,12 @@ function finishChecks(checks: SetupCheck[], config: ServerConfig) {
 
   const warnings = warns.map((w) => w.detail);
   const data = { checks, settings };
-  return fails.length > 0
-    ? fail(summary, data)
+  // The check did its job when it found something to fix: that is its
+  // answer, not a failure of the tool. Only a token that is missing or
+  // refused, which stops every other tool too, makes the result an error.
+  const blocking = fails.some((c) => c.check === "token_present" || c.check === "token_valid");
+  return blocking
+    ? fail(summary, { ...data, error_kind: "no_token" })
     : ok(summary, data, warnings);
 }
 
