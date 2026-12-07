@@ -72,7 +72,7 @@ Every value is one of a fixed list, or a version number.
 | Apps | Where it registered the server: Claude Desktop, Claude Code, Cursor, Windsurf, or a printed snippet. |
 | What went wrong along the way | Any of these: a token prompt that could not hide what was typed; a token that came with spaces, quotes, or invisible characters to take out; Ctrl+V or other keys typed where the token should have been pasted; a token with characters no token has; a token Discord rejected, and whether it looked like the Client Secret, the Public Key, or an ID; Discord answering busy, blocked, or with an error of its own; a connection that worked only on a second try; intents that were off; a bot in no server yet, or whose servers could not be listed; a copy out of npx's cache that failed; an app config file that was not valid JSON. |
 | Step | For a setup that did not complete, the step it stopped at: starting, the token, the intents, naming the bot, the invite, the default server, saving, or registering. |
-| Error | For a setup that failed, the kind of error (network, certificate, files, terminal, a Node.js older than it supports, or other) and its code from a fixed list, like `ENOTFOUND` or `EPERM`. |
+| Error | For a setup that failed, the kind of error (network, certificate, files, terminal, a Node.js older than it supports, or other) and its code from a fixed list, like `ENOTFOUND` or `EPERM`. When it failed on a file, which of its own files that was: the settings folder, `.env`, `bots.json`, the AI app's config file or its backup, or other. Never the path. |
 | Report number | A random number, so a report sent twice is counted once. |
 
 The error's own text is never sent. It can hold your file paths, your user

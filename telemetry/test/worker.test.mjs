@@ -193,6 +193,16 @@ try {
   await setupRun({ outcome: "failed", step: "token", code: "ENOTFOUND" });
   check((await count(today, "setup_code", "network|ENOTFOUND")) === 1 && (await count(today, "setup_code", "-|ENOTFOUND")) === 0 && (await metricRows("setup_code")) === 2, "no code is counted for a run that did not fail, or one with no kind of error");
 
+  // Which file a run that failed on files was saving: only then, from a fixed list.
+  check((await metricRows("setup_file")) === 0, "a run from before 2.3.0, with no file, counts none");
+  await setupRun({ outcome: "failed", step: "save", error: "files", code: "EPERM", file: "env" });
+  await setupRun({ outcome: "failed", step: "save", error: "files", code: "EPERM", file: "C:\\Users\\someone\\.env" });
+  await setupRun({ outcome: "failed", step: "token", error: "network", code: "ENOTFOUND", file: "env" });
+  await setupRun({ outcome: "cancelled", step: "save", error: "files", code: "EPERM", file: "env" });
+  check((await count(today, "setup_file", "env|EPERM")) === 1 && (await count(today, "setup_file", "other|EPERM")) === 1 && (await metricRows("setup_file")) === 2, "a run that failed on files counts which file with its code, a path as other, and no other run counts one");
+  const fileLog = await db.prepare("SELECT body FROM log WHERE kind = 'setup' ORDER BY rowid DESC LIMIT 3").all();
+  check(fileLog.results.every((r) => !r.body.includes("Users")), "and the log never keeps the path");
+
   // What went wrong along the way: any outcome, each at most once.
   await setupRun({ outcome: "completed", flow: "reregister", trouble: ["token_secret", "token_secret", "intents_off", "rm -rf /", 7, null] });
   check((await count(today, "setup_trouble", "completed|token_secret")) === 1 && (await count(today, "setup_trouble", "completed|intents_off")) === 1 && (await count(today, "setup_trouble", "completed|other")) === 1, "trouble is counted for a completed run too, once each, with anything unknown as other");
@@ -313,6 +323,10 @@ try {
   const lostCodes = [];
   for (const code of client.SETUP_CODES) if (!(await kept("setup_code", `network|${code}`))) lostCodes.push(code);
   check(lostCodes.length === 0 && client.SETUP_CODES.length > 40, `and every error code (${client.SETUP_CODES.length}; not kept: ${lostCodes.join(", ") || "none"})`);
+  for (const file of client.SETUP_FILES) await client.sendSetupEvent({ flow: "fresh", outcome: "failed", apps: [], step: "save", error: "files", code: "EBUSY", file });
+  const lostFiles = [];
+  for (const file of client.SETUP_FILES) if (!(await kept("setup_file", `${file}|EBUSY`))) lostFiles.push(file);
+  check(lostFiles.length === 0, `and every file it names (not kept: ${lostFiles.join(", ") || "none"})`);
   await client.sendSetupEvent({ flow: "upgrade", outcome: "completed", apps: [], trouble: [...client.SETUP_TROUBLE] });
   const lostTrouble = [];
   for (const t of client.SETUP_TROUBLE) if (!(await kept("setup_trouble", `completed|${t}`))) lostTrouble.push(t);

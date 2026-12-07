@@ -9756,6 +9756,95 @@ try {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+// --- saving files on Windows: held files are waited out, hidden and read-only ones rewritten ---
+{
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { spawnSync } = await import("node:child_process");
+  const { whileHeld, replaceFile, removeFile } = await import("../dist/fsRetry.js");
+  const held = (code) => Object.assign(new Error(`${code}: held`), { code });
+  const fake = (platform) => {
+    const waits = [];
+    return { waits, deps: { platform, sleep: (ms) => waits.push(ms) } };
+  };
+
+  let tries = 0;
+  const win = fake("win32");
+  const value = whileHeld(() => {
+    tries += 1;
+    if (tries < 3) throw held(tries === 1 ? "EBUSY" : "EPERM");
+    return "saved";
+  }, win.deps);
+  check(value === "saved" && tries === 3 && win.waits.join() === "100,250", `fs retry: on Windows a held file is waited out and tried again (${tries} tries, waits ${win.waits.join()})`);
+
+  tries = 0;
+  const stuck = fake("win32");
+  let thrown;
+  try {
+    whileHeld(() => { tries += 1; throw held("EACCES"); }, stuck.deps);
+  } catch (err) {
+    thrown = err;
+  }
+  check(thrown?.code === "EACCES" && tries === 6 && stuck.waits.reduce((a, b) => a + b, 0) === 3850, `fs retry: it gives up after about four seconds, with the error itself (${tries} tries, ${stuck.waits.reduce((a, b) => a + b, 0)} ms)`);
+
+  for (const [platform, code] of [["linux", "EPERM"], ["darwin", "EBUSY"], ["win32", "ENOENT"], ["win32", "EEXIST"]]) {
+    tries = 0;
+    const once = fake(platform);
+    try {
+      whileHeld(() => { tries += 1; throw held(code); }, once.deps);
+    } catch {
+      // expected
+    }
+    check(tries === 1 && once.waits.length === 0, `fs retry: ${code} on ${platform} fails at once, since waiting does not fix it`);
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dmcp-fsretry-"));
+  const file = path.join(dir, ".env");
+  replaceFile(file, "A=1\n", 0o600);
+  replaceFile(file, "B=2\n", 0o600);
+  check(fs.readFileSync(file, "utf8") === "B=2\n", "fs retry: a file is written, then replaced");
+  removeFile(file);
+  removeFile(file);
+  check(!fs.existsSync(file), "fs retry: a file is removed, and removing one that is gone is fine");
+
+  // The real thing: Windows refuses a plain write over a hidden or read-only
+  // file, which is the save that failed for people.
+  if (process.platform === "win32") {
+    const attrib = (...args) => spawnSync("attrib", args, { encoding: "utf8", windowsHide: true });
+    const hidden = path.join(dir, "hidden.env");
+    fs.writeFileSync(hidden, "OLD=1\n");
+    attrib("+h", hidden);
+    let plain;
+    try {
+      fs.writeFileSync(hidden, "NEW=1\n");
+    } catch (err) {
+      plain = err.code;
+    }
+    check(plain === "EPERM", `fs retry: a plain write over a hidden file fails on Windows (${plain})`);
+    replaceFile(hidden, "NEW=1\n", 0o600);
+    const flags = attrib(hidden).stdout.slice(0, 12);
+    check(fs.readFileSync(hidden, "utf8") === "NEW=1\n" && flags.includes("H"), `fs retry: a hidden file is rewritten in place and stays hidden (${flags.trim()})`);
+
+    const readOnly = path.join(dir, "readonly.json");
+    fs.writeFileSync(readOnly, "{}");
+    fs.chmodSync(readOnly, 0o444);
+    let plainRo;
+    try {
+      fs.writeFileSync(readOnly, "{\"a\":1}");
+    } catch (err) {
+      plainRo = err.code;
+    }
+    replaceFile(readOnly, "{\"a\":1}");
+    check(plainRo === "EPERM" && fs.readFileSync(readOnly, "utf8") === "{\"a\":1}", `fs retry: a read-only file is rewritten (${plainRo} without it)`);
+    fs.chmodSync(readOnly, 0o444);
+    removeFile(readOnly);
+    check(!fs.existsSync(readOnly), "fs retry: a read-only file is removed");
+    attrib("-h", hidden);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 // --- a newer version is mentioned, once ---
 {
   const fs = await import("node:fs");
@@ -11075,9 +11164,14 @@ try {
     await report.sendSetupEvent({ flow: "fresh", outcome: "cancelled", apps: [], step: "invite", error: "network", code: "ENOTFOUND" });
     const cancelledRun = sent.at(-1).body;
     check(cancelledRun.step === "invite" && !("error" in cancelledRun) && !("code" in cancelledRun), "usage: a cancelled run says where it stopped, and no error or code");
-    await report.sendSetupEvent({ flow: "fresh", outcome: "completed", apps: [], step: "register", error: "files", code: "EPERM" });
+    await report.sendSetupEvent({ flow: "fresh", outcome: "failed", apps: [], step: "save", error: "files", code: "EPERM", file: "env" });
+    const fileRun = sent.at(-1).body;
+    await report.sendSetupEvent({ flow: "fresh", outcome: "failed", apps: [], step: "save", error: "files", code: "EPERM" });
+    const unnamedFile = sent.at(-1).body;
+    check(fileRun.file === "env" && unnamedFile.file === "other" && !("file" in failedRun), `usage: a run that failed on files says which of its files, other when not known, and only then (${fileRun.file}, ${unnamedFile.file})`);
+    await report.sendSetupEvent({ flow: "fresh", outcome: "completed", apps: [], step: "register", error: "files", code: "EPERM", file: "env" });
     const completedRun = sent.at(-1).body;
-    check(!("step" in completedRun) && !("error" in completedRun) && !("code" in completedRun) && !("trouble" in completedRun), "usage: a completed run with nothing going wrong says none of them");
+    check(!("step" in completedRun) && !("error" in completedRun) && !("code" in completedRun) && !("file" in completedRun) && !("trouble" in completedRun), "usage: a completed run with nothing going wrong says none of them");
     await report.sendSetupEvent({ flow: "fresh", outcome: "completed", apps: [], trouble: ["token_secret", "intents_off", "token_secret"] });
     check(sent.at(-1).body.trouble?.join() === "token_secret,intents_off", `usage: trouble along the way is sent for any outcome, once each (${JSON.stringify(sent.at(-1).body.trouble)})`);
     await report.sendSetupEvent({ flow: "fresh", outcome: "completed", apps: [], trouble: [] });

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { createRequire } from "node:module";
 import { renameLegacyEnvKeys, setting } from "./settings.js";
+import { replaceFile, whileHeld } from "./fsRetry.js";
 
 // Where discord-mcp keeps user data: the .env the wizard writes, bots.json,
 // saved blueprints, scheduled messages, and the copy of the app the wizard
@@ -115,7 +116,7 @@ export function botsFilePath(): string {
 // there with wider permissions. Windows keeps its own access lists and
 // ignores both.
 export function writePrivateFile(path: string, text: string): void {
-  writeFileSync(path, text, { mode: 0o600 });
+  replaceFile(path, text, 0o600);
   try {
     chmodSync(path, 0o600);
   } catch {
@@ -164,7 +165,7 @@ export function moveLegacyHome(from: string, to: string): HomeMove {
     const source = join(from, name);
     const target = join(to, name);
     try {
-      renameSync(source, target);
+      whileHeld(() => renameSync(source, target));
     } catch (err) {
       // A different drive cannot rename; copy, then remove the original.
       if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;

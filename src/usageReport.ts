@@ -455,6 +455,9 @@ export const SETUP_FLOWS = ["fresh", "add_bot", "reregister", "upgrade"] as cons
 export const SETUP_OUTCOMES = ["completed", "unfinished", "cancelled", "failed"] as const;
 export const SETUP_STEPS = ["start", "token", "intents", "name", "invite", "server", "save", "register"] as const;
 export const SETUP_ERRORS = ["network", "certificate", "files", "terminal", "old_node", "other"] as const;
+// Which of its files a run that failed on files was saving: a fixed word,
+// never the path.
+export const SETUP_FILES = ["home_folder", "env", "bots", "client_config", "client_backup", "other"] as const;
 
 // The error codes a failed run can report. Anything not here is sent as
 // "other", so a code can only ever be one of these words.
@@ -510,6 +513,7 @@ export interface SetupEvent {
   // error's text, which can hold file paths, a user name, or the token.
   error?: (typeof SETUP_ERRORS)[number];
   code?: (typeof SETUP_CODES)[number];
+  file?: (typeof SETUP_FILES)[number];
   trouble?: Array<(typeof SETUP_TROUBLE)[number]>;
 }
 
@@ -535,6 +539,7 @@ export async function sendSetupEvent(event: SetupEvent): Promise<boolean> {
     ...(trouble.length > 0 ? { trouble } : {}),
     ...(event.outcome !== "completed" && event.step ? { step: event.step } : {}),
     ...(failed ? { error: event.error, code: event.code ?? "none" } : {}),
+    ...(failed && event.error === "files" ? { file: event.file ?? "other" } : {}),
   };
   return sendOutcome(await deps.post(endpoint(`${REPORT_PATH}/setup`), JSON.stringify(body))) === "sent";
 }

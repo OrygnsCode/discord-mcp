@@ -61,6 +61,7 @@ const OUTCOMES = new Set(['completed', 'unfinished', 'cancelled', 'failed']);
 const SETUP_APPS = new Set(['claude-desktop', 'claude-code', 'cursor', 'windsurf', 'snippet', 'other']);
 const SETUP_STEPS = new Set(['start', 'token', 'intents', 'name', 'invite', 'server', 'save', 'register']);
 const SETUP_ERRORS = new Set(['network', 'certificate', 'files', 'terminal', 'old_node', 'other']);
+const SETUP_FILES = new Set(['home_folder', 'env', 'bots', 'client_config', 'client_backup', 'other']);
 const SETUP_CODES = new Set([
   'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENETUNREACH',
   'EHOSTUNREACH', 'ENETDOWN', 'ECONNABORTED', 'EPIPE', 'EPROTO', 'UND_ERR_SOCKET',
@@ -250,7 +251,8 @@ export function cleanPing(body, now) {
 
 // From 2.1.1 a run also says which major Node.js it ran on and what went
 // wrong along the way; one that did not complete, where it stopped; and one
-// that failed, the kind of error and its code. Earlier versions send none of
+// that failed, the kind of error and its code. From 2.3.0 a run that failed
+// on files also says which of its files. Earlier versions send none of
 // these, and nothing is counted for a field that is not there.
 export function cleanSetup(body) {
   const outcome = pick(body.outcome, OUTCOMES);
@@ -267,6 +269,7 @@ export function cleanSetup(body) {
     ...(outcome !== 'completed' && body.step !== undefined ? { step: pick(body.step, SETUP_STEPS) } : {}),
     ...(outcome === 'failed' && body.error !== undefined ? { error: pick(body.error, SETUP_ERRORS) } : {}),
     ...(outcome === 'failed' && body.error !== undefined && body.code !== undefined ? { code: pick(body.code, SETUP_CODES) } : {}),
+    ...(outcome === 'failed' && body.error === 'files' && body.file !== undefined ? { file: pick(body.file, SETUP_FILES) } : {}),
   };
 }
 
@@ -319,6 +322,7 @@ export function setupRows(r, today) {
   if (r.step) rows.push([today, 'setup_step', `${r.outcome}|${r.step}`]);
   if (r.error) rows.push([today, 'setup_error', `${r.step ?? '-'}|${r.error}`]);
   if (r.code) rows.push([today, 'setup_code', `${r.error}|${r.code}`]);
+  if (r.file) rows.push([today, 'setup_file', `${r.file}|${r.code ?? 'none'}`]);
   return rows;
 }
 

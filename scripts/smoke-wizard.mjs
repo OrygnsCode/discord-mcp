@@ -6,7 +6,7 @@
 //
 // Run with: node scripts/smoke-wizard.mjs (after npm run build)
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
@@ -16,7 +16,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const entry = join(root, "dist", "index.js");
 const stub = pathToFileURL(join(root, "scripts", "smoke-wizard-stub.mjs")).href;
 const { CI_VARIABLES } = await import(pathToFileURL(join(root, "dist", "usageStats.js")).href);
-const { SETUP_CODES, SETUP_TROUBLE } = await import(pathToFileURL(join(root, "dist", "usageReport.js")).href);
+const { SETUP_CODES, SETUP_TROUBLE, SETUP_FILES } = await import(pathToFileURL(join(root, "dist", "usageReport.js")).href);
 const major = process.versions.node.split(".")[0];
 
 let failures = 0;
@@ -102,14 +102,15 @@ function checkReport(name, r) {
   check(r.report.node === major, `${name}: with the major Node.js version (${r.report.node})`);
   check(r.trouble.every((t) => SETUP_TROUBLE.includes(t)) && new Set(r.trouble).size === r.trouble.length, `${name}: trouble only from the list, each once (${r.trouble.join(", ")})`);
   check(!("code" in r.report) || SETUP_CODES.includes(r.report.code), `${name}: a code only from the list (${r.report.code})`);
+  check(r.report.error === "files" ? SETUP_FILES.includes(r.report.file) : !("file" in r.report), `${name}: which file only for a files error, and only from the list (${r.report.file})`);
   check(!body.includes(token) && !body.includes(r.box) && !body.includes("smokebot") && !/\d{17,}/.test(body.replace(r.report.nonce, "")), `${name}: no token, path, bot name, or ID in the report`);
   check(!r.out.includes(token), `${name}: the token is never printed`);
 }
 
 // Answers for a run that goes all the way: how many bots, the token, the
-// invite level, the bot is in the server, the default server, where to
-// register.
-const allTheWay = ["1", token, "", "", "", ""];
+// invite level, the bot is in the server, where to register. The bot is in
+// one server, which becomes the default without a question.
+const allTheWay = ["1", token, "", "", ""];
 
 try {
   // Discord cannot be reached: one retry, then a plain explanation, exit 1.
@@ -182,9 +183,28 @@ try {
   check(intents.discord.every((c) => c.auth === `Bot ${token}`) && intents.trouble.includes("token_cleaned"), "intents: the paste markers are taken off the token before it is sent");
 
   // A bot in no server yet, and servers that cannot be listed.
-  const lonely = await runWizard("no-servers", "no-servers", ["1", token, "", "", ""]);
+  // Not in a server after the invite step: the link is shown again and
+  // the list read again on Enter; "s" goes on without one.
+  const lonely = await runWizard("no-servers", "no-servers", ["1", token, "", "", "", "s", ""]);
   checkReport("no-servers", lonely);
   check(lonely.report.outcome === "completed" && lonely.trouble.includes("no_servers") && !readFileSync(join(lonely.box, "home", ".env"), "utf8").includes("DISCORD_MCP_GUILD"), "no-servers: completes with no default server, and notes it");
+  const shownAgain = (lonely.out.match(/Add it with this link/g) ?? []).length;
+  const listed = lonely.discord.filter((c) => c.url.endsWith("/users/@me/guilds")).length;
+  check(shownAgain === 2 && listed === 2 && lonely.trouble.filter((t) => t === "no_servers").length === 1, `no-servers: the add link is shown again and the servers re-read until skipped (${shownAgain} times shown, ${listed} reads)`);
+  // In one server: that one is the default, without asking.
+  const single = await runWizard("one-server", "fine", allTheWay);
+  checkReport("one-server", single);
+  check(single.code === 0 && single.out.includes("that is its default server") && !single.out.includes("Use which as the default server") && readFileSync(join(single.box, "home", ".env"), "utf8").includes("DISCORD_MCP_GUILD=100000000000000003"), "one-server: becomes the default without a question");
+
+  // In two: a choice that is not on the list is asked again, not taken as the first.
+  const two = await runWizard("two-servers", "two-servers", ["1", token, "", "", "9", "2", "77", ""]);
+  checkReport("two-servers", two);
+  const asked = (two.out.match(/Use which as the default server/g) ?? []).length;
+  check(two.code === 0 && asked === 2 && two.out.includes("Type a number from 1 to 2, or 0 for none") && readFileSync(join(two.box, "home", ".env"), "utf8").includes("DISCORD_MCP_GUILD=100000000000000004"), `two-servers: an answer not on the list is asked again, then the pick saved (${asked} asks)`);
+  check(/Type a number from 1 to \d+, or press Enter for \d+/.test(two.out) && (two.out.match(/Where should the server be registered/g) ?? []).length === 1 && two.report.outcome === "completed", "two-servers: a place to register that is not on the list is asked again");
+  const none = await runWizard("two-servers-none", "two-servers", ["1", token, "", "", "0", ""]);
+  check(none.code === 0 && !readFileSync(join(none.box, "home", ".env"), "utf8").includes("DISCORD_MCP_GUILD"), "two-servers: 0 leaves no default server");
+
   const unlisted = await runWizard("servers-unlisted", "servers-500", ["1", token, "", "", ""]);
   checkReport("servers-unlisted", unlisted);
   check(unlisted.out.includes("Could not list the bot's servers just now (HTTP 500)") && unlisted.report.outcome === "completed" && unlisted.trouble.includes("servers_unlisted"), "servers-unlisted: says so, completes, and notes it");
@@ -206,7 +226,23 @@ try {
   check(blocked.code === 1 && blocked.out.includes("Setup could not save") && blocked.out.includes("not-a-folder"), `blocked: says which path it could not save (${blocked.code})`);
   const detailsLine = blocked.out.split("\n").find((l) => l.includes("Details:")) ?? "";
   check(detailsLine.includes(`~${sep}not-a-folder`) && !detailsLine.includes(blocked.box), `blocked: the details line shows the home folder as ~ (${detailsLine.trim()})`);
-  check(blocked.report.outcome === "failed" && blocked.report.step === "save" && blocked.report.error === "files" && blocked.report.code === "EEXIST", `blocked: reports failed at the save step, files, EEXIST (${JSON.stringify(blocked.report)})`);
+  check(blocked.report.outcome === "failed" && blocked.report.step === "save" && blocked.report.error === "files" && blocked.report.code === "EEXIST" && blocked.report.file === "home_folder", `blocked: reports failed at the save step, files, EEXIST, the home folder (${JSON.stringify(blocked.report)})`);
+
+  // Windows will not write over a hidden file the plain way. A .env someone
+  // hid is rewritten in place, keeping what else it held.
+  if (process.platform === "win32") {
+    const hiddenRun = await runWizard("hidden-env", "fine", allTheWay, {
+      before: (box) => {
+        mkdirSync(join(box, "home"), { recursive: true });
+        writeFileSync(join(box, "home", ".env"), "DISCORD_MCP_TOOLSETS=all\n");
+        spawnSync("attrib", ["+h", join(box, "home", ".env")], { windowsHide: true });
+      },
+    });
+    checkReport("hidden-env", hiddenRun);
+    const kept = readFileSync(join(hiddenRun.box, "home", ".env"), "utf8");
+    check(hiddenRun.code === 0 && hiddenRun.report.outcome === "completed" && kept.includes("DISCORD_MCP_TOOLSETS=all") && kept.includes(`DISCORD_TOKEN=${token}`), `hidden-env: a hidden .env is saved into, keeping its settings (${hiddenRun.code}, ${hiddenRun.report.outcome})`);
+    spawnSync("attrib", ["-h", join(hiddenRun.box, "home", ".env")], { windowsHide: true });
+  }
 
   // Something the wizard cannot explain: a bug, with where it happened.
   const bug = await runWizard("bug", "bug", ["1", token]);

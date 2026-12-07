@@ -53,6 +53,9 @@ globalThis.fetch = async (input, init = {}) => {
   if (path === "/users/@me/guilds") {
     if (mode.has("no-servers")) return Response.json([]);
     if (mode.has("servers-500")) return Response.json({ message: "500: Internal Server Error" }, { status: 500 });
+    if (mode.has("two-servers")) {
+      return Response.json([{ id: "100000000000000003", name: "Smoke Server" }, { id: "100000000000000004", name: "Second Server" }]);
+    }
     return Response.json([{ id: "100000000000000003", name: "Smoke Server" }]);
   }
   return Response.json({ message: "404: Not Found" }, { status: 404 });

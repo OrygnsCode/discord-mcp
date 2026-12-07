@@ -1,11 +1,4 @@
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -25,6 +18,7 @@ import {
 } from "./home.js";
 import { COMMAND, PACKAGE_NAME } from "./identity.js";
 import { copyToStableHome, inNpxCache } from "./install.js";
+import { removeFile, replaceFile, whileHeld } from "./fsRetry.js";
 import { bold, cyan, dim, green, red, rule, underline, yellow } from "./term.js";
 import { readIntents, type IntentStatus } from "./discord/intents.js";
 import {
@@ -360,6 +354,26 @@ function discordTrouble(status: number): string[] {
 const setup: SetupEvent = { flow: "fresh", outcome: "unfinished", apps: [], step: "start" };
 
 type SetupTrouble = NonNullable<SetupEvent["trouble"]>[number];
+type SetupFile = NonNullable<SetupEvent["file"]>;
+
+// Marks an error from saving one of the wizard's files with which file it
+// was, so a run that fails on it can report that word rather than a path.
+const FILE_KIND = Symbol("fileKind");
+function saving<T>(file: SetupFile, fn: () => T): T {
+  try {
+    return fn();
+  } catch (err) {
+    if (err !== null && typeof err === "object" && !(FILE_KIND in err)) {
+      Object.defineProperty(err, FILE_KIND, { value: file });
+    }
+    throw err;
+  }
+}
+
+function savedFileOf(err: unknown): SetupFile {
+  const file = err !== null && typeof err === "object" ? (err as { [FILE_KIND]?: SetupFile })[FILE_KIND] : undefined;
+  return file ?? "other";
+}
 
 // Notes something that went wrong along the way, once, for the report.
 function note(trouble: SetupTrouble): void {
@@ -468,6 +482,7 @@ export async function runWizard(): Promise<void> {
     setup.outcome = "failed";
     setup.error = failureKind(err, node);
     setup.code = failureCode(err, SETUP_CODES);
+    if (setup.error === "files") setup.file = savedFileOf(err);
     explainFailure(err, setup.error);
     process.exitCode = 1;
   } finally {
@@ -687,6 +702,8 @@ interface CollectedBot {
   token: string;
   app: AppInfo;
   name: string;
+  // The link that adds it to a server, as chosen in the invite step.
+  invite: string;
 }
 
 async function setupBot(opts: {
@@ -794,43 +811,66 @@ async function setupBot(opts: {
   if (Number.isInteger(pickIndex) && pickIndex >= 1 && pickIndex <= INVITE_CHOICES.length) {
     choice = INVITE_CHOICES[pickIndex - 1];
   }
+  const invite = inviteUrl(app.id, choice.permissions);
   console.log(
-    `\n  Open this URL, pick the server, authorize:\n  ${underline(cyan(inviteUrl(app.id, choice.permissions)))}\n`
+    `\n  Open this URL, pick the server, authorize:\n  ${underline(cyan(invite))}\n`
   );
   await ask(`  Press Enter once the bot is in the server ${dim("(or q to quit)")}: `);
 
-  return { token, app, name };
+  return { token, app, name, invite };
 }
 
 // Single-bot only: choose a default server so tools can omit the guild.
-async function pickDefaultServer(token: string): Promise<string> {
+// The bot has to be in a server for anything to work, so when it is in none
+// yet, the add link is shown again and the list read again once it is used.
+async function pickDefaultServer(token: string, invite?: string): Promise<string> {
   setup.step = "server";
-  const guilds = await discordGet(token, "/users/@me/guilds");
-  if (guilds.status !== 200) {
+  const listGuilds = async () => {
+    const guilds = await discordGet(token, "/users/@me/guilds");
+    if (guilds.status !== 200) return { status: guilds.status, list: undefined };
+    return { status: 200, list: Array.isArray(guilds.json) ? (guilds.json as Array<{ id: string; name: string }>) : [] };
+  };
+  let got = await listGuilds();
+  let saidNone = false;
+  while (got.list && got.list.length === 0 && invite) {
+    if (!saidNone) note("no_servers");
+    saidNone = true;
+    console.log(yellow("\n  The bot is not in any server yet, so your AI has nowhere to use it."));
+    console.log(`  Add it with this link (pick your server, then Authorize):\n  ${underline(cyan(invite))}`);
+    const answer = await ask(`  Press Enter once it is in ${dim("(or s to skip for now)")}: `);
+    if (answer.trim().toLowerCase() === "s") break;
+    got = await listGuilds();
+  }
+  if (!got.list) {
     note("servers_unlisted");
     console.log(
-      yellow(`  Could not list the bot's servers just now (HTTP ${guilds.status}); continuing without a default server.`)
+      yellow(`  Could not list the bot's servers just now (HTTP ${got.status}); continuing without a default server.`)
     );
     return "";
   }
-  const guildList = Array.isArray(guilds.json)
-    ? (guilds.json as Array<{ id: string; name: string }>)
-    : [];
+  const guildList = got.list;
   if (guildList.length === 0) {
-    note("no_servers");
-    console.log("  The bot is not in any server yet; continuing without a default server.");
+    if (!saidNone) note("no_servers");
+    console.log("  Continuing without a server for now. Once the bot is in one, your AI uses it.");
     return "";
+  }
+  if (guildList.length === 1) {
+    console.log(`  The bot is in ${bold(guildList[0].name)}; that is its default server.`);
+    return guildList[0].id;
   }
   console.log("  The bot can see these servers:");
   guildList.forEach((g, idx) => console.log(`    ${idx + 1}. ${g.name} (${g.id})`));
-  const sel = await ask(
-    `  Use which as the default server? 1-${guildList.length}, or 0 for none ${dim("[1]")}: `
-  );
-  const selIndex = sel === "" ? 1 : Number(sel);
-  if (Number.isInteger(selIndex) && selIndex >= 1 && selIndex <= guildList.length) {
-    return guildList[selIndex - 1].id;
+  for (;;) {
+    const sel = await ask(
+      `  Use which as the default server? 1-${guildList.length}, or 0 for none ${dim("[1]")}: `
+    );
+    const selIndex = sel === "" ? 1 : Number(sel);
+    if (selIndex === 0) return "";
+    if (Number.isInteger(selIndex) && selIndex >= 1 && selIndex <= guildList.length) {
+      return guildList[selIndex - 1].id;
+    }
+    console.log(yellow(`  Type a number from 1 to ${guildList.length}, or 0 for none.`));
   }
-  return "";
 }
 
 // The entry file to register. Run through npx, the wizard is running out of
@@ -872,7 +912,9 @@ async function writeClientEntry(
   entry: { command: string; args: string[] }
 ): Promise<boolean> {
   if (!setup.apps.includes(target.client)) setup.apps.push(target.client);
-  const before = existsSync(target.path) ? readFileSync(target.path, "utf8") : undefined;
+  const before = saving("client_config", () =>
+    existsSync(target.path) ? whileHeld(() => readFileSync(target.path, "utf8")) : undefined
+  );
   let state: ReturnType<typeof clientConfigState>;
   try {
     state = clientConfigState(before);
@@ -905,11 +947,13 @@ async function writeClientEntry(
   const carried = carriedSettings(before, movedHomes, entry);
   if (before !== undefined) {
     const backup = `${target.path}.bak-${CLIENT_KEY}-${Date.now()}`;
-    copyFileSync(target.path, backup);
+    saving("client_backup", () => whileHeld(() => copyFileSync(target.path, backup)));
     console.log(dim(`  Backed up the existing file to ${backup}`));
   }
-  mkdirSync(dirname(target.path), { recursive: true });
-  writeFileSync(target.path, merged);
+  saving("client_config", () => {
+    mkdirSync(dirname(target.path), { recursive: true });
+    replaceFile(target.path, merged);
+  });
   console.log(`  ${green(`Wrote ${CLIENT_KEY} into`)} ${target.path}`);
   if (state.hasLegacy) console.log(dim("  Removed the previous version's entry from that file."));
   if (carried.length > 0) console.log(dim(`  Kept what the entry already set: ${carried.join(", ")}.`));
@@ -949,10 +993,17 @@ async function registerClient(): Promise<boolean> {
       dim("  If unsure, press Enter: the wizard found this client on your machine.")
     );
   }
-  const where = await ask(
-    `  Choose 1-${present.length + 1} ${dim(`[${defaultChoice}]`)}: `
-  );
-  const whereIndex = where === "" ? defaultChoice : Number(where);
+  // A choice that is not on the list is asked again, not taken as "print
+  // the snippet".
+  let whereIndex = defaultChoice;
+  for (;;) {
+    const where = await ask(
+      `  Choose 1-${present.length + 1} ${dim(`[${defaultChoice}]`)}: `
+    );
+    whereIndex = where === "" ? defaultChoice : Number(where);
+    if (Number.isInteger(whereIndex) && whereIndex >= 1 && whereIndex <= present.length + 1) break;
+    console.log(yellow(`  Type a number from 1 to ${present.length + 1}, or press Enter for ${defaultChoice}.`));
+  }
 
   if (Number.isInteger(whereIndex) && whereIndex >= 1 && whereIndex <= present.length) {
     // When the file cannot be written, a snippet to paste is already on
@@ -985,15 +1036,17 @@ function writeEnvSingle(
   token: string,
   defaultGuild: string
 ): void {
-  mkdirSync(dirname(cfg.envPath), { recursive: true });
-  const before = existsSync(cfg.envPath) ? readFileSync(cfg.envPath, "utf8") : "";
+  saving("home_folder", () => mkdirSync(dirname(cfg.envPath), { recursive: true }));
+  const before = saving("env", () =>
+    existsSync(cfg.envPath) ? whileHeld(() => readFileSync(cfg.envPath, "utf8")) : ""
+  );
   let text = envUpsert(before, "DISCORD_TOKEN", token);
   if (defaultGuild) {
     text = envUpsert(text, "DISCORD_MCP_GUILD", defaultGuild);
     // The pre-2.0 name would only linger as a stale duplicate.
     text = envRemoveKey(text, "OMNICORD_GUILD");
   }
-  writePrivateFile(cfg.envPath, text);
+  saving("env", () => writePrivateFile(cfg.envPath, text));
   console.log(`  ${green("Token saved")} to ${cfg.envPath}`);
   console.log(
     `  ${dim(
@@ -1003,7 +1056,7 @@ function writeEnvSingle(
     )}`
   );
   if (existsSync(cfg.botsPath)) {
-    rmSync(cfg.botsPath);
+    saving("bots", () => removeFile(cfg.botsPath));
     console.log(dim("  Removed the previous bots.json (reconfigured to a single bot)."));
   }
 }
@@ -1011,8 +1064,8 @@ function writeEnvSingle(
 // Multiple bots go to bots.json. A leftover single-bot token in .env is cleared
 // so it does not load as an extra bot.
 function writeBotsMulti(cfg: ExistingConfig, bots: WizardBot[]): void {
-  mkdirSync(dirname(cfg.botsPath), { recursive: true });
-  writePrivateFile(cfg.botsPath, serializeBotsFile(bots));
+  saving("home_folder", () => mkdirSync(dirname(cfg.botsPath), { recursive: true }));
+  saving("bots", () => writePrivateFile(cfg.botsPath, serializeBotsFile(bots)));
   console.log(`  ${green("Bots saved")} to ${cfg.botsPath}`);
   console.log(
     `  ${dim(
@@ -1022,11 +1075,10 @@ function writeBotsMulti(cfg: ExistingConfig, bots: WizardBot[]): void {
     )}`
   );
   if (existsSync(cfg.envPath)) {
-    const before = readFileSync(cfg.envPath, "utf8");
+    const before = saving("env", () => whileHeld(() => readFileSync(cfg.envPath, "utf8")));
     if (/^\s*DISCORD_TOKEN\s*=\s*\S/m.test(before)) {
       const after = envRemoveKey(before, "DISCORD_TOKEN");
-      if (after.trim().length === 0) rmSync(cfg.envPath);
-      else writePrivateFile(cfg.envPath, after);
+      saving("env", () => (after.trim().length === 0 ? removeFile(cfg.envPath) : writePrivateFile(cfg.envPath, after)));
       console.log(dim("  Cleared the previous single-bot token from .env."));
     }
   }
@@ -1053,7 +1105,7 @@ async function runFreshSetup(cfg: ExistingConfig): Promise<void> {
     console.log("");
     const bot = await setupBot({ heading: "Set up your bot", askName: false, takenNames: [] });
     console.log("");
-    const defaultGuild = await pickDefaultServer(bot.token);
+    const defaultGuild = await pickDefaultServer(bot.token, bot.invite);
     setup.step = "save";
     console.log(`\n${bold(cyan("Save configuration"))}`);
     writeEnvSingle(cfg, bot.token, defaultGuild);
@@ -1063,7 +1115,7 @@ async function runFreshSetup(cfg: ExistingConfig): Promise<void> {
     console.log(
       defaultGuild
         ? `  Default server: ${defaultGuild}`
-        : "  Default server: none (pass guild per tool call or re-run init)"
+        : "  Default server: none yet. Once the bot is in a server your AI uses it; with several, it asks which (running this setup again sets a default)."
     );
     if (registered) printRestartSteps();
     return;
@@ -1099,8 +1151,10 @@ async function runAddBot(cfg: ExistingConfig): Promise<void> {
 
   setup.step = "save";
   console.log(`\n${bold(cyan("Save configuration"))}`);
-  mkdirSync(dirname(cfg.botsPath), { recursive: true });
-  let content = existsSync(cfg.botsPath) ? readFileSync(cfg.botsPath, "utf8") : undefined;
+  saving("home_folder", () => mkdirSync(dirname(cfg.botsPath), { recursive: true }));
+  let content = saving("bots", () =>
+    existsSync(cfg.botsPath) ? whileHeld(() => readFileSync(cfg.botsPath, "utf8")) : undefined
+  );
 
   if (cfg.bots.length === 0 && cfg.envToken) {
     let existingName = "main";
@@ -1113,7 +1167,8 @@ async function runAddBot(cfg: ExistingConfig): Promise<void> {
   }
 
   content = addBotToBotsFile(content, { name: bot.name, token: bot.token });
-  writePrivateFile(cfg.botsPath, content);
+  const saved = content;
+  saving("bots", () => writePrivateFile(cfg.botsPath, saved));
   console.log(`  ${green("Bots saved")} to ${cfg.botsPath}`);
 
   setup.outcome = "completed";

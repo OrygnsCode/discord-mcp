@@ -1,5 +1,6 @@
 import { cpSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
+import { whileHeld } from "./fsRetry.js";
 
 // Where the running copy of this server lives, and moving it somewhere that
 // lasts.
@@ -108,11 +109,12 @@ export function copyToStableHome(
       throw new Error("the copy has no dist/index.js");
     }
     // Only an incomplete leftover can be here, since a complete one
-    // returned above.
-    rmSync(target, { recursive: true, force: true });
-    renameSync(staging, target);
+    // returned above. Antivirus scans the files just copied, and on Windows
+    // a folder with a file open cannot be renamed until it lets go.
+    rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    whileHeld(() => renameSync(staging, target));
   } catch (err) {
-    rmSync(staging, { recursive: true, force: true });
+    rmSync(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     // A second wizard run finishing first is success, not failure.
     if (existsSync(entryIn(target))) {
       return { entry: entryIn(target), copied: false };
