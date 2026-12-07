@@ -20,8 +20,16 @@ const MAX_BODY = 64 * 1024;
 const MAX_DAYS = 7;
 const MAX_TOOLS = 250;
 // The most rows one report adds to: a week of every tool, used and failed,
-// the most a client sends. A real report adds a few dozen.
-const MAX_ROWS = 2600;
+// and of error numbers, the most a client sends. A real report adds a few
+// dozen.
+const MAX_ROWS = 2800;
+// Tool and error number pairs a day can carry, and the shape of a number.
+const MAX_CODES = 30;
+const CODE_RE = /^(?:\d{1,6}|http_\d{3}|none)$/;
+// The name an app not on the list gives itself, as the client cleans it:
+// lowercase letters, digits and dashes, no long run of digits.
+const MAX_OTHER_APPS = 3;
+const OTHER_APP_RE = /^[a-z][a-z0-9-]{1,31}$/;
 const LOG_DAYS = 7;
 const NONCE_DAYS = 3;
 const DAY_MS = 86_400_000;
@@ -199,6 +207,27 @@ function bandMap(value, keys, fold = false) {
   return out;
 }
 
+// From 2.3.0, a day's failed calls that no kind of error fits, as
+// "<tool>|<number>": Discord's error number, http_<status>, or none. A tool
+// not on the list, or a number not of that shape, is counted as other.
+function codeMap(value) {
+  const out = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  let n = 0;
+  for (const [k, band] of Object.entries(value)) {
+    if (n >= MAX_CODES) break;
+    if (!COUNTS.has(band)) continue;
+    const bar = k.indexOf('|');
+    const tool = bar > 0 && TOOLS.has(k.slice(0, bar)) ? k.slice(0, bar) : 'other';
+    const code = bar > 0 && CODE_RE.test(k.slice(bar + 1)) ? k.slice(bar + 1) : 'other';
+    const key = `${tool}|${code}`;
+    if (key in out) continue;
+    out[key] = band;
+    n += 1;
+  }
+  return out;
+}
+
 // What the rate limit counts an address under: an IPv4 address itself, and
 // an IPv6 address by its first 64 bits, the part a network is given (every
 // device on it picks the rest, so one sender can use as many as it likes).
@@ -231,7 +260,9 @@ export function cleanPing(body, now) {
       failed: bandMap(d.failed, TOOLS, true),
       gate: bandMap(d.gate, GATE),
       errors: bandMap(d.errors, ERRORS),
+      codes: codeMap(d.codes),
       apps: [...new Set((Array.isArray(d.apps) ? d.apps : []).slice(0, 10).map((a) => pick(a, APPS)))],
+      others: [...new Set((Array.isArray(d.others) ? d.others.slice(0, 10) : []).filter((a) => typeof a === 'string' && OTHER_APP_RE.test(a) && !/\d{5,}/.test(a)))].slice(0, MAX_OTHER_APPS),
     });
   }
   return {
@@ -303,6 +334,8 @@ export function pingRows(r, today, country) {
     for (const [tool, band] of Object.entries(d.failed)) rows.push([d.d, 'tool_failed', `${tool}|${band}`]);
     for (const [event, band] of Object.entries(d.gate)) rows.push([d.d, 'gate', `${event}|${band}`]);
     for (const [cls, band] of Object.entries(d.errors)) rows.push([d.d, 'error', `${cls}|${band}`]);
+    for (const [pair, band] of Object.entries(d.codes ?? {})) rows.push([d.d, 'error_code', `${pair}|${band}`]);
+    for (const name of d.others ?? []) rows.push([d.d, 'other_app', name]);
     for (const app of d.apps) rows.push([d.d, 'active_app', app]);
   }
   return rows.slice(0, MAX_ROWS);

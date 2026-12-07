@@ -98,7 +98,27 @@ export interface DayTally {
   failed?: Record<string, number>;
   gate: Partial<Record<GateEvent, number>>;
   errors: Partial<Record<ErrorClass, number>>;
+  // For failed calls no class fits, per tool, Discord's error number:
+  // "<tool>|<number>", "<tool>|http_<status>", or "<tool>|none". A number,
+  // never the message. Absent in files from before 2.3.0.
+  codes?: Record<string, number>;
   apps: string[];
+  // The names of apps not on the list (see otherAppName). Since 2.3.0.
+  others?: string[];
+}
+
+// How many tool and number pairs a day keeps.
+export const MAX_CODES = 30;
+
+// The number Discord gave for a failure: its JSON error code, else the HTTP
+// status, else none.
+export function errorNumber(data: unknown): string {
+  const e = (data as { discord_error?: { code?: unknown; status?: unknown } } | null)?.discord_error;
+  const code = e?.code;
+  if (typeof code === "number" && Number.isInteger(code) && code > 0 && code < 1_000_000) return String(code);
+  const status = e?.status;
+  if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) return `http_${status}`;
+  return "none";
 }
 
 // A failed result, sorted into a class by what it says. Only the class is
@@ -174,6 +194,24 @@ export function appName(clientName: string | undefined): string {
   return "other";
 }
 
+// For an app not on the list, the name it gives itself, so the list can
+// grow: lowercase letters, digits and dashes, at most 32 characters. A word
+// with a long run of digits (an ID, a number) is left out, and a name with
+// an @ in it is not kept at all.
+export function otherAppName(clientName: string | undefined): string | undefined {
+  if (!clientName || clientName.includes("@")) return undefined;
+  const words = clientName
+    .normalize("NFKD")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w !== "" && !/\d{5,}/.test(w));
+  const name = words.join("-").slice(0, 32).replace(/-+$/, "");
+  return /^[a-z][a-z0-9-]{1,31}$/.test(name) ? name : undefined;
+}
+
+// How many such names a day keeps.
+export const MAX_OTHER_APPS = 3;
+
 // --- the running tally ---
 
 export function utcDay(at: Date = new Date()): string {
@@ -191,6 +229,7 @@ let running: Running | undefined;
 let counting = false;
 let reachedDay: string | undefined;
 let currentApp = "unknown";
+let currentOther: string | undefined;
 let onActive: (() => void) | undefined;
 const fileTag = `${process.pid}-${randomBytes(3).toString("hex")}`;
 
@@ -267,6 +306,8 @@ export function countingEnabled(): boolean {
 export function noteClient(clientName: string | undefined): void {
   const name = appName(clientName);
   if (name !== "unknown") currentApp = name;
+  if (name === "other") currentOther = otherAppName(clientName);
+  else if (name !== "unknown") currentOther = undefined;
 }
 
 export function currentAppName(): string {
@@ -292,11 +333,20 @@ export function noteToolCall(tool: string, failed: { summary: string; data: unkn
   const r = today();
   r.tally.tools[tool] = (r.tally.tools[tool] ?? 0) + 1;
   if (!r.tally.apps.includes(currentApp)) r.tally.apps.push(currentApp);
+  if (currentApp === "other" && currentOther) {
+    const others = (r.tally.others ??= []);
+    if (!others.includes(currentOther) && others.length < MAX_OTHER_APPS) others.push(currentOther);
+  }
   if (failed) {
     const cls = errorClass(failed.summary, failed.data);
     r.tally.errors[cls] = (r.tally.errors[cls] ?? 0) + 1;
     r.tally.failed ??= {};
     r.tally.failed[tool] = (r.tally.failed[tool] ?? 0) + 1;
+    if (cls === "other" || cls === "discord_error") {
+      const key = `${tool}|${errorNumber(failed.data)}`;
+      const codes = (r.tally.codes ??= {});
+      if (key in codes || Object.keys(codes).length < MAX_CODES) codes[key] = (codes[key] ?? 0) + 1;
+    }
   }
   changed(r);
   if (!failed && reachedDay === r.day && onActive) {
@@ -332,6 +382,7 @@ export const __testing = {
     counting = false;
     reachedDay = undefined;
     currentApp = "unknown";
+    currentOther = undefined;
     onActive = undefined;
   },
   running: () => running,

@@ -11,6 +11,9 @@ import { getRestForToken } from "./discord/client.js";
 import {
   ERROR_CLASSES,
   GATE_EVENTS,
+  MAX_CODES,
+  MAX_OTHER_APPS,
+  otherAppName,
   currentAppName,
   flush,
   startCounting,
@@ -65,7 +68,11 @@ export interface ReportDay {
   failed: Record<string, string>;
   gate: Record<string, string>;
   errors: Record<string, string>;
+  // Since 2.3.0, only on a day with failures no class fits.
+  codes?: Record<string, string>;
   apps: string[];
+  // Since 2.3.0, only on a day an app not on the list was used.
+  others?: string[];
 }
 
 export interface Report {
@@ -191,28 +198,45 @@ export function collectDays(dir: string, today: string, now: number = Date.now()
       const key = k as keyof DayTally["errors"];
       entry.tally.errors[key] = (entry.tally.errors[key] ?? 0) + (Number(n) || 0);
     }
+    for (const [k, n] of Object.entries(tally.codes ?? {})) {
+      const codes = (entry.tally.codes ??= {});
+      if (k in codes || Object.keys(codes).length < MAX_CODES) codes[k] = (codes[k] ?? 0) + (Number(n) || 0);
+    }
     for (const app of tally.apps ?? []) if (!entry.tally.apps.includes(app)) entry.tally.apps.push(app);
+    for (const name of Array.isArray(tally.others) ? tally.others : []) {
+      const others = (entry.tally.others ??= []);
+      if (typeof name === "string" && otherAppName(name) === name && !others.includes(name) && others.length < MAX_OTHER_APPS) others.push(name);
+    }
     entry.files.push(path);
     if (now - mtime < SETTLE_MS) entry.fresh = true;
     byDay.set(m[1], entry);
   }
   const ready = [...byDay.entries()].filter(([, e]) => !e.fresh).sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, MAX_DAYS);
   return {
-    days: ready.map(([d, e]) => ({
-      d,
-      tools: banded(e.tally.tools),
-      failed: banded(e.tally.failed),
-      gate: banded(Object.fromEntries(GATE_EVENTS.filter((k) => e.tally.gate[k]).map((k) => [k, e.tally.gate[k]!]))),
-      errors: banded(Object.fromEntries(ERROR_CLASSES.filter((k) => e.tally.errors[k]).map((k) => [k, e.tally.errors[k]!]))),
-      apps: e.tally.apps.slice(0, 10),
-    })),
+    days: ready.map(([d, e]) => {
+      const codes = banded(e.tally.codes ?? {}, CODE_KEY);
+      return {
+        d,
+        tools: banded(e.tally.tools),
+        failed: banded(e.tally.failed),
+        gate: banded(Object.fromEntries(GATE_EVENTS.filter((k) => e.tally.gate[k]).map((k) => [k, e.tally.gate[k]!]))),
+        errors: banded(Object.fromEntries(ERROR_CLASSES.filter((k) => e.tally.errors[k]).map((k) => [k, e.tally.errors[k]!]))),
+        ...(Object.keys(codes).length > 0 ? { codes } : {}),
+        apps: e.tally.apps.slice(0, 10),
+        ...(e.tally.others?.length ? { others: e.tally.others } : {}),
+      };
+    }),
     files: ready.flatMap(([, e]) => e.files),
   };
 }
 
-function banded(counts: Record<string, number>): Record<string, string> {
+const PLAIN_KEY = /^[a-z][a-z0-9_-]{0,47}$/;
+// A tool and an error number, as usageStats.ts writes them.
+const CODE_KEY = /^[a-z][a-z0-9_]{0,47}\|(?:\d{1,6}|http_\d{3}|none)$/;
+
+function banded(counts: Record<string, number>, key: RegExp = PLAIN_KEY): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, n] of Object.entries(counts)) if (n > 0 && /^[a-z][a-z0-9_-]{0,47}$/.test(k)) out[k] = countBand(n);
+  for (const [k, n] of Object.entries(counts)) if (n > 0 && key.test(k)) out[k] = countBand(n);
   return out;
 }
 

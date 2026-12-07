@@ -11061,6 +11061,16 @@ try {
 
   const apps = [["local-agent-mode-Discord MCP", "claude-desktop"], ["local-agent-mode-Cursor helper", "claude-desktop"], ["custom3p-main", "claude-desktop"], ["claude-ai", "claude-desktop"], ["claude-code", "claude-code"], ["Visual Studio Code", "vscode"], ["cursor-vscode", "cursor"], ["Roo Code", "roo-code"], ["Cline", "cline"], ["codex-mcp-client", "codex"], ["Zed", "zed"], ["goose", "goose"], ["Windsurf", "windsurf"], ["some-new-app", "other"], [undefined, "unknown"], ["  ", "unknown"]];
   for (const [given, want] of apps) check(appName(given) === want, `usage: the app "${given}" is counted as ${want} (${appName(given)})`);
+  {
+    const { otherAppName, MAX_OTHER_APPS } = await import("../dist/usageStats.js");
+    const names = [
+      ["Cherry Studio", "cherry-studio"], ["mcp-inspector", "mcp-inspector"], ["  Raycast AI  ", "raycast-ai"], ["Kilo.Code/2", "kilo-code-2"],
+      ["Café Client", "cafe-client"], ["agent 1234567 for bob", "agent-for-bob"], ["x", undefined], ["42", undefined], ["", undefined], [undefined, undefined],
+      ["bob@example.com client", undefined], ["a".repeat(40), "a".repeat(32)], ["aaa " + "b".repeat(40), "aaa-" + "b".repeat(28)], ["日本語", undefined], ["--tool--", "tool"],
+    ];
+    for (const [given, want] of names) check(otherAppName(given) === want, `usage: an app not on the list, ${JSON.stringify(given)}, is named ${JSON.stringify(want)} (${JSON.stringify(otherAppName(given))})`);
+    check(MAX_OTHER_APPS === 3, "usage: at most three such names a day");
+  }
 
   check([1, 9, 10, 99, 100, 5000].map(countBand).join() === "1-9,1-9,10-99,10-99,100+,100+", "usage: call counts in three bands");
   check([1, 2, 3, 4, 9].map(botsBand).join() === "1,2-3,2-3,4+,4+", "usage: bot counts");
@@ -11123,8 +11133,8 @@ try {
     // Yesterday, from two processes, written well over a minute ago.
     fs.mkdirSync(usage, { recursive: true });
     const old = (Date.now() - 5 * 60_000) / 1000;
-    fs.writeFileSync(path.join(usage, `day-${yesterday}-111-aaaaaa.json`), JSON.stringify({ tools: { send_message: 8, read_messages: 3 }, failed: { send_message: 1 }, gate: { preview: 2 }, errors: { permission: 1 }, apps: ["claude-desktop"] }));
-    fs.writeFileSync(path.join(usage, `day-${yesterday}-222-bbbbbb.json`), JSON.stringify({ tools: { send_message: 4 }, gate: { preview: 1, confirmed: 1 }, errors: {}, apps: ["cursor"] }));
+    fs.writeFileSync(path.join(usage, `day-${yesterday}-111-aaaaaa.json`), JSON.stringify({ tools: { send_message: 8, read_messages: 3 }, failed: { send_message: 1 }, gate: { preview: 2 }, errors: { permission: 1 }, codes: { "reorder_channels|50035": 1, "get_server_overview|none": 3 }, apps: ["claude-desktop"] }));
+    fs.writeFileSync(path.join(usage, `day-${yesterday}-222-bbbbbb.json`), JSON.stringify({ tools: { send_message: 4 }, gate: { preview: 1, confirmed: 1 }, errors: {}, codes: { "reorder_channels|50035": 9, "bad key!|1": 1, "send_message|text here": 1 }, apps: ["cursor"] }));
     for (const n of fs.readdirSync(usage)) fs.utimesSync(path.join(usage, n), old, old);
 
     stats.noteClient("claude-ai");
@@ -11139,6 +11149,26 @@ try {
     const todayFile = fs.readdirSync(usage).find((n) => n.startsWith(`day-${today}`));
     const todayTally = JSON.parse(fs.readFileSync(path.join(usage, todayFile), "utf8"));
     check(todayTally.failed?.list_channels === 1 && todayTally.errors?.permission === 1 && todayTally.tools?.list_channels === 1, `usage: a failed call is counted under its tool as well as its kind (${JSON.stringify(todayTally)})`);
+    check(todayTally.codes === undefined, "usage: a failure with a kind adds no error number");
+    stats.noteToolCall("list_channels", { summary: "Something nobody planned for.", data: { discord_error: { code: 40060, status: 400 } } });
+    stats.noteToolCall("get_server_overview", { summary: "Discord API error: odd", data: { discord_error: { code: 0, status: 418 } } });
+    stats.noteToolCall("get_server_overview", { summary: "Also odd.", data: {} });
+    stats.flush();
+    const withCodes = JSON.parse(fs.readFileSync(path.join(usage, todayFile), "utf8"));
+    check(JSON.stringify(withCodes.codes) === JSON.stringify({ "list_channels|40060": 1, "get_server_overview|http_418": 1, "get_server_overview|none": 1 }), `usage: a failure no kind fits keeps its tool and Discord's number, or the HTTP status, or none (${JSON.stringify(withCodes.codes)})`);
+    {
+      const { errorNumber, MAX_CODES } = await import("../dist/usageStats.js");
+      check(errorNumber({ discord_error: { code: 50035, status: 400 } }) === "50035" && errorNumber({ discord_error: { code: 0, status: 403 } }) === "http_403" && errorNumber({}) === "none" && errorNumber(null) === "none", "usage: the number is Discord's code, else the HTTP status, else none");
+      check(["50035abc", 1.5, -3, 1_000_000, NaN].every((code) => errorNumber({ discord_error: { code } }) === "none") && errorNumber({ discord_error: { code: "50035", status: "403" } }) === "none" && errorNumber({ discord_error: { status: 99 } }) === "none", "usage: anything that is not a plain number of the right size is none");
+      const capDir = fs.mkdtempSync(path.join(os.tmpdir(), "dmcp-codes-"));
+      const many = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`list_roles|${40000 + i}`, 1]));
+      const more = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`list_roles|${41000 + i}`, 1]));
+      fs.writeFileSync(path.join(capDir, `day-${yesterday}-1-aaaaaa.json`), JSON.stringify({ tools: { list_roles: 25 }, errors: { other: 25 }, codes: many, apps: [] }));
+      fs.writeFileSync(path.join(capDir, `day-${yesterday}-2-bbbbbb.json`), JSON.stringify({ tools: { list_roles: 25 }, errors: { other: 25 }, codes: { ...more, "list_roles|40000": 2 }, apps: [] }));
+      const capped = report.collectDays(capDir, today, Date.now() + 10 * 60_000).days[0];
+      check(MAX_CODES === 30 && Object.keys(capped.codes).length === 30 && capped.codes["list_roles|40000"] === "1-9", `usage: a day keeps at most 30 tool and number pairs, across processes too (${Object.keys(capped.codes).length})`);
+      fs.rmSync(capDir, { recursive: true, force: true });
+    }
     stats.noteToolCall("list_channels", undefined);
     for (let i = 0; i < 20 && sent.length === 0; i += 1) await tick();
     await new Promise((r) => setTimeout(r, 50));
@@ -11149,6 +11179,7 @@ try {
     check(r.first?.week === true && r.first.month === true && r.first.ever === true, "usage: and today as the install's first day");
     const y = r.days?.[0];
     check(r.days?.length === 1 && y.d === yesterday && y.tools.send_message === "10-99" && y.tools.read_messages === "1-9" && y.gate.preview === "1-9" && y.gate.confirmed === "1-9" && y.errors.permission === "1-9" && JSON.stringify(y.failed) === JSON.stringify({ send_message: "1-9" }) && y.apps.sort().join() === "claude-desktop,cursor", `usage: yesterday's counts, added up across processes and banded (${JSON.stringify(y)})`);
+    check(JSON.stringify(y.codes) === JSON.stringify({ "reorder_channels|50035": "10-99", "get_server_overview|none": "1-9" }), `usage: the error numbers are added up and banded, and anything not of their shape dropped (${JSON.stringify(y.codes)})`);
     check(!fs.readdirSync(usage).some((n) => n.startsWith(`day-${yesterday}`)), "usage: and once the receiver took them, they are gone");
     // The report number is random hex, which now and then holds 17 digits in
     // a row, so it is left out of the look for an id.
@@ -11167,7 +11198,27 @@ try {
     stats.flush();
     const mine = fs.readdirSync(usage).filter((n) => n.startsWith(`day-${today}`));
     const counted = mine.length === 1 ? JSON.parse(fs.readFileSync(path.join(usage, mine[0]), "utf8")) : {};
-    check(counted.tools?.list_channels === 3 && counted.tools.get_server_overview === 1 && counted.errors?.permission === 1 && counted.apps?.join() === "claude-desktop", `usage: today's calls are counted for tomorrow (${JSON.stringify(counted)})`);
+    check(counted.tools?.list_channels === 4 && counted.tools.get_server_overview === 3 && counted.errors?.permission === 1 && counted.errors?.other === 2 && counted.errors?.discord_error === 1 && counted.apps?.join() === "claude-desktop", `usage: today's calls are counted for tomorrow (${JSON.stringify(counted)})`);
+    check(counted.others === undefined, "usage: an app on the list adds no name");
+
+    // An app not on the list: its own name is kept, cleaned, a few a day.
+    for (const name of ["Cherry Studio", "Cherry Studio", "bob@example.com", "Jan", "agent-x", "fourth-app"]) {
+      stats.noteClient(name);
+      stats.noteToolCall("list_roles", undefined);
+    }
+    stats.noteClient("claude-ai");
+    stats.noteToolCall("list_roles", undefined);
+    stats.flush();
+    const named = JSON.parse(fs.readFileSync(path.join(usage, mine[0]), "utf8"));
+    check(JSON.stringify(named.others) === JSON.stringify(["cherry-studio", "jan", "agent-x"]) && named.apps.includes("other"), `usage: an app not on the list is counted as other, with its own name, at most three a day (${JSON.stringify(named.others)})`);
+    {
+      const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), "dmcp-others-"));
+      fs.writeFileSync(path.join(otherDir, `day-${yesterday}-1-aaaaaa.json`), JSON.stringify({ tools: { list_roles: 1 }, errors: {}, apps: ["other"], others: ["cherry-studio"] }));
+      fs.writeFileSync(path.join(otherDir, `day-${yesterday}-2-bbbbbb.json`), JSON.stringify({ tools: { list_roles: 1 }, errors: {}, apps: ["other"], others: ["cherry-studio", "BAD NAME", "a@b", "jan", 7, "x".repeat(40), "zed-like", "one-more"] }));
+      const merged = report.collectDays(otherDir, today, Date.now() + 10 * 60_000).days[0];
+      check(JSON.stringify(merged.others) === JSON.stringify(["cherry-studio", "jan", "zed-like"]), `usage: the names are merged across processes, only clean ones, at most three (${JSON.stringify(merged.others)})`);
+      fs.rmSync(otherDir, { recursive: true, force: true });
+    }
 
     // The gate's outcomes are counted.
     const g = { tool: "unit_usage_gate", args: { a: 1 }, previewSummary: "Would." };

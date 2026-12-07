@@ -34,7 +34,8 @@ no ID for your install.
 
 ### What a daily report holds
 
-Every value is a number band or one of a fixed list.
+Every value is a number band or one of a fixed list, except the name of an AI
+app that is not on the list, described below.
 
 | Field | Values |
 |---|---|
@@ -57,7 +58,8 @@ And for each of the last few days it was used (up to seven):
 | Tools | Each tool called that day, with how often, and how often it failed: `1-9`, `10-99`, or `100+`. |
 | Confirmations | How many previews were shown, confirmed, declined, and confirmed too late, in the same bands. |
 | Errors | Failed calls by kind (missing permission, a role the bot ranks below, intents off, rate limited, not found, a name more than one thing has, invalid parameters, a server limit or missing boost, a file or link that did not work, an expired or used confirmation, no token, network, an error from Discord, other), in the same bands. |
-| AI apps | Which apps from the fixed list were used that day. |
+| Error numbers | For failed calls that fit none of those kinds: the tool and the number Discord answered with (like `50035`, or the HTTP status), never its message, in the same bands. At most 30 a day. |
+| AI apps | Which apps from the fixed list were used that day. For an app not on the list, the name it gives itself, cut to lowercase letters, digits and dashes (at most 32 characters, no long numbers, nothing with an `@`), up to three a day. |
 
 ### What the setup wizard's report holds
 

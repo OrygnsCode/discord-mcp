@@ -158,6 +158,28 @@ try {
   res = await send("/discord-mcp/v1/ping", heavyBody);
   const last = names.at(-1);
   check(heavyBody.length < 64 * 1024 && res.status === 204 && (await count(daysAgo(7), "tool", `${last}|10-99`)) === 1 && (await count(daysAgo(7), "tool_failed", `${last}|1-9`)) === 1, `a week of every tool, used and failed, fits and is counted in full (${heavyBody.length} bytes)`);
+  // The same week with the most error numbers a day can carry, as the
+  // client fits it: it leaves out its oldest days to stay under its limit.
+  {
+    const { fitReport } = await import("../../dist/usageReport.js");
+    const codes = Object.fromEntries(names.slice(0, 30).map((n, j) => [`${n}|${500000 + j}`, "1-9"]));
+    const fullest = report({ nonce: hex(next++), days: Array.from({ length: 7 }, (_, i) => ({ d: daysAgo(i + 8), tools: Object.fromEntries(names.map((n) => [n, "10-99"])), failed: Object.fromEntries(names.map((n) => [n, "1-9"])), gate: { preview: "1-9" }, errors: { other: "1-9" }, codes, apps: ["cursor"] })) });
+    const fitted = fitReport(structuredClone(fullest));
+    const kept = JSON.parse(fitted).days;
+    res = await send("/discord-mcp/v1/ping", fitted);
+    const oldest = kept.at(-1).d;
+    check(res.status === 204 && kept.length >= 6 && (await count(oldest, "tool", `${last}|10-99`)) === 1 && (await count(oldest, "error_code", `${names[29]}|500029|1-9`)) === 1, `the fullest week with error numbers, as the client fits it, is taken and counted in full (${kept.length} days, ${fitted.length} bytes)`);
+  }
+
+  // Apps not on the list, by the name they give: only names of the client's
+  // shape, at most three a day.
+  await send("/discord-mcp/v1/ping", report({ nonce: hex(next++), days: [{ d: daysAgo(3), tools: {}, failed: {}, gate: {}, errors: {}, apps: ["other"], others: ["BAD NAME", "a@b", 7, "x1234567", "cherry-studio", "cherry-studio", "jan", "x".repeat(40), "zed-like", "one-more"] }] }));
+  const otherRows = await db.prepare("SELECT key FROM daily WHERE metric = 'other_app' AND day = ?1 ORDER BY key").bind(daysAgo(3)).all();
+  check(otherRows.results.map((r) => r.key).join() === "cherry-studio,jan,zed-like", `apps not on the list: only clean names, each once, at most three (${otherRows.results.map((r) => r.key).join()})`);
+
+  // Error numbers: a tool from the list, a number of the right shape, a band.
+  await send("/discord-mcp/v1/ping", report({ nonce: hex(next++), days: [{ d: daysAgo(2), tools: {}, failed: {}, gate: {}, errors: {}, codes: { "list_roles|40060": "1-9", "not_a_tool|40060": "1-9", "list_roles|DROP TABLE": "10-99", "list_roles|http_418": "1-9", "list_roles|none": "lots", "list_roles": "1-9" }, apps: [] }] }));
+  check((await count(daysAgo(2), "error_code", "list_roles|40060|1-9")) === 1 && (await count(daysAgo(2), "error_code", "other|40060|1-9")) === 1 && (await count(daysAgo(2), "error_code", "list_roles|other|10-99")) === 1 && (await count(daysAgo(2), "error_code", "list_roles|http_418|1-9")) === 1 && (await count(daysAgo(2), "error_code", "list_roles|none|lots")) === 0 && (await count(daysAgo(2), "error_code", "other|other|1-9")) === 1, "error numbers: a tool not on the list or a number of another shape counts as other, and a band not on the list is dropped");
 
   // Development and setup.
   const before = await count(today, "pings");

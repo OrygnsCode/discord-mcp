@@ -48,6 +48,8 @@ show("tools (install-days)", tools, 40);
 show("gate", totals.gate);
 show("errors", totals.error);
 show("failed calls by tool (install-days)", totals.tool_failed, 40);
+show("unsorted errors (tool|number|band)", totals.error_code, 40);
+show("apps not on the list (install-days)", totals.other_app, 30);
 show("setup runs", totals.setup);
 show("setup apps", totals.setup_app);
 show("setup stopped at (outcome|step)", totals.setup_step);
