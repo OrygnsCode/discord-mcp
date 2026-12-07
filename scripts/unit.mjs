@@ -5609,6 +5609,44 @@ try {
   check(!badOne.ok && /^File 2 \(/.test(badOne.error) && /404/.test(badOne.error), "files: the first bad file stops it and is named");
   delete process.env.DISCORD_MCP_ALLOW_PRIVATE_URLS;
   if (saved !== undefined) process.env.DISCORD_MCP_ALLOW_PRIVATE_URLS = saved;
+
+  // Content given in the call: text, or base64.
+  const { decodeBase64, typeFromName, MAX_INLINE_BYTES } = await import("../dist/discord/uploads.js");
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  let d = decodeBase64(png.toString("base64"));
+  check(d.ok && d.data.equals(png) && d.contentType === "", "files: base64 is decoded");
+  d = decodeBase64(`data:image/png;base64,${png.toString("base64")}`);
+  check(d.ok && d.data.equals(png) && d.contentType === "image/png", "files: a data: URL gives its type too");
+  d = decodeBase64(`data:text/csv;charset=utf-8;base64,${Buffer.from("a,b\n1,2").toString("base64")}`);
+  check(d.ok && d.data.toString() === "a,b\n1,2" && d.contentType === "text/csv", "files: a data: URL with parameters is read");
+  d = decodeBase64(png.toString("base64url"));
+  check(d.ok && d.data.equals(png), "files: URL-safe base64 is read too");
+  d = decodeBase64(png.toString("base64").replace(/(.{4})/g, "$1\n"));
+  check(d.ok && d.data.equals(png), "files: line breaks in base64 are ignored");
+  for (const bad of ["", "   ", "not base64!", "abcde", "C:\\Users\\a\\.env", "data:image/png;base64,", "====", "ab=c"]) {
+    check(!decodeBase64(bad).ok, `files: ${JSON.stringify(bad)} is not taken as base64`);
+  }
+  const huge = "A".repeat(Math.ceil((MAX_INLINE_BYTES + 3) / 3) * 4);
+  const overCap = decodeBase64(huge);
+  check(!overCap.ok && /at most 512 KiB, so give a URL/.test(overCap.error) && MAX_INLINE_BYTES === 512 * 1024, `files: over 512 KiB is refused, judged before decoding (${overCap.error})`);
+  check(decodeBase64("A".repeat(Math.floor(MAX_INLINE_BYTES / 3) * 4)).ok, "files: and just under is taken");
+  check(typeFromName("chart.PNG") === "image/png" && typeFromName("a.jpeg") === "image/jpeg" && typeFromName("notes.md") === "text/markdown" && typeFromName("x.weird") === "" && typeFromName(undefined) === "", "files: a type from the file name, where it says one");
+
+  const inline = await prepareFiles([
+    { text: "# Notes\nhello", filename: "notes.md" },
+    { text: "plain" },
+    { data: `data:image/png;base64,${png.toString("base64")}`, description: "a chart", spoiler: true },
+    { data: png.toString("base64"), filename: "pic.png" },
+  ]);
+  check(inline.ok && inline.value.files.map((f) => f.name).join() === "notes.md,file.txt,SPOILER_file.png,pic.png", `files: given content gets a name, from the given one, the data: type, or file.txt (${inline.ok && inline.value.files.map((f) => f.name).join()})`);
+  check(inline.ok && inline.value.summary.map((s) => s.content_type).join() === "text/markdown,text/plain,image/png,image/png" && inline.value.files[0].data.toString() === "# Notes\nhello" && inline.value.files[3].data.equals(png) && inline.value.attachments[2].description === "a chart", "files: with its type, its bytes as given, and its alt text");
+  const both = await prepareFiles([{ url: "https://example.com/a.png", text: "x" }]);
+  const none = await prepareFiles([{ filename: "a.txt" }]);
+  check(!both.ok && /exactly one of url, text, or data, not several/.test(both.error) && !none.ok && /^File 1 needs exactly one of url, text, or data\. Nothing was sent\.$/.test(none.error), "files: exactly one of url, text, or data, or nothing is sent");
+  const badData = await prepareFiles([{ text: "ok" }, { data: "%%%" }]);
+  check(!badData.ok && /^File 2's data is not base64/.test(badData.error), "files: bad base64 names the file, and nothing is sent");
+  const emptyText = await prepareFiles([{ text: "" }]);
+  check(!emptyText.ok && /File 1 \(file\.txt\) is empty/.test(emptyText.error), "files: empty text is refused like an empty download");
   srv.close();
 }
 

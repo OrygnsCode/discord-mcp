@@ -110,7 +110,7 @@ export function registerWriteTools(
         "Send a message to a channel, optionally as a reply, with embeds, " +
         "or as a Components V2 layout of text, sections, image galleries, " +
         "separators and link buttons inside colored containers, and with up " +
-        "to 10 files fetched from public URLs. Components replace content " +
+        "to 10 files, fetched from public URLs or given as text or base64. Components replace content " +
         "and embeds rather than joining them, and the choice is permanent " +
         "for that message; in a layout, a file shows only where a gallery " +
         "or thumbnail points at it as attachment://<filename>. For a private message to " +

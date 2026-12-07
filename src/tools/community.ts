@@ -670,7 +670,7 @@ export function registerCommunityTools(
       title: "Send webhook message",
       description:
         "Post through a webhook with an optional display name and avatar " +
-        "override, and up to 10 files fetched from public URLs. Mentions " +
+        "override, and up to 10 files, fetched from public URLs or given as text or base64. Mentions " +
         "are suppressed.",
       inputSchema: {
         webhook: z.string().describe("Webhook name or ID."),
