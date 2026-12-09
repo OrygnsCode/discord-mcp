@@ -24,6 +24,7 @@ import { REFERENCE_LAYOUTS, getLayout } from "../builder/layouts.js";
 import { itemLabel, saveRecord, type ItemKind, type RecordEntry } from "../builder/records.js";
 import {
   consumePlan,
+  recordPlanRun,
   getPlan,
   hashSteps,
   planTtlMinutes,
@@ -48,6 +49,22 @@ import {
 } from "../safety.js";
 import { appCanShowDialog } from "../requestContext.js";
 import { enter, guarded, guildParam } from "./common.js";
+
+// The problems a blueprint has, for the summary: all of them when there are
+// a few, so an AI fixes them in one go (seen with real models: told only the
+// first, a fix of that one met the next), else the first three and a count.
+function problemsLine(errors: readonly string[]): string {
+  if (errors.length === 1) return `a problem: ${errors[0]}`;
+  const shown = errors.slice(0, 3).map((e, i) => `(${i + 1}) ${e}`).join(" ");
+  return `${errors.length} problems: ${shown}${errors.length > 3 ? ` And ${errors.length - 3} more, in errors.` : ""}`;
+}
+
+// An error from Discord as a sentence: "Missing Permissions" has no full
+// stop, and the next sentence ran into it.
+function asSentence(text: string | undefined): string {
+  const t = (text ?? "").trim();
+  return t === "" || /[.!?]$/.test(t) ? t : `${t}.`;
+}
 
 // Builder tools, part one: reference layouts and plan staging. The AI
 // client owns the creative work of turning a conversation into a
@@ -312,8 +329,7 @@ export function registerBuilderTools(
 
       if (result.errors.length > 0) {
         return fail(
-          `The blueprint has ${result.errors.length} problem(s), the first: ${result.errors[0]} Nothing ` +
-            "was staged. Fix them (all are in errors) and plan again.",
+          `The blueprint has ${problemsLine(result.errors)} Nothing was staged. Fix them and plan again.`,
           { errors: result.errors, warnings: result.warnings, error_kind: "blueprint_invalid" }
         );
       }
@@ -429,10 +445,18 @@ export function registerBuilderTools(
       if (plan_id) {
         staged = getPlan(plan_id);
         if (staged.status === "used") {
+          const run = staged.run;
+          const undo = run?.changeId ? ` undo_change with change_id ${run.changeId} reverses what it did.` : "";
           return fail(
-            `Plan ${plan_id} has already been executed. A plan runs once; plan again for anything still ` +
-              "missing or to make further changes.",
-            { error_kind: "confirm" }
+            run?.stoppedAt
+              ? `Plan ${plan_id} already ran, and stopped at step ${run.stoppedAt.order} (${run.stoppedAt.action} ` +
+                  `${quoted(run.stoppedAt.name)}): ${asSentence(run.stoppedAt.error)} A plan runs once. Fix that, then plan again ` +
+                  `with plan_server_build: what the first run made is already there and is not made again.${undo}`
+              : run?.finished
+                ? `Plan ${plan_id} already ran and finished. A plan runs once; plan again for further changes.${undo}`
+                : `Plan ${plan_id} has already been executed. A plan runs once; plan again for anything still ` +
+                  "missing or to make further changes.",
+            { error_kind: "confirm", ...(run ? { run: { finished: run.finished, ...(run.changeId ? { change_id: run.changeId } : {}) } } : {}) }
           );
         }
         if (staged.status === "missing") {
@@ -469,8 +493,7 @@ export function registerBuilderTools(
       const validated = await planFresh(rest, toBuild, live, { updateExisting, remove });
       if (validated.errors.length > 0) {
         return fail(
-          `Validation against the current server state found ` +
-            `${validated.errors.length} problem(s), the first: ${validated.errors[0]} Nothing was built.`,
+          `Checked against the server as it is now, the plan has ${problemsLine(validated.errors)} Nothing was built.`,
           { errors: validated.errors, warnings: validated.warnings, error_kind: "blueprint_invalid" }
         );
       }
@@ -590,6 +613,17 @@ export function registerBuilderTools(
         check = { skipped: true, reason: "Could not re-read the server after building." };
       }
 
+      if (plan) {
+        const stopped = report.failed ? report.results.find((r) => r.status === "failed") : undefined;
+        recordPlanRun(plan.planId, {
+          finished: !report.failed,
+          ...(buildId ? { changeId: buildId } : {}),
+          ...(stopped
+            ? { stoppedAt: { order: stopped.order, action: stopped.action, name: String(stopped.name ?? ""), error: String(stopped.error ?? "") } }
+            : {}),
+        });
+      }
+
       if (report.failed) {
         const failedStep = report.results.find((r) => r.status === "failed");
         const remaining = report.results.filter(
@@ -598,7 +632,7 @@ export function registerBuilderTools(
         return fail(
           `Build halted at step ${failedStep?.order} ` +
             `(${failedStep?.action} ${quoted(failedStep?.name)}): ` +
-            `${failedStep?.error} ${report.created} item(s) were created, ` +
+            `${asSentence(failedStep?.error)} ${report.created} item(s) were created, ` +
             `${report.updated} changed, and ${report.deleted} deleted before the failure; ` +
             `${remaining} step(s) were not attempted. Fix the cause and plan ` +
             "again; finished work will not be repeated.",

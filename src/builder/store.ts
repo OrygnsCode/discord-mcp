@@ -111,9 +111,19 @@ export function stagePlan(input: Omit<StagedPlan, "planId" | "createdAt" | "step
   return plan;
 }
 
+// How a plan's one run ended, kept on the used plan, so a second call with
+// the same plan can say so: told only that it had run, an AI tends to call
+// a plan again and again after its run stopped partway.
+export interface PlanRun {
+  finished: boolean;
+  changeId?: string;
+  // Where it stopped, and why, when it did not finish.
+  stoppedAt?: { order: number; action: string; name: string; error: string };
+}
+
 export type PlanLookup =
   | { status: "ok"; plan: StagedPlan }
-  | { status: "used" }
+  | { status: "used"; run?: PlanRun }
   | { status: "missing" };
 
 export function getPlan(planId: string): PlanLookup {
@@ -122,7 +132,13 @@ export function getPlan(planId: string): PlanLookup {
   sweep(now);
   const file = fileFor(planId);
   if (!existsSync(file)) {
-    return existsSync(fileFor(planId, ".used.json")) ? { status: "used" } : { status: "missing" };
+    if (!existsSync(fileFor(planId, ".used.json"))) return { status: "missing" };
+    try {
+      const used = JSON.parse(readFileSync(fileFor(planId, ".used.json"), "utf8")) as { run?: PlanRun };
+      return { status: "used", ...(used.run ? { run: used.run } : {}) };
+    } catch {
+      return { status: "used" };
+    }
   }
   try {
     const plan = JSON.parse(readFileSync(file, "utf8")) as StagedPlan;
@@ -141,6 +157,19 @@ export function consumePlan(planId: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+// Keeps how a used plan's run ended (see PlanRun). Best effort: a plan whose
+// run is not kept still says it ran.
+export function recordPlanRun(planId: string, run: PlanRun): void {
+  if (!isValidPlanId(planId)) return;
+  try {
+    const file = fileFor(planId, ".used.json");
+    const used = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    writeFileSync(file, JSON.stringify({ ...used, run }, null, 2) + "\n");
+  } catch {
+    // Swept, or the folder went away: nothing to add to.
   }
 }
 

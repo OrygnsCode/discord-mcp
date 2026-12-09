@@ -6141,6 +6141,8 @@ try {
     { id: BOTROLE, name: "Bot", permissions: String(P.Administrator), position: 9, managed: true },
   ];
   const channels = [{ id: STAGE, name: "Town Stage", type: 13, position: 0, permission_overwrites: [] }];
+  let failChannelNamed;
+  const { DiscordAPIError: DiscordAPIErrorClass } = await import("@discordjs/rest");
   function route(method, rawPath, opts = {}) {
     const p = rawPath.replace("%40me", "@me");
     let m;
@@ -6151,6 +6153,7 @@ try {
     if (p === `/guilds/${G}/roles`) return structuredClone(roles);
     if (p === `/guilds/${G}/channels` && method === "GET") return structuredClone(channels);
     if (p === `/guilds/${G}/channels` && method === "POST") {
+      if (opts.body?.name === failChannelNamed) throw new DiscordAPIErrorClass({ code: 50013, message: "Missing Permissions" }, 50013, 403, method, `https://discord.com/api/v10${p}`, { body: undefined, files: undefined });
       const c = { id: `9600000000000009${String(channels.length).padStart(2, "0")}`, type: 0, position: channels.length, permission_overwrites: [], ...opts.body };
       channels.push(c);
       return structuredClone(c);
@@ -6201,8 +6204,32 @@ try {
     const id = r.data?.change_id;
     check(typeof id === "string" && (getRecord(G, id)?.entries.length ?? 0) >= 1 && listRecords(G).filter((x) => x.buildId === id).length === 1, `execute_build_plan: the record kept along the way is the one it finishes with, once (${id})`);
   }
+  const builtChange = r.data?.change_id;
   r = await call("execute_build_plan", { plan_id: planId });
-  check(r.isError && /already been executed/.test(r.summary), "execute_build_plan: such a plan runs once");
+  check(r.isError && r.data?.error_kind === "confirm" && /already ran and finished/.test(r.summary) && r.summary.includes(`change_id ${builtChange}`), `execute_build_plan: such a plan runs once, and a second call says the run finished and what undoes it (${r.summary})`);
+  // A plan whose run stopped partway says where and why when called again,
+  // and that planning again is the way on (told only that it had run, an
+  // AI tends to call it again).
+  failChannelNamed = "second";
+  r = await call("plan_server_build", { blueprint: { channels: [{ name: "first" }, { name: "second" }, { name: "third" }] } });
+  const halting = r.data?.plan_id;
+  r = await call("execute_build_plan", { plan_id: halting });
+  const haltedChange = r.data?.change_id;
+  check(r.isError && /Build halted at step 2/.test(r.summary) && typeof haltedChange === "string", `execute_build_plan: a refused step halts the run (${r.summary})`);
+  r = await call("execute_build_plan", { plan_id: halting });
+  check(
+    r.isError && r.data?.error_kind === "confirm" && r.summary.includes('already ran, and stopped at step 2 (create_channel "second"): Missing Permissions.') &&
+      /Fix that, then plan again with plan_server_build/.test(r.summary) && r.summary.includes(`change_id ${haltedChange}`) && writes.length === 0,
+    `execute_build_plan: called again after its run stopped, it says where and why, and what to do (${r.summary})`
+  );
+  failChannelNamed = undefined;
+  // Everything a blueprint gets wrong is in the summary when there are a few.
+  r = await call("plan_server_build", { blueprint: { channels: [{ name: "news", type: "announcement" }, { name: "events", type: "stage" }] } });
+  check(
+    r.isError && r.summary.startsWith('The blueprint has 2 problems: (1) Channel "news" is an announcement channel') &&
+      /\(2\) Channel "events" is a stage channel.*make it a voice channel\./.test(r.summary),
+    `plan_server_build: both problems are in the summary, each saying what to do (${r.summary})`
+  );
   r = await call("execute_build_plan", { blueprint: powers });
   check(!r.isError && !writes.some((w) => w.method === "POST"), "execute_build_plan: once the channel exists, the same blueprint has nothing to hand out and nothing to do");
   r = await call("execute_build_plan", { blueprint: { channels: [{ name: "chat" }] } });

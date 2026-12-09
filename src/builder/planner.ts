@@ -764,9 +764,9 @@ export function buildPlan(
     const becomesKind = !existing || typeName(existing.type) !== kind;
     if (COMMUNITY_ONLY_TYPES.has(kind) && !hasCommunity && becomesKind) {
       errors.push(
-        `Channel "${channel.name}" is a ${kind} channel, which needs the ` +
-          "server to have Community enabled (Server Settings, Enable " +
-          "Community). Enable it or use a text channel."
+        `Channel "${channel.name}" is ${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind} channel, which needs the ` +
+          "server to have Community on. Turn it on (update_server with community true), or make it " +
+          `${kind === "stage" ? "a voice" : "a text"} channel.`
       );
     }
 

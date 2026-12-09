@@ -1996,7 +1996,10 @@ try {
     expect(roleNow?.color === 0x123456, "edit loop: the role's color changed");
 
     const twice = await callToolRaw("execute_build_plan", { plan_id: fresh.data.plan_id });
-    expect(twice.isError === true && /already been executed/.test(twice.summary ?? ""), "edit loop: a plan cannot run twice");
+    expect(
+      twice.isError === true && twice.data?.error_kind === "confirm" && /already ran and finished/.test(twice.summary ?? ""),
+      "edit loop: a plan cannot run twice, and a second call says the first finished"
+    );
 
     // The same channel's name has now changed once and its topic twice in
     // a few seconds. Discord allows about two such edits per 10 minutes, so
