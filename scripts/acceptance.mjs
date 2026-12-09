@@ -1463,15 +1463,14 @@ try {
   );
   await callTool("update_server", { afk_timeout_seconds: 300 });
 
-  // A server that never had a welcome screen errors with the Community
-  // explanation; one that had a screen configured keeps the data even
-  // after Community is turned off. Both are legitimate states.
+  // A server that is not a Community server has no welcome screen, which
+  // is said as an answer, not an error; one that had a screen configured
+  // keeps the data even after Community is turned off.
   const welcome = await callToolRaw("get_welcome_screen");
   expect(
-    welcome.isError === true
-      ? /Community/i.test(welcome.summary)
-      : Array.isArray(welcome.data?.channels),
-    "welcome screen reads back or explains the Community requirement"
+    !welcome.isError &&
+      (welcome.data?.welcome_screen === null ? /only on Community servers/.test(welcome.summary) : Array.isArray(welcome.data?.channels)),
+    "welcome screen reads back, or says plainly that a server that is not Community has none"
   );
 
   const onboarding = await callToolRaw("get_onboarding");

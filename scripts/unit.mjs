@@ -12065,6 +12065,7 @@ try {
   const emojis = [{ id: PARTY, name: "party", animated: false }];
   let stored;
   let log;
+  let communityOn = true;
   const formError = (method, p, errors) => {
     const e = new DiscordAPIError({ code: 50035, message: "Invalid Form Body", errors }, 50035, 400, method, `https://discord.com/api/v10${p}`, { body: undefined, files: undefined });
     return e;
@@ -12097,7 +12098,11 @@ try {
     log.push({ method, p, body: structuredClone(body) });
     if (method === "GET" && p === "/users/@me") return { id: BOT, username: "bot" };
     if (method === "GET" && p === "/users/@me/guilds") return [{ id: G, name: "Onboarding test" }];
-    if (method === "GET" && p === `/guilds/${G}`) return { id: G, name: "Onboarding test", owner_id: "970000000000000099", features: ["COMMUNITY"] };
+    if (method === "GET" && p === `/guilds/${G}`) return { id: G, name: "Onboarding test", owner_id: "970000000000000099", features: communityOn ? ["COMMUNITY"] : [] };
+    if (method === "GET" && p === `/guilds/${G}/welcome-screen`) {
+      if (!communityOn) throw new DiscordAPIError({ code: 10069, message: "Unknown Welcome Screen" }, 10069, 404, method, `https://discord.com/api/v10${p}`, { body: undefined, files: undefined });
+      return { description: "hi", welcome_channels: [] };
+    }
     if (method === "GET" && p === `/guilds/${G}/roles`) {
       return [
         { id: G, name: "@everyone", permissions: String(VIEW | P.SendMessages), position: 0, color: 0 },
@@ -12268,6 +12273,16 @@ try {
   check(wrongRefusal.length === 0, `onboarding: a hidden default channel, more than ${MAX_JOIN_QUESTIONS} questions set to be asked while joining, or an emoji that is not one is refused before anything is sent (${wrongRefusal.slice(0, 2).join(" | ")})`);
   check(notSaid.length === 0, `onboarding: the refusal or the result names what to change (${notSaid.slice(0, 2).join(" | ")})`);
   check(wrongAccept.length === 0, `onboarding: everything else goes through in one request, questions left out are asked while joining while there is room, and get_onboarding's answer sent back changes nothing (${wrongAccept.slice(0, 2).join(" | ")})`);
+
+  // The welcome screen of a server that is not a Community server: none,
+  // said as an answer; changing it is still refused, saying why.
+  communityOn = false;
+  log = [];
+  const ws = await call("get_welcome_screen", {});
+  check(!ws.isError && ws.data?.welcome_screen === null && ws.data?.community === false && /only on Community servers/.test(ws.summary), `welcome screen: a server that is not Community has none, said as an answer, not an error (${ws.summary})`);
+  const wsu = await call("update_welcome_screen", { description: "hello" });
+  check(wsu.isError && wsu.data?.error_kind === "community_required", `welcome screen: changing it there is still refused, saying why (${wsu.summary})`);
+  communityOn = true;
 
   if (savedDataDir === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
   else process.env.DISCORD_MCP_DATA_DIR = savedDataDir;

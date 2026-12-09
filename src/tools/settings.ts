@@ -856,6 +856,16 @@ export function registerSettingsTools(
         );
       } catch (err) {
         const problem = await welcomeScreenProblem(rest, guildId, err);
+        // No welcome screen because the server is not a Community server is
+        // the answer, not a failure: said as one, so an AI does not try
+        // again.
+        if (problem && JSON.parse((problem.content[0] as { text: string }).text).data?.error_kind === "community_required") {
+          return ok(
+            "This server has no welcome screen: Discord shows one only on Community servers, and this one is not. " +
+              "update_server with community true (and a rules and an updates channel) turns Community on.",
+            { welcome_screen: null, community: false }
+          );
+        }
         if (problem) return problem;
         throw err;
       }
