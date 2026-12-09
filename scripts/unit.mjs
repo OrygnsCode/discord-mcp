@@ -11799,6 +11799,7 @@ try {
   const { registerStructureTools } = await import("../dist/tools/structure.js");
   const { registerChangeTools } = await import("../dist/tools/changes.js");
   const { reorderRequests } = await import("../dist/tools/categoryMove.js");
+  const { registerPermissionTools } = await import("../dist/tools/permissions.js");
   const savedDataDir = process.env.DISCORD_MCP_DATA_DIR;
   process.env.DISCORD_MCP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "dmcp-order-"));
 
@@ -11995,6 +11996,12 @@ try {
       return structuredClone(c);
     }
     m = p.match(/^\/channels\/(\d+)$/);
+    if (m && method === "GET") {
+      const c = state.find((x) => x.id === m[1]);
+      if (!c) throw apiError(404, 10003, "Unknown Channel", method, p);
+      if (hiddenFor(c)) throw apiError(403, 50001, "Missing Access", method, p);
+      return structuredClone(c);
+    }
     if (m && method === "DELETE") {
       const c = state.find((x) => x.id === m[1]);
       if (!c) throw apiError(404, 10003, "Unknown Channel", method, p);
@@ -12014,6 +12021,7 @@ try {
   const config = { bots: [{ name: "default", token: TOKEN, isDefault: true }], token: TOKEN, defaultGuild: G, toolsets: { groups: undefined, unknown: [] } };
   registerStructureTools(fakeServer, config);
   registerChangeTools(fakeServer, config);
+  registerPermissionTools(fakeServer, config);
   const env = (r) => JSON.parse(r.content[0].text);
   const call = async (name, args) => {
     invalidateGuildCaches(G);
@@ -12198,6 +12206,36 @@ try {
     const plain = await call("clone_channel", { channel: "plain-chat" });
     const plainCopy = state.find((c) => c.name === "plain-chat-copy");
     check(!plain.isError && JSON.stringify(plainCopy?.permission_overwrites) === JSON.stringify(state[1].permission_overwrites) && !/bot alone/.test(plain.summary), "clone_channel: a channel the bot manages is copied exactly, nothing added");
+  }
+
+  // A permission change that would take the bot's own View Channel or
+  // Manage Permissions in a channel: the bot alone keeps them through an
+  // override of its own, written first; undo takes both away again; a
+  // change to the bot's own override that takes them is refused.
+  {
+    const ow = (c) => JSON.stringify([...(c.permission_overwrites ?? [])].sort((a, b) => a.id.localeCompare(b.id)));
+    state = [
+      { id: "960000000000008101", name: "open-chat", type: 0, parent_id: null, position: 1, permission_overwrites: [] },
+      { id: "960000000000008102", name: "staff-only", type: 0, parent_id: null, position: 2, permission_overwrites: [{ id: G, type: 0, allow: "0", deny: String(VIEW) }, { id: BOTROLE, type: 0, allow: String(VIEW), deny: "0" }] },
+    ];
+    const start = structuredClone(state);
+    log = [];
+    let r = await call("set_channel_permissions", { channel: "open-chat", target: "@everyone", deny: ["view_channel"] });
+    if (r.data?.confirm_token) r = await call("set_channel_permissions", { channel: "open-chat", target: "@everyone", deny: ["view_channel"], confirm_token: r.data.confirm_token });
+    const puts = log.filter((l) => l.method === "PUT").map((l) => l.p.split("/").pop());
+    check(!r.isError && !hiddenFor(state[0]) && puts[0] === BOT && puts[1] === G && /keeps its own access/.test(r.summary), `set_channel_permissions: making a channel private keeps the bot in, its own override written first, and says so (${r.summary})`);
+    let preview = await call("undo_change", { change_id: r.data?.change_id });
+    let undone = await call("undo_change", { change_id: r.data?.change_id, confirm_token: preview.data?.confirm_token });
+    check(ow(state[0]) === ow(start[0]) && (undone.data?.changes ?? []).flatMap((c) => c.results).every((x) => x.status === "done"), `set_channel_permissions: undo takes away both, the bot's own too (${undone.summary})`);
+    r = await call("clear_channel_permissions", { channel: "staff-only", target: BOTROLE });
+    if (r.data?.confirm_token) r = await call("clear_channel_permissions", { channel: "staff-only", target: BOTROLE, confirm_token: r.data.confirm_token });
+    check(!r.isError && !hiddenFor(state[1]) && /keeps its own access/.test(r.summary), `clear_channel_permissions: clearing the bot role's allow on a private channel keeps the bot in (${r.summary})`);
+    preview = await call("undo_change", { change_id: r.data?.change_id });
+    undone = await call("undo_change", { change_id: r.data?.change_id, confirm_token: preview.data?.confirm_token });
+    check(ow(state[1]) === ow(start[1]), `clear_channel_permissions: and undo puts it back exactly (${undone.summary})`);
+    log = [];
+    r = await call("set_channel_permissions", { channel: "open-chat", target: BOT, deny: ["view_channel"] });
+    check(r.isError && r.data?.error_kind === "validation" && /from the bot itself/.test(r.summary) && !log.some((l) => l.method === "PUT"), `set_channel_permissions: taking View Channel from the bot itself is refused, nothing written (${r.summary})`);
   }
 
   if (savedDataDir === undefined) delete process.env.DISCORD_MCP_DATA_DIR;

@@ -132,6 +132,52 @@ async function findFollowers(rest: REST, guildId: string, ch: ChannelRef): Promi
   return { before, followers: [], ...(ch.parent_id ? { parentBefore: await channelNow(rest, ch.parent_id) } : {}) };
 }
 
+// What keeps the bot in a channel through a change to its overrides. A
+// change that took View Channel or Manage Permissions there from a bot
+// without Administrator (making a channel private by denying @everyone,
+// say) left it unable to see the channel, change it again, or undo the
+// change. The bot alone then gets an override of its own that keeps both,
+// written before the change; when the change is to the bot's own override
+// and takes them away, it is refused instead.
+const BOT_NEEDS = P.ViewChannel | P.ManageRoles;
+async function keepBotIn(
+  rest: REST,
+  guildId: string,
+  ch: ChannelRef,
+  // The channel as Discord has it now (findFollowers).
+  current: Record<string, unknown> | undefined,
+  change: (list: OverwriteLite[]) => OverwriteLite[],
+  target: { id: string; type: number }
+): Promise<{ put?: OverwriteLite; refusal?: string }> {
+  const botUser = await getBotUser(rest);
+  const member = (await rest.get(Routes.guildMember(guildId, botUser.id))) as APIGuildMember;
+  const roles = await getRoles(rest, guildId);
+  const list = ((current?.permission_overwrites as OverwriteLite[] | undefined) ?? []).map((o) => ({ ...o, type: Number(o.type) }));
+  const has = (l: OverwriteLite[]) => computeChannelPermissions(botUser.id, member.roles, guildId, roles, l) & BOT_NEEDS;
+  if (has(list) !== BOT_NEEDS) return {};
+  const after = change(list);
+  const missing = BOT_NEEDS & ~has(after);
+  if (missing === 0n) return {};
+  if (target.type === 1 && target.id === botUser.id) {
+    return {
+      refusal:
+        `That takes ${describePermissions(missing).join(" and ")} on ${channelWord(ch)} from the bot itself, and it could then ` +
+        "not see or change anything there, nor undo this. Nothing was changed.",
+    };
+  }
+  const mine = after.find((o) => o.type === 1 && o.id === botUser.id);
+  return {
+    put: {
+      id: botUser.id,
+      type: 1,
+      allow: (BigInt(mine?.allow ?? "0") | missing).toString(),
+      deny: (BigInt(mine?.deny ?? "0") & ~missing).toString(),
+    },
+  };
+}
+const KEPT_IN =
+  "The bot keeps its own access there (an override for it alone), so it can still change and undo this.";
+
 async function editOverwrites(
   rest: REST,
   guildId: string,
@@ -463,6 +509,8 @@ export function registerPermissionTools(
         allow: allowParsed.bits.toString(),
         deny: denyParsed.bits.toString(),
       };
+      const keep = await keepBotIn(rest, guildId, ch, found.before, (list) => [...list.filter((o) => o.id !== next.id), next], resolved);
+      if (keep.refusal) return fail(keep.refusal, { error_kind: "validation" });
       const gate = await gateOverwrite(
         rest,
         guildId,
@@ -477,6 +525,12 @@ export function registerPermissionTools(
       );
       if (gate) return gate;
       const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "set_channel_permissions", async () => {
+        if (keep.put) {
+          await rest.put(Routes.channelPermission(ch.id, keep.put.id), {
+            body: { type: 1, allow: keep.put.allow, deny: keep.put.deny },
+            reason: "Kept the bot's own access via discord-mcp",
+          });
+        }
         await rest.put(Routes.channelPermission(ch.id, resolved.id), {
           body: {
             type: resolved.type,
@@ -493,6 +547,7 @@ export function registerPermissionTools(
               "set it again listing those too if that was not intended."
             : "") +
           (notes.length ? ` ${notes.join(" ")}` : "") +
+          (keep.put ? ` ${KEPT_IN}` : "") +
           undoNote(recorded),
         {
           channel: { id: ch.id, name: ch.name },
@@ -535,6 +590,8 @@ export function registerPermissionTools(
 
       const resolved = await resolveOverwriteTarget(rest, guildId, target);
       const found = await findFollowers(rest, guildId, ch);
+      const keep = await keepBotIn(rest, guildId, ch, found.before, (list) => list.filter((o) => o.id !== resolved.id), resolved);
+      if (keep.refusal) return fail(keep.refusal, { error_kind: "validation" });
       const gate = await gateOverwrite(
         rest,
         guildId,
@@ -548,6 +605,12 @@ export function registerPermissionTools(
       );
       if (gate) return gate;
       const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "clear_channel_permissions", async () => {
+        if (keep.put) {
+          await rest.put(Routes.channelPermission(ch.id, keep.put.id), {
+            body: { type: 1, allow: keep.put.allow, deny: keep.put.deny },
+            reason: "Kept the bot's own access via discord-mcp",
+          });
+        }
         await rest.delete(Routes.channelPermission(ch.id, resolved.id), {
           reason: "Overwrite cleared via discord-mcp",
         });
@@ -555,6 +618,7 @@ export function registerPermissionTools(
       return ok(
         `Cleared the overwrite for ${resolved.label} on ${channelWord(ch)}.` +
           (notes.length ? ` ${notes.join(" ")}` : "") +
+          (keep.put ? ` ${KEPT_IN}` : "") +
           undoNote(recorded),
         {
           cleared: true,
