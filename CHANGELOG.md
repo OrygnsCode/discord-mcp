@@ -5,6 +5,28 @@ The format follows Keep a Changelog, and the project follows semantic
 versioning. Version 1.0.0 marked the public launch; releases since follow
 semver.
 
+## 2.3.1 (2026-12-09)
+
+### Fixed
+
+- reorder_channels can move several channels into other categories in one
+  call. Discord refused those before.
+- Making a channel private, or clearing a role's access, no longer locks
+  out a bot without Administrator: the bot keeps an override of its own.
+  Taking the bot's own access away is refused.
+- undo_change keeps the bot's access to a channel while it puts
+  permissions back, and puts channels back in place even where the bot
+  can't manage them.
+- A cloned channel stays manageable by the bot.
+- update_onboarding follows Discord's limits: 4 questions while joining
+  (the rest show under Channels & Roles) and 12 options a question.
+  Options can have an emoji, a default channel everyone can't see is
+  named, and get_onboarding returns everything update_onboarding takes.
+- get_welcome_screen on a server without Community says there isn't one
+  instead of failing.
+- plan_server_build lists every problem in a blueprint, not just the
+  first. Running a used plan again says how its run ended.
+
 ## 2.3.0 (2026-12-07)
 
 ### Added

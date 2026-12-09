@@ -55,7 +55,7 @@ selected, minus the payload of `core` alone.
 | `threads` | 8 | 6.7 KB | Threads and their members. |
 | `forums` | 8 | 10.3 KB | Forum posts, replies, and tags. |
 | `community` | 31 | 30.7 KB | Invites, webhooks, events, stages, emojis, stickers, soundboard. |
-| `server` | 23 | 27.4 KB | Server settings, widget, welcome screen, rules screening, onboarding, templates, the bot's presence and profile, leaving a server, slash commands. |
+| `server` | 23 | 28.0 KB | Server settings, widget, welcome screen, rules screening, onboarding, templates, the bot's presence and profile, leaving a server, slash commands. |
 | `realtime` | 4 | 2.9 KB | Live gateway event subscriptions. |
 
 ## What it saves
@@ -65,13 +65,13 @@ bytes each:
 
 | Setting | Tools | Payload | Tokens | Saved |
 |---|---|---|---|---|
-| unset (everything) | 167 | 222,107 B | ~55,500 | |
+| unset (everything) | 167 | 222,759 B | ~55,700 | |
 | `core` only | 15 | 12,479 B | ~3,100 | 94% |
 | `messaging` | 36 | 46,293 B | ~11,600 | 79% |
 | `builder` | 26 | 46,028 B | ~11,500 | 79% |
 | `messaging,moderation` | 53 | 67,126 B | ~16,800 | 70% |
 | `messaging,moderation,structure` | 82 | 108,731 B | ~27,200 | 51% |
-| `DISCORD_MCP_READ_ONLY=true` | 61 | 52,598 B | ~13,100 | 76% |
+| `DISCORD_MCP_READ_ONLY=true` | 61 | 52,755 B | ~13,200 | 76% |
 | read-only with `messaging,moderation` | 24 | 18,980 B | ~4,700 | 91% |
 
 ## Choosing a set
