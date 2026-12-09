@@ -131,13 +131,17 @@ export function screeningRules(form: ScreeningForm | undefined): string[] {
 // A card's emoji as Discord stores it: a Unicode emoji by itself, or one of
 // the server's own by its ID (and name). Given as the emoji, <:name:id>, its
 // ID, or its name.
+type ServerEmoji = { id: string; name: string | null; animated?: boolean };
 async function welcomeEmoji(
   rest: import("@discordjs/rest").REST,
   guildId: string,
-  value: string
+  value: string,
+  // The server's emoji, read once for a call that resolves many.
+  cache?: { list?: Promise<ServerEmoji[]> }
 ): Promise<{ emoji_id: string | null; emoji_name: string | null } | string> {
   const v = value.trim();
-  const own = async () => ((await rest.get(Routes.guildEmojis(guildId))) as Array<{ id: string; name: string | null }>);
+  const read = () => rest.get(Routes.guildEmojis(guildId)) as Promise<ServerEmoji[]>;
+  const own = async () => (cache ? (cache.list ??= read()) : read());
   // Written out as <:name:id>, it still has to be one of this server's:
   // Discord refuses another server's, or a deleted one (UNKNOWN_EMOJI).
   const custom = /^<a?:(\w{2,32}):(\d{17,20})>$/.exec(v);
@@ -1193,6 +1197,7 @@ export function registerSettingsTools(
           return false;
         });
         builtPrompts = [];
+        const serverEmoji: { list?: Promise<ServerEmoji[]> } = {};
         for (const [promptIndex, prompt] of prompts.entries()) {
           const options: Array<Record<string, unknown>> = [];
           for (const [optionIndex, option] of prompt.options.entries()) {
@@ -1205,14 +1210,14 @@ export function registerSettingsTools(
             }
             let emoji: Record<string, unknown> = {};
             if (option.emoji !== undefined) {
-              const found = await welcomeEmoji(rest, guildId, option.emoji);
+              const found = await welcomeEmoji(rest, guildId, option.emoji, serverEmoji);
               if (typeof found === "string") {
                 return fail(`Option "${option.title}": ${found} Nothing was changed.`, { error_kind: "validation" });
               }
               emoji = {
                 ...(found.emoji_id ? { emoji_id: found.emoji_id } : {}),
                 ...(found.emoji_name ? { emoji_name: found.emoji_name } : {}),
-                ...(found.emoji_id && /^<a:/.test(option.emoji.trim()) ? { emoji_animated: true } : {}),
+                ...(found.emoji_id && (await serverEmoji.list)?.find((e) => e.id === found.emoji_id)?.animated === true ? { emoji_animated: true } : {}),
               };
             }
             const channelIds: string[] = [];

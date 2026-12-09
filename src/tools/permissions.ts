@@ -148,7 +148,7 @@ async function keepBotIn(
   current: Record<string, unknown> | undefined,
   change: (list: OverwriteLite[]) => OverwriteLite[],
   target: { id: string; type: number }
-): Promise<{ put?: OverwriteLite; refusal?: string }> {
+): Promise<{ put?: OverwriteLite; previous?: OverwriteLite; refusal?: string }> {
   const botUser = await getBotUser(rest);
   const member = (await rest.get(Routes.guildMember(guildId, botUser.id))) as APIGuildMember;
   const roles = await getRoles(rest, guildId);
@@ -158,13 +158,18 @@ async function keepBotIn(
   const after = change(list);
   const missing = BOT_NEEDS & ~has(after);
   if (missing === 0n) return {};
-  if (target.type === 1 && target.id === botUser.id) {
+  // The bot's own override, or the role only it holds (the one Discord made
+  // for it when it was added): what was asked is to take its access away,
+  // and keeping it in would leave the call doing nothing.
+  const ownRole = target.type === 0 && member.roles.includes(target.id) && roles.find((r) => r.id === target.id)?.managed === true;
+  if ((target.type === 1 && target.id === botUser.id) || ownRole) {
     return {
       refusal:
         `That takes ${describePermissions(missing).join(" and ")} on ${channelWord(ch)} from the bot itself, and it could then ` +
         "not see or change anything there, nor undo this. Nothing was changed.",
     };
   }
+  const previous = list.find((o) => o.type === 1 && o.id === botUser.id);
   const mine = after.find((o) => o.type === 1 && o.id === botUser.id);
   return {
     put: {
@@ -173,7 +178,36 @@ async function keepBotIn(
       allow: (BigInt(mine?.allow ?? "0") | missing).toString(),
       deny: (BigInt(mine?.deny ?? "0") & ~missing).toString(),
     },
+    ...(previous ? { previous } : {}),
   };
+}
+
+// Writes the bot's own override, then the change. When the change is then
+// refused, the override goes back to what it was: left in place, it would
+// be a change nobody asked for and nothing recorded.
+async function withBotKept(rest: REST, channelId: string, keep: { put?: OverwriteLite; previous?: OverwriteLite }, change: () => Promise<void>): Promise<void> {
+  if (!keep.put) return change();
+  await rest.put(Routes.channelPermission(channelId, keep.put.id), {
+    body: { type: 1, allow: keep.put.allow, deny: keep.put.deny },
+    reason: "Kept the bot's own access via discord-mcp",
+  });
+  try {
+    await change();
+  } catch (err) {
+    try {
+      if (keep.previous) {
+        await rest.put(Routes.channelPermission(channelId, keep.put.id), {
+          body: { type: 1, allow: keep.previous.allow, deny: keep.previous.deny },
+          reason: "Put back after a refused change via discord-mcp",
+        });
+      } else {
+        await rest.delete(Routes.channelPermission(channelId, keep.put.id), { reason: "Put back after a refused change via discord-mcp" });
+      }
+    } catch {
+      // The change's own error is the one to answer with.
+    }
+    throw err;
+  }
 }
 const KEPT_IN =
   "The bot keeps its own access there (an override for it alone), so it can still change and undo this.";
@@ -524,22 +558,17 @@ export function registerPermissionTools(
           (dropped.length ? `, which ${dropped.join(" and ")} for them.` : ".")
       );
       if (gate) return gate;
-      const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "set_channel_permissions", async () => {
-        if (keep.put) {
-          await rest.put(Routes.channelPermission(ch.id, keep.put.id), {
-            body: { type: 1, allow: keep.put.allow, deny: keep.put.deny },
-            reason: "Kept the bot's own access via discord-mcp",
+      const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "set_channel_permissions", () =>
+        withBotKept(rest, ch.id, keep, async () => {
+          await rest.put(Routes.channelPermission(ch.id, resolved.id), {
+            body: {
+              type: resolved.type,
+              allow: allowParsed.bits.toString(),
+              deny: denyParsed.bits.toString(),
+            },
+            reason: "Overwrite set via discord-mcp",
           });
-        }
-        await rest.put(Routes.channelPermission(ch.id, resolved.id), {
-          body: {
-            type: resolved.type,
-            allow: allowParsed.bits.toString(),
-            deny: denyParsed.bits.toString(),
-          },
-          reason: "Overwrite set via discord-mcp",
-        });
-      }, found);
+        }), found);
       return ok(
         `Set the overwrite for ${resolved.label} on ${channelWord(ch)}.` +
           (dropped.length
@@ -604,17 +633,12 @@ export function registerPermissionTools(
         `It removes the overwrite for ${resolved.label} on ${channelWord(ch)}.`
       );
       if (gate) return gate;
-      const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "clear_channel_permissions", async () => {
-        if (keep.put) {
-          await rest.put(Routes.channelPermission(ch.id, keep.put.id), {
-            body: { type: 1, allow: keep.put.allow, deny: keep.put.deny },
-            reason: "Kept the bot's own access via discord-mcp",
+      const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "clear_channel_permissions", () =>
+        withBotKept(rest, ch.id, keep, async () => {
+          await rest.delete(Routes.channelPermission(ch.id, resolved.id), {
+            reason: "Overwrite cleared via discord-mcp",
           });
-        }
-        await rest.delete(Routes.channelPermission(ch.id, resolved.id), {
-          reason: "Overwrite cleared via discord-mcp",
-        });
-      }, found);
+        }), found);
       return ok(
         `Cleared the overwrite for ${resolved.label} on ${channelWord(ch)}.` +
           (notes.length ? ` ${notes.join(" ")}` : "") +

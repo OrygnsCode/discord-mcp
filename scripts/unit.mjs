@@ -11900,6 +11900,69 @@ try {
     check(cases >= 300 && naiveBroke >= 30, `write order: the generated cases include many where writing in the order given closes the channel to the bot (${cases} cases, ${naiveBroke} broken that way)`);
     check(broke.length === 0, `write order: in the order chosen, the bot keeps View Channel and Manage Permissions after every write, and ends where asked (${broke.length} wrong: ${broke.slice(0, 2).join(" | ")})`);
     check(JSON.stringify(permissionWriteOrder([{ remove: "1" }, { remove: "2" }], [], undefined, GG, rolesList)) === JSON.stringify([{ remove: "1" }, { remove: "2" }]), "write order: with no bot to keep (an Administrator), the order is as given");
+
+    // A bot with three roles, each of whose overrides allows part of what it
+    // needs, @everyone's denying both: taking the first write that keeps
+    // access can reach a dead end where another order works. Every order is
+    // tried here, and whenever one keeps the bot in throughout, the order
+    // chosen must too.
+    const RS = ["980000000000000006", "980000000000000007", "980000000000000008"];
+    const V = P.ViewChannel;
+    const M = P.ManageRoles;
+    const multiRoles = [
+      { id: GG, name: "@everyone", permissions: String(V | M), position: 0 },
+      ...RS.map((id, i) => ({ id, name: `bot${i}`, permissions: "0", position: i + 1 })),
+    ];
+    const multiPerms = (list) => {
+      let perms = V | M;
+      const ev = list.find((o) => o.id === GG);
+      if (ev) perms = (perms & ~BigInt(ev.deny)) | BigInt(ev.allow);
+      let allow = 0n;
+      let deny = 0n;
+      for (const o of list) if (RS.includes(o.id)) { allow |= BigInt(o.allow); deny |= BigInt(o.deny); }
+      return (perms & ~deny) | allow;
+    };
+    const multiOk = (list) => (multiPerms(list) & (V | M)) === (V | M);
+    const roleSet = () => [
+      { id: GG, type: 0, allow: "0", deny: String(V | M) },
+      ...RS.flatMap((id) => { const r = rnd(); return r < 0.25 ? [] : [{ id, type: 0, allow: String(r < 0.5 ? V : r < 0.75 ? M : V | M), deny: "0" }]; }),
+    ];
+    const permutations = (list) => (list.length <= 1 ? [list] : list.flatMap((x, i) => permutations([...list.slice(0, i), ...list.slice(i + 1)]).map((p) => [x, ...p])));
+    const keepsAll = (start, order) => {
+      let now = [...start];
+      for (const w of order) {
+        now = w.put ? [...now.filter((o) => o.id !== w.put.id), w.put] : now.filter((o) => o.id !== w.remove);
+        if (!multiOk(now)) return false;
+      }
+      return true;
+    };
+    let solvable = 0;
+    let greedyWouldFail = 0;
+    const missed = [];
+    for (let n = 0; n < 4000 && solvable < 300; n++) {
+      const before = roleSet();
+      const after = roleSet();
+      if (!multiOk(before) || !multiOk(after)) continue;
+      const writes = [
+        ...after.filter((o) => JSON.stringify(before.find((b) => b.id === o.id)) !== JSON.stringify(o)).map((o) => ({ put: o })),
+        ...before.filter((b) => !after.some((o) => o.id === b.id)).map((b) => ({ remove: b.id })),
+      ].sort(() => rnd() - 0.5);
+      if (writes.length < 2 || !permutations(writes).some((o) => keepsAll(before, o))) continue;
+      solvable += 1;
+      // The first-that-keeps walk alone, to show the cases it misses are here.
+      let now = [...before];
+      const left = [...writes];
+      while (left.length) {
+        const i = left.findIndex((w) => multiOk(w.put ? [...now.filter((o) => o.id !== w.put.id), w.put] : now.filter((o) => o.id !== w.remove)));
+        if (i < 0) { greedyWouldFail += 1; break; }
+        const [w] = left.splice(i, 1);
+        now = w.put ? [...now.filter((o) => o.id !== w.put.id), w.put] : now.filter((o) => o.id !== w.remove);
+      }
+      const chosen = permissionWriteOrder(writes, before, { id: BOTID, roles: RS }, GG, multiRoles);
+      if (!keepsAll(before, chosen)) missed.push(JSON.stringify({ before, after }).slice(0, 180));
+    }
+    check(solvable >= 200 && greedyWouldFail >= 1, `write order: bots with several roles, cases where some order keeps them in (${solvable}), some where taking the first safe write would not (${greedyWouldFail})`);
+    check(missed.length === 0, `write order: whenever some order keeps the bot in throughout, the order chosen does (${missed.length} missed: ${missed.slice(0, 2).join(" | ")})`);
   }
 
   const G = "960000000000000001";
@@ -11913,6 +11976,7 @@ try {
   const rest = getRestForToken(TOKEN);
   let state;
   let log;
+  let refusePutBits = 0n;
   const apiError = (status, code, message, method, url) =>
     new DiscordAPIError({ code, message }, code, status, method, `https://discord.com/api/v10${url}`, { body: undefined, files: undefined });
   // A channel the bot may not manage: its role denied Manage Channels there.
@@ -11984,6 +12048,9 @@ try {
     if (m && (method === "PUT" || method === "DELETE")) {
       const c = state.find((x) => x.id === m[1]);
       if (permsClosedTo(c)) throw apiError(403, 50001, "Missing Access", method, p);
+      // Discord refuses an override that allows or denies a permission the
+      // bot does not have itself (set per test with refusePutBits).
+      if (method === "PUT" && ((BigInt(body.allow) | BigInt(body.deny)) & refusePutBits) !== 0n) throw apiError(403, 50013, "Missing Permissions", method, p);
       c.permission_overwrites = (c.permission_overwrites ?? []).filter((o) => o.id !== m[2]);
       if (method === "PUT") c.permission_overwrites.push({ id: m[2], type: body.type, allow: body.allow, deny: body.deny });
       return undefined;
@@ -12206,6 +12273,15 @@ try {
     const plain = await call("clone_channel", { channel: "plain-chat" });
     const plainCopy = state.find((c) => c.name === "plain-chat-copy");
     check(!plain.isError && JSON.stringify(plainCopy?.permission_overwrites) === JSON.stringify(state[1].permission_overwrites) && !/bot alone/.test(plain.summary), "clone_channel: a channel the bot manages is copied exactly, nothing added");
+    // One that follows a category which keeps the bot from managing it: the
+    // copy, with the bot's own override, no longer follows, and that is said.
+    const lockedCat = [{ id: BOTROLE, type: 0, allow: "0", deny: String(MANAGE) }];
+    state.push(
+      { id: "960000000000008003", name: "locked-cat", type: 4, parent_id: null, position: 3, permission_overwrites: structuredClone(lockedCat) },
+      { id: "960000000000008004", name: "in-locked", type: 0, parent_id: "960000000000008003", position: 4, permission_overwrites: structuredClone(lockedCat) }
+    );
+    const following = await call("clone_channel", { channel: "in-locked" });
+    check(!following.isError && /no longer follows its category/.test(following.summary), `clone_channel: a copy that no longer follows its category says so (${following.summary})`);
   }
 
   // A permission change that would take the bot's own View Channel or
@@ -12227,15 +12303,40 @@ try {
     let preview = await call("undo_change", { change_id: r.data?.change_id });
     let undone = await call("undo_change", { change_id: r.data?.change_id, confirm_token: preview.data?.confirm_token });
     check(ow(state[0]) === ow(start[0]) && (undone.data?.changes ?? []).flatMap((c) => c.results).every((x) => x.status === "done"), `set_channel_permissions: undo takes away both, the bot's own too (${undone.summary})`);
+    // Clearing the allow of the role only the bot holds, on a private
+    // channel, is taking the bot's own access: refused, nothing written.
+    log = [];
     r = await call("clear_channel_permissions", { channel: "staff-only", target: BOTROLE });
-    if (r.data?.confirm_token) r = await call("clear_channel_permissions", { channel: "staff-only", target: BOTROLE, confirm_token: r.data.confirm_token });
-    check(!r.isError && !hiddenFor(state[1]) && /keeps its own access/.test(r.summary), `clear_channel_permissions: clearing the bot role's allow on a private channel keeps the bot in (${r.summary})`);
-    preview = await call("undo_change", { change_id: r.data?.change_id });
-    undone = await call("undo_change", { change_id: r.data?.change_id, confirm_token: preview.data?.confirm_token });
-    check(ow(state[1]) === ow(start[1]), `clear_channel_permissions: and undo puts it back exactly (${undone.summary})`);
+    check(r.isError && /from the bot itself/.test(r.summary) && !log.some((l) => l.method === "PUT" || l.method === "DELETE") && ow(state[1]) === ow(start[1]), `clear_channel_permissions: clearing the bot's own role's way in is refused, nothing written (${r.summary})`);
     log = [];
     r = await call("set_channel_permissions", { channel: "open-chat", target: BOT, deny: ["view_channel"] });
     check(r.isError && r.data?.error_kind === "validation" && /from the bot itself/.test(r.summary) && !log.some((l) => l.method === "PUT"), `set_channel_permissions: taking View Channel from the bot itself is refused, nothing written (${r.summary})`);
+    // The role Discord made for the bot, held by it alone: the same.
+    log = [];
+    r = await call("set_channel_permissions", { channel: "staff-only", target: BOTROLE, deny: ["view_channel"] });
+    check(r.isError && /from the bot itself/.test(r.summary) && !log.some((l) => l.method === "PUT"), `set_channel_permissions: taking it from the bot's own role is refused too (${r.summary})`);
+    // The change refused after the bot's own override went in: the override
+    // goes back out, so the channel is as it was and nothing is left behind.
+    const beforeRefused = ow(state[0]);
+    refusePutBits = P.MentionEveryone;
+    r = await call("set_channel_permissions", { channel: "open-chat", target: "@everyone", deny: ["view_channel", "mention_everyone"] });
+    if (r.data?.confirm_token) r = await call("set_channel_permissions", { channel: "open-chat", target: "@everyone", deny: ["view_channel", "mention_everyone"], confirm_token: r.data.confirm_token });
+    refusePutBits = 0n;
+    check(r.isError && ow(state[0]) === beforeRefused, `set_channel_permissions: a change Discord refuses after the bot's own override takes that override back out (${r.summary}; now ${ow(state[0])})`);
+  }
+
+  // A reorder stopped partway still says what a channel that did move needs
+  // said: one with permissions of its own moved into a private category
+  // stays visible.
+  {
+    state = [
+      { id: "960000000000008201", name: "private-cat", type: 4, parent_id: null, position: 1, permission_overwrites: [{ id: G, type: 0, allow: "0", deny: String(VIEW) }, { id: BOTROLE, type: 0, allow: String(VIEW), deny: "0" }] },
+      { id: "960000000000008202", name: "closed-cat", type: 4, parent_id: null, position: 2, permission_overwrites: [{ id: BOTROLE, type: 0, allow: "0", deny: String(MANAGE) }] },
+      { id: "960000000000008203", name: "own-perms", type: 0, parent_id: null, position: 3, permission_overwrites: [{ id: "960000000000000077", type: 0, allow: String(P.SendMessages), deny: "0" }] },
+      { id: "960000000000008204", name: "plain", type: 0, parent_id: null, position: 4, permission_overwrites: [] },
+    ];
+    const r = await call("reorder_channels", { moves: [{ channel: "own-perms", category: "private-cat", position: 0 }, { channel: "plain", category: "closed-cat", position: 0 }] });
+    check(r.isError && /^Moved 1 of 2/.test(r.summary) && /NOT hidden/.test(r.summary) && typeof r.data?.change_id === "string", `reorder_channels: stopped partway, it still warns about the channel that moved (${r.summary})`);
   }
 
   if (savedDataDir === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
@@ -12278,7 +12379,8 @@ try {
     { id: "970000000000000202", name: "open-again", type: 0, parent_id: null, position: 11, permission_overwrites: [{ id: G, type: 0, allow: String(VIEW), deny: "0" }] },
   ];
   const hiddenIds = new Set(["970000000000000200", "970000000000000201"]);
-  const emojis = [{ id: PARTY, name: "party", animated: false }];
+  const DANCE = "970000000000000022";
+  const emojis = [{ id: PARTY, name: "party", animated: false }, { id: DANCE, name: "dance", animated: true }];
   let stored;
   let log;
   let communityOn = true;
@@ -12489,6 +12591,20 @@ try {
   check(wrongRefusal.length === 0, `onboarding: a hidden default channel, more than ${MAX_JOIN_QUESTIONS} questions set to be asked while joining, or an emoji that is not one is refused before anything is sent (${wrongRefusal.slice(0, 2).join(" | ")})`);
   check(notSaid.length === 0, `onboarding: the refusal or the result names what to change (${notSaid.slice(0, 2).join(" | ")})`);
   check(wrongAccept.length === 0, `onboarding: everything else goes through in one request, questions left out are asked while joining while there is room, and get_onboarding's answer sent back changes nothing (${wrongAccept.slice(0, 2).join(" | ")})`);
+
+  // Twelve options with server emoji: the server's emoji are read once for
+  // the call, not once an option, and an animated one, given by name, is
+  // sent as animated.
+  stored = { guild_id: G, enabled: false, mode: 0, default_channel_ids: [], prompts: [] };
+  log = [];
+  const many = await call("update_onboarding", {
+    prompts: [{ title: "Pick", options: Array.from({ length: 12 }, (_, i) => ({ title: `O${i}`, emoji: i % 2 ? "party" : "dance", roles: [GAMER] })) }],
+  });
+  const emojiReads = log.filter((l) => l.method === "GET" && l.p === `/guilds/${G}/emojis`).length;
+  check(
+    !many.isError && emojiReads === 1 && stored.prompts[0]?.options[0].emoji.animated === true && stored.prompts[0]?.options[1].emoji.animated === false,
+    `onboarding: the server's emoji are read once a call (${emojiReads}), and an animated one given by name is sent as animated`
+  );
 
   // The welcome screen of a server that is not a Community server: none,
   // said as an answer; changing it is still refused, saying why.

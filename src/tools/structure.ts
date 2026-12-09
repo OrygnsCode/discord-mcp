@@ -44,6 +44,7 @@ import {
 import { loadScene } from "./grantGate.js";
 import {
   decideMove,
+  followsCategory,
   planReorder,
   reorderRequests,
   syncPermissionsParam,
@@ -174,6 +175,10 @@ export function registerStructureTools(
         const deny = (BigInt(mine?.deny ?? "0") & ~missing).toString();
         overwrites = [...overwrites.filter((o) => !(o.type === 1 && o.id === botUser.id)), { id: botUser.id, type: 1, allow, deny }];
       }
+      // An original that follows its category: the copy, with the bot's own
+      // override added, no longer matches it, so later changes to the
+      // category's permissions do not reach the copy. Said.
+      const leftCategory = missing !== 0n && !!src.parent_id && followsCategory(src, await getChannels(rest, guildId));
       const created = (await rest.post(Routes.guildChannels(guildId), {
         body: {
           name: new_name ?? `${src.name}-copy`,
@@ -197,7 +202,8 @@ export function registerStructureTools(
       return ok(
         `Cloned ${quoted(src.name)} into ${quoted(created.name)}.` +
           (missing !== 0n
-            ? ` The original keeps the bot from managing it; the copy lets the bot alone manage it, so it can be changed and undone.`
+            ? ` The original keeps the bot from managing it; the copy lets the bot alone manage it, so it can be changed and undone.` +
+              (leftCategory ? " So the copy no longer follows its category's permissions." : "")
             : "") +
           undoNote(recorded),
         {
@@ -303,6 +309,8 @@ export function registerStructureTools(
       const planned: ReorderMove[] = [];
       const syncs = new Map<string, ReturnType<typeof decideMove>>();
       const warnings: string[] = [];
+      // Each warning by the channel it is about, for a move that stops partway.
+      const warningOf = new Map<string, string>();
       for (const move of moves) {
         const ch = await resolveChannel(rest, guildId, move.channel);
         if ([10, 11, 12].includes(ch.type)) {
@@ -323,7 +331,10 @@ export function registerStructureTools(
           const decided = decideMove(current, target, all, guildId, move.sync_permissions, perms);
           if (decided.refusal) return fail(decided.refusal, { error_kind: "permission" });
           syncs.set(ch.id, decided);
-          if (decided.warning) warnings.push(decided.warning);
+          if (decided.warning) {
+            warnings.push(decided.warning);
+            warningOf.set(ch.id, decided.warning);
+          }
         }
       }
 
@@ -416,6 +427,10 @@ export function registerStructureTools(
         return fail(
           `Moved ${moved.length} of ${requests.length - 1} channel(s) into their new categories (${moved.join(", ")}), ` +
             `then Discord refused the next, so the rest was not moved and the order was not set: ${said.summary ?? "no reason given"}` +
+            // What a channel that did move needs said, as a finished move says it.
+            [...done.flatMap((u) => (warningOf.has(u.id) ? [warningOf.get(u.id)!] : [])), ...(recorded.warning ? [recorded.warning] : [])]
+              .map((w) => ` ${w}`)
+              .join("") +
             undoNote(recorded),
           {
             ...(said.data ?? {}),
