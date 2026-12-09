@@ -11832,6 +11832,75 @@ try {
     check(bad === 0, `order: every request names a category for at most one channel, each move goes exactly once, and the last request sets every place (500 generated sets, ${bad} wrong)`);
   }
 
+  // permissionWriteOrder, on its own: from generated before and after sets
+  // of overrides, both leaving the bot able to see the channel and edit its
+  // permissions, every write in the order chosen keeps that true. The order
+  // the writes come in is shown to break it often, or this proves nothing.
+  {
+    const { permissionWriteOrder } = await import("../dist/builder/writeOrder.js");
+    const GG = "980000000000000001";
+    const BOTID = "980000000000000002";
+    const BR = "980000000000000003";
+    const OTHER = ["980000000000000004", "980000000000000005"];
+    const NEED = P.ViewChannel | P.ManageRoles;
+    const rolesList = [
+      { id: GG, name: "@everyone", permissions: String(P.ViewChannel | P.SendMessages), position: 0 },
+      { id: BR, name: "Bot", permissions: String(P.ViewChannel | P.ManageRoles | P.ManageChannels), position: 5 },
+      ...OTHER.map((id, i) => ({ id, name: `r${i}`, permissions: "0", position: i + 1 })),
+    ];
+    const botPerms = (list) => {
+      let perms = BigInt(rolesList[0].permissions) | BigInt(rolesList[1].permissions);
+      const ev = list.find((o) => o.id === GG);
+      if (ev) perms = (perms & ~BigInt(ev.deny)) | BigInt(ev.allow);
+      const br = list.find((o) => o.id === BR);
+      if (br) perms = (perms & ~BigInt(br.deny)) | BigInt(br.allow);
+      const me = list.find((o) => o.id === BOTID);
+      if (me) perms = (perms & ~BigInt(me.deny)) | BigInt(me.allow);
+      return perms;
+    };
+    const ok = (list) => (botPerms(list) & NEED) === NEED;
+    const rnd = seeded(41);
+    const randomSet = () => {
+      const out = [];
+      if (rnd() < 0.7) out.push({ id: GG, type: 0, allow: "0", deny: String(rnd() < 0.8 ? P.ViewChannel : P.SendMessages) });
+      if (rnd() < 0.6) out.push({ id: BR, type: 0, allow: String(rnd() < 0.8 ? P.ViewChannel : P.ViewChannel | P.ManageRoles), deny: "0" });
+      if (rnd() < 0.3) out.push({ id: BOTID, type: 1, allow: String(P.ViewChannel | P.ManageRoles), deny: "0" });
+      for (const id of OTHER) if (rnd() < 0.5) out.push({ id, type: 0, allow: String(P.ViewChannel), deny: "0" });
+      return out.sort(() => rnd() - 0.5);
+    };
+    let cases = 0;
+    let naiveBroke = 0;
+    const broke = [];
+    for (let n = 0; n < 3000 && cases < 600; n++) {
+      const before = randomSet();
+      const after = randomSet();
+      if (!ok(before) || !ok(after)) continue;
+      cases += 1;
+      // The writes that take before to after: puts for what is new or
+      // changed, removals for what is gone, in a random order.
+      const writes = [
+        ...after.filter((o) => JSON.stringify(before.find((b) => b.id === o.id)) !== JSON.stringify(o)).map((o) => ({ put: o })),
+        ...before.filter((b) => !after.some((o) => o.id === b.id)).map((b) => ({ remove: b.id })),
+      ].sort(() => rnd() - 0.5);
+      const run = (order) => {
+        let now = [...before];
+        for (const w of order) {
+          now = w.put ? [...now.filter((o) => o.id !== w.put.id), w.put] : now.filter((o) => o.id !== w.remove);
+          if (!ok(now)) return { kept: false, now };
+        }
+        return { kept: true, now };
+      };
+      if (!run(writes).kept) naiveBroke += 1;
+      const ordered = permissionWriteOrder(writes, before, { id: BOTID, roles: [BR] }, GG, rolesList);
+      const res = run(ordered);
+      const sameEnd = JSON.stringify([...res.now].sort((a, b) => a.id.localeCompare(b.id))) === JSON.stringify([...after].sort((a, b) => a.id.localeCompare(b.id)));
+      if (!res.kept || !sameEnd || ordered.length !== writes.length) broke.push(JSON.stringify({ before, after }).slice(0, 200));
+    }
+    check(cases >= 300 && naiveBroke >= 30, `write order: the generated cases include many where writing in the order given closes the channel to the bot (${cases} cases, ${naiveBroke} broken that way)`);
+    check(broke.length === 0, `write order: in the order chosen, the bot keeps View Channel and Manage Permissions after every write, and ends where asked (${broke.length} wrong: ${broke.slice(0, 2).join(" | ")})`);
+    check(JSON.stringify(permissionWriteOrder([{ remove: "1" }, { remove: "2" }], [], undefined, GG, rolesList)) === JSON.stringify([{ remove: "1" }, { remove: "2" }]), "write order: with no bot to keep (an Administrator), the order is as given");
+  }
+
   const G = "960000000000000001";
   const BOT = "960000000000000002";
   const OWNER = "960000000000000003";
@@ -11847,7 +11916,22 @@ try {
     new DiscordAPIError({ code, message }, code, status, method, `https://discord.com/api/v10${url}`, { body: undefined, files: undefined });
   // A channel the bot may not manage: its role denied Manage Channels there.
   const lockedFor = (c) => (c.permission_overwrites ?? []).some((o) => o.id === BOTROLE && (BigInt(o.deny) & MANAGE) !== 0n);
-  const hiddenFor = (c) => (c.permission_overwrites ?? []).some((o) => o.id === G && (BigInt(o.deny) & VIEW) !== 0n);
+  // The bot's own permissions in a channel, from its overrides, as Discord
+  // works them out: @everyone's, then its role's.
+  const botIn = (c) => {
+    let perms = VIEW | P.SendMessages | MANAGE | P.ManageRoles;
+    const ow = c.permission_overwrites ?? [];
+    // @everyone's, then its role's, then its own as a member.
+    for (const id of [G, BOTROLE, BOT]) {
+      const o = ow.find((x) => x.id === id);
+      if (o) perms = (perms & ~BigInt(o.deny)) | BigInt(o.allow);
+    }
+    return perms;
+  };
+  const hiddenFor = (c) => (botIn(c) & VIEW) === 0n;
+  // Discord refuses a permission edit where the bot cannot see the channel
+  // or edit its permissions (seen live: "Missing Access").
+  const permsClosedTo = (c) => (botIn(c) & (VIEW | P.ManageRoles)) !== (VIEW | P.ManageRoles);
   function route(method, p0, body) {
     const p = p0.replace("%40", "@");
     log.push({ method, p, body: structuredClone(body) });
@@ -11861,7 +11945,15 @@ try {
       ];
     }
     if (method === "GET" && p === `/guilds/${G}/members/${BOT}`) return { user: { id: BOT }, roles: [BOTROLE] };
-    if (method === "GET" && p === `/guilds/${G}/channels`) return structuredClone(state.filter((c) => !hiddenFor(c)));
+    // Overrides come back in no order Discord promises: here @everyone's
+    // last, the order in which writing them back one at a time, as given,
+    // closes a private channel to the bot partway.
+    if (method === "GET" && p === `/guilds/${G}/channels`) {
+      return structuredClone(state.filter((c) => !hiddenFor(c))).map((c) => ({
+        ...c,
+        permission_overwrites: [...(c.permission_overwrites ?? [])].sort((a, b) => (a.id === G) - (b.id === G)),
+      }));
+    }
     if (method === "GET" && p.startsWith(`/guilds/${G}/roles/member-counts`)) throw apiError(404, 0, "404: Not Found", method, p);
     if (method === "PATCH" && p === `/guilds/${G}/channels`) {
       if (body.filter((i) => "parent_id" in i).length > 1) throw apiError(400, 40009, "Only one channel can have a parent_id modified at a time", method, p);
@@ -11890,9 +11982,25 @@ try {
     m = p.match(/^\/channels\/(\d+)\/permissions\/(\d+)$/);
     if (m && (method === "PUT" || method === "DELETE")) {
       const c = state.find((x) => x.id === m[1]);
+      if (permsClosedTo(c)) throw apiError(403, 50001, "Missing Access", method, p);
       c.permission_overwrites = (c.permission_overwrites ?? []).filter((o) => o.id !== m[2]);
       if (method === "PUT") c.permission_overwrites.push({ id: m[2], type: body.type, allow: body.allow, deny: body.deny });
       return undefined;
+    }
+    // A new channel takes the overrides it is given, even ones that keep the
+    // bot from managing it; deleting one needs Manage Channels there.
+    if (method === "POST" && p === `/guilds/${G}/channels`) {
+      const c = { id: String(960000000000009000n + BigInt(state.length)), position: state.length + 1, parent_id: null, permission_overwrites: [], ...structuredClone(body) };
+      state.push(c);
+      return structuredClone(c);
+    }
+    m = p.match(/^\/channels\/(\d+)$/);
+    if (m && method === "DELETE") {
+      const c = state.find((x) => x.id === m[1]);
+      if (!c) throw apiError(404, 10003, "Unknown Channel", method, p);
+      if ((botIn(c) & (VIEW | MANAGE)) !== (VIEW | MANAGE)) throw apiError(403, 50013, "Missing Permissions", method, p);
+      state = state.filter((x) => x.id !== m[1]);
+      return structuredClone(c);
     }
     throw new Error(`fake Discord: no route for ${method} ${p}`);
   }
@@ -11947,7 +12055,8 @@ try {
   let partialWrong = [];
   let manyMoves = 0;
   let compared = 0;
-  for (let t = 0; t < 320; t++) {
+  let intoPrivate = 0;
+  for (let t = 0; t < 560; t++) {
     // A layout: up to four categories (one may be closed to the bot), text,
     // voice, forum and stage channels, some at the top level, some hidden,
     // some the bot may not manage; positions as Discord hands them out
@@ -11960,7 +12069,16 @@ try {
     let pos = 1;
     for (let i = 0; i < nCats; i++) {
       const locked = i === nCats - 1 && rnd() < 0.5;
-      const cat = { id: id(), name: `cat${i}`, type: 4, parent_id: null, position: pos++, permission_overwrites: locked ? [{ id: BOTROLE, type: 0, allow: "0", deny: String(MANAGE) }] : [] };
+      // A private category: hidden from @everyone, open to the bot's role.
+      // A channel that follows its category takes these on when moved in,
+      // and undo has to take them off without closing it to the bot.
+      const priv = i === 0 && rnd() < 0.7;
+      const ow = locked
+        ? [{ id: BOTROLE, type: 0, allow: "0", deny: String(MANAGE) }]
+        : priv
+          ? [{ id: G, type: 0, allow: "0", deny: String(VIEW) }, { id: BOTROLE, type: 0, allow: String(VIEW), deny: "0" }]
+          : [];
+      const cat = { id: id(), name: `cat${i}`, type: 4, parent_id: null, position: pos++, permission_overwrites: ow };
       cats.push(cat);
       state.push(cat);
     }
@@ -12005,6 +12123,14 @@ try {
     if (crossing.length >= 2) manyMoves += 1;
     const want = model(start, moves);
     const r = await call("reorder_channels", { moves });
+    // Moves that took on a private category's permissions.
+    const privateNow = (c) => {
+      const parent = c.parent_id ? state.find((x) => x.id === c.parent_id) : undefined;
+      return c.type !== 4 && !!parent && (parent.permission_overwrites ?? []).some((o) => o.id === G) &&
+        JSON.stringify(c.permission_overwrites) === JSON.stringify(parent.permission_overwrites) &&
+        JSON.stringify(start.find((x) => x.id === c.id)?.permission_overwrites) !== JSON.stringify(c.permission_overwrites);
+    };
+    if (state.some(privateNow)) intoPrivate += 1;
     const seen40009 = log.some((l) => l.method === "PATCH" && l.p === `/guilds/${G}/channels` && l.body.filter((i) => "parent_id" in i).length > 1);
     if (seen40009) refusedWrongly.push(`trial ${t}: a request named a category for more than one channel`);
     if (intoLocked) {
@@ -12043,11 +12169,36 @@ try {
       undoWrong.push(`trial ${t}: ${notDone.map((s) => `${s.name} ${s.status}: ${s.what.join(" ")}`).join("; ")} ${(done.warnings ?? []).join(" ")} ${exact(state) === exact(start) ? "" : "(not back exactly)"}`);
     }
   }
-  check(trials >= 250 && compared >= 200 && manyMoves >= 35 && partials >= 6, `order: the generated trials cover what matters (${trials} trials, ${compared} reorders compared with the model, ${manyMoves} with two or more moves into other categories, ${partials} stopped by a closed category)`);
+  check(trials >= 450 && compared >= 380 && manyMoves >= 60 && partials >= 6 && intoPrivate >= 40, `order: the generated trials cover what matters (${trials} trials, ${compared} reorders compared with the model, ${manyMoves} with two or more moves into other categories, ${partials} stopped by a closed category, ${intoPrivate} that took on a private category's permissions)`);
   check(refusedWrongly.length === 0, `order: no request breaks Discord's one-category-change rule, and no allowed reorder is refused (${refusedWrongly.slice(0, 3).join(" | ")})`);
   check(orderWrong.length === 0, `order: every reorder leaves Discord in the order asked, among the channels the bot can see (${orderWrong.length} wrong: ${orderWrong.slice(0, 3).join(" | ")})`);
   check(partialWrong.length === 0, `order: a move refused partway says what moved and records it (${partialWrong.slice(0, 3).join(" | ")})`);
   check(undoWrong.length === 0, `order: undo puts every channel back exactly, the ones the bot may not manage and the hidden ones too (${undoWrong.length} wrong: ${undoWrong.slice(0, 3).join(" | ")})`);
+
+  // clone_channel of a channel the bot may not manage: the copy lets the bot
+  // alone manage it, so it can be undone; anyone else's overrides are copied
+  // as they are. A plain channel's copy is exact.
+  {
+    const OTHER = "960000000000000077";
+    state = [
+      { id: "960000000000008001", name: "locked-chat", type: 0, parent_id: null, position: 1, permission_overwrites: [{ id: BOTROLE, type: 0, allow: "0", deny: String(MANAGE) }, { id: OTHER, type: 0, allow: String(VIEW), deny: String(P.SendMessages) }] },
+      { id: "960000000000008002", name: "plain-chat", type: 0, parent_id: null, position: 2, permission_overwrites: [{ id: OTHER, type: 0, allow: String(VIEW), deny: "0" }] },
+    ];
+    log = [];
+    const cl = await call("clone_channel", { channel: "locked-chat" });
+    const made = state.find((c) => c.name === "locked-chat-copy");
+    const others = (list) => JSON.stringify(list.filter((o) => o.id !== BOT));
+    check(
+      !cl.isError && made && (botIn(made) & (VIEW | MANAGE)) === (VIEW | MANAGE) && others(made.permission_overwrites) === others(state[0].permission_overwrites) && /lets the bot alone manage it/.test(cl.summary),
+      `clone_channel: a copy of a channel the bot may not manage still lets the bot manage the copy, and says so (${cl.summary})`
+    );
+    const preview = await call("undo_change", { change_id: cl.data?.change_id });
+    const undone = await call("undo_change", { change_id: cl.data?.change_id, confirm_token: preview.data?.confirm_token });
+    check(!state.some((c) => c.name === "locked-chat-copy") && (undone.data?.changes ?? []).flatMap((c) => c.results).every((r) => r.status === "done"), `clone_channel: and undo deletes the copy (${undone.summary})`);
+    const plain = await call("clone_channel", { channel: "plain-chat" });
+    const plainCopy = state.find((c) => c.name === "plain-chat-copy");
+    check(!plain.isError && JSON.stringify(plainCopy?.permission_overwrites) === JSON.stringify(state[1].permission_overwrites) && !/bot alone/.test(plain.summary), "clone_channel: a channel the bot manages is copied exactly, nothing added");
+  }
 
   if (savedDataDir === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
   else process.env.DISCORD_MCP_DATA_DIR = savedDataDir;

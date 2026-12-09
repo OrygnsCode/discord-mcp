@@ -7,6 +7,7 @@ import { describeRateLimit } from "../discord/client.js";
 import { isImageField } from "../discord/images.js";
 import { entryChannelType, itemLabel, type BuildRecord, type ItemKind, type Overwrite, type RecordEntry } from "./records.js";
 import { holdCandidates, stuckFrom, stuckWarning, syncedWith, withSyncedHeld } from "./categorySync.js";
+import { permissionWriteOrder } from "./writeOrder.js";
 
 // Whether the bot can still change a role: strictly below its highest. A
 // position alone (no id) is compared by position.
@@ -63,7 +64,11 @@ export interface UndoLive {
   // record made before the item was deleted and recreated still names the
   // old id, and must reach the item that stands in its place.
   aliases?: Record<string, string>;
+  // The bot's own roles, so permission writes can be ordered to keep its
+  // access to a channel while they go on (permissionWriteOrder).
+  botRoles?: string[];
 }
+
 
 // Follows old ids to the item that stands in their place now.
 export function resolveAlias(aliases: Record<string, string> | undefined, id: string): string {
@@ -868,25 +873,38 @@ export async function executeUndo(
         }
         let rolesGone = 0;
         const writes = async () => {
+          const planned: Array<{ put?: Overwrite; remove?: string }> = [];
           for (const o of action.puts) {
             const target = Number(o.type) === 0 ? mapId(o.id) : o.id;
             if (Number(o.type) === 0 && target !== guildId && !existingRoles.has(target)) {
               rolesGone += 1;
               continue;
             }
-            await rest.put(Routes.channelPermission(action.id, target), {
-              body: { type: Number(o.type), allow: o.allow, deny: o.deny },
-              reason,
-            });
-            setOverwrite(action.id, target, { id: target, type: Number(o.type), allow: o.allow, deny: o.deny });
+            planned.push({ put: { id: target, type: Number(o.type), allow: o.allow, deny: o.deny } });
           }
-          for (const t of action.deletes) {
-            try {
-              await rest.delete(Routes.channelPermission(action.id, t), { reason });
-            } catch (err) {
-              if ((err as { code?: number }).code !== 10009) throw err;
+          for (const t of action.deletes) planned.push({ remove: t });
+          const ordered = permissionWriteOrder(
+            planned,
+            existingChannels.get(action.id)?.permission_overwrites ?? [],
+            live.botRoles ? { id: record.botUserId, roles: live.botRoles } : undefined,
+            guildId,
+            live.roles
+          );
+          for (const w of ordered) {
+            if (w.put) {
+              await rest.put(Routes.channelPermission(action.id, w.put.id), {
+                body: { type: w.put.type, allow: w.put.allow, deny: w.put.deny },
+                reason,
+              });
+              setOverwrite(action.id, w.put.id, w.put);
+            } else if (w.remove) {
+              try {
+                await rest.delete(Routes.channelPermission(action.id, w.remove), { reason });
+              } catch (err) {
+                if ((err as { code?: number }).code !== 10009) throw err;
+              }
+              setOverwrite(action.id, w.remove, null);
             }
-            setOverwrite(action.id, t, null);
           }
         };
         const notes =

@@ -18,6 +18,7 @@ import {
 } from "../discord/guildData.js";
 import {
   compareRolesLowToHigh,
+  computeChannelPermissions,
   computeGuildPermissions,
   belowRole,
   highestRole,
@@ -156,6 +157,23 @@ export function registerStructureTools(
         bitrate?: number;
         user_limit?: number;
       };
+      // The copy takes the original's overrides, and with them any that keep
+      // the bot itself from managing a channel there: a copy the bot made
+      // and then could not change or delete, nor undo (seen live
+      // 2026-12-09). The bot alone is let manage the copy; for everyone
+      // else it is the same.
+      const botUser = await getBotUser(rest);
+      const botMember = (await rest.get(Routes.guildMember(guildId, botUser.id))) as APIGuildMember;
+      const roles = await getRoles(rest, guildId);
+      let overwrites = (src.permission_overwrites ?? []).map((o) => ({ ...o, type: Number(o.type) }));
+      const KEEP = P.ViewChannel | P.ManageChannels;
+      const missing = KEEP & ~computeChannelPermissions(botUser.id, botMember.roles, guildId, roles, overwrites);
+      if (missing !== 0n) {
+        const mine = overwrites.find((o) => o.type === 1 && o.id === botUser.id);
+        const allow = (BigInt(mine?.allow ?? "0") | missing).toString();
+        const deny = (BigInt(mine?.deny ?? "0") & ~missing).toString();
+        overwrites = [...overwrites.filter((o) => !(o.type === 1 && o.id === botUser.id)), { id: botUser.id, type: 1, allow, deny }];
+      }
       const created = (await rest.post(Routes.guildChannels(guildId), {
         body: {
           name: new_name ?? `${src.name}-copy`,
@@ -168,9 +186,7 @@ export function registerStructureTools(
           ...(src.nsfw ? { nsfw: true } : {}),
           ...(full.bitrate ? { bitrate: full.bitrate } : {}),
           ...(full.user_limit ? { user_limit: full.user_limit } : {}),
-          ...(src.permission_overwrites
-            ? { permission_overwrites: src.permission_overwrites }
-            : {}),
+          ...(overwrites.length > 0 ? { permission_overwrites: overwrites } : {}),
         },
         reason: "Cloned via discord-mcp",
       })) as APIGuildChannel;
@@ -178,11 +194,18 @@ export function registerStructureTools(
       const recorded = await recordChange(rest, guildId, "clone_channel", [
         { op: "created", kind: created.type === 4 ? "category" : "channel", id: created.id, name: created.name ?? "", channelType: created.type },
       ]);
-      return ok(`Cloned ${quoted(src.name)} into ${quoted(created.name)}.` + undoNote(recorded), {
+      return ok(
+        `Cloned ${quoted(src.name)} into ${quoted(created.name)}.` +
+          (missing !== 0n
+            ? ` The original keeps the bot from managing it; the copy lets the bot alone manage it, so it can be changed and undone.`
+            : "") +
+          undoNote(recorded),
+        {
         id: created.id,
         name: created.name,
         ...changeData(recorded),
-      });
+        }
+      );
     })
   );
 

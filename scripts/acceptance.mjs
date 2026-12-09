@@ -566,7 +566,18 @@ try {
   // Raw REST access for verification and cleanup.
   // The token and server the guard at the top checked.
   const auth = { Authorization: `Bot ${token}` };
-  systemChannelAtStart = (await (await fetch(`https://discord.com/api/v10/guilds/${guildId}`, { headers: auth })).json()).system_channel_id ?? null;
+  // Discord's own answer, for checking what a tool did against Discord
+  // rather than against what the tool said.
+  const discordGet = async (path) => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const r = await fetch(`https://discord.com/api/v10${path}`, { headers: auth });
+      if (r.status !== 429) return r.json();
+      const body = await r.json();
+      await new Promise((res) => setTimeout(res, Math.ceil((body.retry_after ?? 1) * 1000) + 250));
+    }
+    throw new Error(`still rate limited on ${path}`);
+  };
+  systemChannelAtStart =(await (await fetch(`https://discord.com/api/v10/guilds/${guildId}`, { headers: auth })).json()).system_channel_id ?? null;
 
   // Execute a real build, verify the overwrites Discord stored,
   // prove idempotent re-runs, then remove everything.
@@ -876,6 +887,8 @@ try {
     message_id: reactId,
     emoji: "\u274c",
   });
+  const afterRemove = await callToolRaw("get_reactions", { channel: "general", message_id: reactId, emoji: "\u274c" });
+  expect(!(afterRemove.data?.users ?? []).some((u) => u.bot === true), "remove_reaction: the bot's reaction is gone from Discord's list");
   const clearGate = await callTool("clear_reactions", {
     channel: "general",
     message_id: reactId,
@@ -1053,6 +1066,11 @@ try {
   );
 
   await callTool("update_webhook", { webhook: "omnitest-hook", name: "omnitest-hook-renamed" });
+  const hooksNow = await discordGet(`/guilds/${guildId}/webhooks`);
+  expect(
+    hooksNow.some((h) => h.name === "omnitest-hook-renamed") && !hooksNow.some((h) => h.name === "omnitest-hook"),
+    "update_webhook: Discord has the new name"
+  );
   const hookGate = await callTool("delete_webhook", { webhook: "omnitest-hook-renamed" });
   const hookGone = await callTool("delete_webhook", {
     webhook: "omnitest-hook-renamed",
@@ -1318,10 +1336,13 @@ try {
   );
 
   await callTool("update_thread", { thread: "omnitest-thread", slowmode_seconds: 5 });
+  expect((await discordGet(`/channels/${thread.data.id}`)).rate_limit_per_user === 5, "update_thread: Discord has the slowmode");
   await callTool("add_thread_member", { thread: "omnitest-thread", member: ownerId });
   const threadMembers = await callTool("list_thread_members", { thread: "omnitest-thread" });
   expect((threadMembers.data?.members ?? []).length >= 2, "added member shows in the thread");
   await callTool("remove_thread_member", { thread: "omnitest-thread", member: ownerId });
+  const membersAfter = await discordGet(`/channels/${thread.data.id}/thread-members`);
+  expect(Array.isArray(membersAfter) && !membersAfter.some((m) => m.user_id === ownerId), "remove_thread_member: Discord no longer lists them in the thread");
 
   await callTool("update_thread", { thread: "omnitest-thread", archived: true });
   const archivedList = await callTool("list_threads", {
@@ -1413,6 +1434,11 @@ try {
     tag: "bug",
     name: "defect",
   });
+  const tagsNow = ((await discordGet(`/channels/${forumChan.data.id}`)).available_tags ?? []).map((t) => t.name);
+  expect(
+    tagsNow.includes("defect") && tagsNow.includes("feature") && !tagsNow.includes("bug"),
+    `forum tags: Discord has both created tags, the renamed one under its new name (${tagsNow.join(", ")})`
+  );
 
   const postGate = await callTool("delete_forum_post", { post: "omnitest-post" });
   const postGone = await callTool("delete_forum_post", {
@@ -1677,6 +1703,10 @@ try {
     sticker: "omnitest_sticker",
     description: "Renamed by the run.",
   });
+  expect(
+    (await discordGet(`/guilds/${guildId}/stickers`)).some((st) => st.name === "omnitest_sticker" && st.description === "Renamed by the run."),
+    "update_sticker: Discord has the new description"
+  );
 
   const stickerGate = await callTool("delete_sticker", { sticker: "omnitest_sticker" });
   const stickerGone = await callTool("delete_sticker", {

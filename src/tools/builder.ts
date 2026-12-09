@@ -79,7 +79,7 @@ async function liveStateFor(
   rest: REST,
   guildId: string,
   remove?: RemoveRequest
-): Promise<LiveState & { botUserId: string }> {
+): Promise<LiveState & { botUserId: string; botRoles: string[] }> {
   if (!gatewayKeepsCacheFresh(rest)) invalidateGuildCaches(guildId);
   const [channels, roles, botUser, guildData] = await Promise.all([
     getChannels(rest, guildId),
@@ -137,6 +137,7 @@ async function liveStateFor(
   return {
     channels,
     roles,
+    botRoles: botMember.roles,
     guildFeatures: features,
     botPermissions: computeGuildPermissions(botMember.roles, guildId, roles),
     hiddenChannels: isGatewayBot(rest)
@@ -581,6 +582,7 @@ export function registerBuilderTools(
         {
           settable: live.botPermissions === ALL_PERMISSIONS ? undefined : live.botPermissions,
           channelUses: live.channelUses,
+          bot: { id: live.botUserId, roles: live.botRoles },
           onStep: (entries) => {
             if (entries.length === 0) return;
             try {

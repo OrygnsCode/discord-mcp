@@ -202,6 +202,7 @@ async function undoLive(rest: REST, guildId: string, records: BuildRecord[]): Pr
     ...(sounds ? { sounds } : {}),
     aliases: loadAliases(guildId),
     botTop: highestRole(member.roles, roles) ?? { id: "0", position: 0 },
+    botRoles: member.roles,
     roleMemberCounts,
   };
 }

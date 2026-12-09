@@ -26,6 +26,7 @@ import {
   type OverwriteSpec,
   type SugarChange,
 } from "./overwrites.js";
+import { permissionWriteOrder } from "./writeOrder.js";
 import { holdCandidates, stuckFrom, stuckWarning, withSyncedHeld, type ChannelLike, type Held } from "./categorySync.js";
 
 // The executor walks a validated plan in dependency order: roles, then
@@ -160,6 +161,9 @@ export async function executePlan(
     // goes: a run cut off partway (a client that stops waiting, a process
     // that ends) still leaves what it did for undo.
     onStep?: (record: readonly RecordEntry[]) => void;
+    // The bot and its roles, so permission writes keep its own access to a
+    // channel while they go on (writeOrder.ts).
+    bot?: { id: string; roles: string[] };
   } = {}
 ): Promise<BuildReport> {
   const settable = options.settable;
@@ -240,18 +244,32 @@ export async function executePlan(
     const base = overwritesOf.get(channelId) ?? [];
     const patch = patchOverwrites(base, change, { guildId, botUserId, gateBits, settable });
     let now = [...base];
-    for (const o of patch.puts) {
-      await rest.put(Routes.channelPermission(channelId, o.id), {
-        body: { type: o.type, allow: o.allow, deny: o.deny },
-        reason,
-      });
-      now = [...now.filter((x) => x.id !== o.id), o];
-      overwritesOf.set(channelId, now);
-      onProgress?.(now);
-    }
-    for (const id of patch.deletes) {
-      await rest.delete(Routes.channelPermission(channelId, id), { reason });
-      now = now.filter((x) => x.id !== id);
+    // In an order that keeps the bot's own access throughout: everyone's
+    // deny written first would close the channel to a bot without
+    // Administrator before its own allow (writeOrder.ts).
+    const planned: Array<{ put?: OverwriteSpec; remove?: string }> = [
+      ...patch.puts.map((o) => ({ put: o })),
+      ...patch.deletes.map((id) => ({ remove: id })),
+    ];
+    const writes = permissionWriteOrder(
+      planned,
+      base,
+      options.bot,
+      guildId,
+      liveRoles
+    );
+    for (const w of writes) {
+      if (w.put) {
+        const o = w.put;
+        await rest.put(Routes.channelPermission(channelId, o.id), {
+          body: { type: o.type, allow: o.allow, deny: o.deny },
+          reason,
+        });
+        now = [...now.filter((x) => x.id !== o.id), o];
+      } else if (w.remove) {
+        await rest.delete(Routes.channelPermission(channelId, w.remove), { reason });
+        now = now.filter((x) => x.id !== w.remove);
+      }
       overwritesOf.set(channelId, now);
       onProgress?.(now);
     }
