@@ -12026,6 +12026,253 @@ try {
   else process.env.DISCORD_MCP_DATA_DIR = savedDataDir;
 }
 
+// --- onboarding: update_onboarding and get_onboarding against a Discord that
+// refuses what Discord refused live on 2026-12-09: more than 15 questions,
+// more than 4 asked while joining, more than 12 options to a question, an
+// option granting nothing, titles and descriptions past their lengths, a
+// default channel @everyone cannot see, an emoji that is not one. The rule
+// under test: whatever the input schema lets through, the tool either
+// refuses it itself, saying what to change, or Discord takes it. Discord's
+// refusal never reaches the AI raw.
+{
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { z } = await import("zod");
+  const { DiscordAPIError } = await import("@discordjs/rest");
+  const { getRestForToken } = await import("../dist/discord/client.js");
+  const { invalidateGuildCaches } = await import("../dist/discord/guildData.js");
+  const { registerSettingsTools, MAX_PROMPTS, MAX_JOIN_QUESTIONS, MAX_PROMPT_OPTIONS } = await import("../dist/tools/settings.js");
+  const savedDataDir = process.env.DISCORD_MCP_DATA_DIR;
+  process.env.DISCORD_MCP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "dmcp-onboarding-"));
+  check(MAX_PROMPTS === 15 && MAX_JOIN_QUESTIONS === 4 && MAX_PROMPT_OPTIONS === 12, "onboarding: the limits are the ones measured (15 questions, 4 while joining, 12 options)");
+
+  const G = "970000000000000001";
+  const BOT = "970000000000000002";
+  const BOTROLE = "970000000000000003";
+  const GAMER = "970000000000000010";
+  const ARTIST = "970000000000000011";
+  const PARTY = "970000000000000020";
+  const OTHER_SERVERS = "970000000000000021";
+  const VIEW = P.ViewChannel;
+  const channels = [
+    ...Array.from({ length: 8 }, (_, i) => ({ id: `97000000000000010${i}`, name: `chat-${i}`, type: 0, parent_id: null, position: i, permission_overwrites: [] })),
+    { id: "970000000000000200", name: "staff", type: 0, parent_id: null, position: 9, permission_overwrites: [{ id: G, type: 0, allow: "0", deny: String(VIEW) }] },
+    { id: "970000000000000201", name: "mods", type: 0, parent_id: null, position: 10, permission_overwrites: [{ id: G, type: 0, allow: "0", deny: String(VIEW) }] },
+    { id: "970000000000000202", name: "open-again", type: 0, parent_id: null, position: 11, permission_overwrites: [{ id: G, type: 0, allow: String(VIEW), deny: "0" }] },
+  ];
+  const hiddenIds = new Set(["970000000000000200", "970000000000000201"]);
+  const emojis = [{ id: PARTY, name: "party", animated: false }];
+  let stored;
+  let log;
+  const formError = (method, p, errors) => {
+    const e = new DiscordAPIError({ code: 50035, message: "Invalid Form Body", errors }, 50035, 400, method, `https://discord.com/api/v10${p}`, { body: undefined, files: undefined });
+    return e;
+  };
+  // Discord's checks of a PUT, as measured.
+  function refusal(body) {
+    for (const id of body.default_channel_ids ?? []) if (hiddenIds.has(id)) return "DEFAULT_CHANNEL_REQUIRES_EVERYONE_ACCESS";
+    const prompts = body.prompts;
+    if (prompts) {
+      if (prompts.length > 15) return "prompts BASE_TYPE_MAX_LENGTH";
+      if (prompts.filter((p) => p.in_onboarding !== false).length > 4) return "TOO_MANY_ONBOARDING_PROMPTS";
+      for (const p of prompts) {
+        if (!p.title || p.title.length > 100) return "prompt title BASE_TYPE_BAD_LENGTH";
+        if (!p.options?.length || p.options.length > 50) return "options BASE_TYPE_BAD_LENGTH";
+        if (p.options.length > 12) return "TOO_MANY_ONBOARDING_OPTIONS";
+        for (const o of p.options) {
+          if (!o.title || o.title.length > 50) return "option title BASE_TYPE_BAD_LENGTH";
+          if ((o.description ?? "").length > 100) return "description BASE_TYPE_MAX_LENGTH";
+          if (!(o.role_ids?.length || o.channel_ids?.length)) return "ROLE_OR_CHANNEL_REQUIRED";
+          if (o.emoji_id && !emojis.some((e) => e.id === o.emoji_id)) return "UNKNOWN_EMOJI";
+          if (!o.emoji_id && o.emoji_name && /[\w\s]/.test(o.emoji_name)) return "INVALID_EMOJI";
+        }
+      }
+    }
+    return null;
+  }
+  let nextId = 970000000000900000n;
+  function route(method, p0, body) {
+    const p = p0.replace("%40", "@");
+    log.push({ method, p, body: structuredClone(body) });
+    if (method === "GET" && p === "/users/@me") return { id: BOT, username: "bot" };
+    if (method === "GET" && p === "/users/@me/guilds") return [{ id: G, name: "Onboarding test" }];
+    if (method === "GET" && p === `/guilds/${G}`) return { id: G, name: "Onboarding test", owner_id: "970000000000000099", features: ["COMMUNITY"] };
+    if (method === "GET" && p === `/guilds/${G}/roles`) {
+      return [
+        { id: G, name: "@everyone", permissions: String(VIEW | P.SendMessages), position: 0, color: 0 },
+        { id: BOTROLE, name: "Bot", permissions: String(P.ManageGuild | P.ManageRoles | P.ManageChannels | VIEW), position: 5, managed: true, color: 0 },
+        { id: GAMER, name: "Gamer", permissions: "0", position: 1, color: 0 },
+        { id: ARTIST, name: "Artist", permissions: "0", position: 2, color: 0 },
+      ];
+    }
+    if (method === "GET" && p === `/guilds/${G}/members/${BOT}`) return { user: { id: BOT }, roles: [BOTROLE] };
+    if (method === "GET" && p === `/guilds/${G}/channels`) return structuredClone(channels);
+    if (method === "GET" && p === `/guilds/${G}/emojis`) return structuredClone(emojis);
+    if (p === `/guilds/${G}/onboarding` && method === "GET") return structuredClone(stored);
+    if (p === `/guilds/${G}/onboarding` && method === "PUT") {
+      const why = refusal(body);
+      if (why) throw formError(method, p, { _errors: [{ code: why, message: why }] });
+      if (body.prompts) {
+        stored.prompts = body.prompts.map((pr) => ({
+          id: String(nextId++),
+          title: pr.title,
+          type: pr.type,
+          single_select: pr.single_select,
+          required: pr.required,
+          in_onboarding: pr.in_onboarding,
+          options: pr.options.map((o) => ({
+            id: String(nextId++),
+            title: o.title,
+            description: o.description ?? "",
+            emoji: { id: o.emoji_id ?? null, name: o.emoji_id ? emojis.find((e) => e.id === o.emoji_id)?.name ?? null : o.emoji_name ?? null, animated: !!o.emoji_animated },
+            channel_ids: o.channel_ids,
+            role_ids: o.role_ids,
+          })),
+        }));
+      }
+      if (body.default_channel_ids) stored.default_channel_ids = body.default_channel_ids;
+      if (body.enabled !== undefined) stored.enabled = body.enabled;
+      if (body.mode !== undefined) stored.mode = body.mode;
+      return structuredClone(stored);
+    }
+    throw new Error(`fake Discord: no route for ${method} ${p}`);
+  }
+  const TOKEN = "unit-onboarding-fake-token";
+  const rest = getRestForToken(TOKEN);
+  rest.get = async (p) => route("GET", p);
+  rest.put = async (p, opts = {}) => route("PUT", p, opts.body);
+  rest.patch = async (p, opts = {}) => route("PATCH", p, opts.body);
+  rest.post = async (p, opts = {}) => route("POST", p, opts.body);
+  rest.delete = async (p) => route("DELETE", p);
+  const tools = {};
+  registerSettingsTools({ registerTool(name, def, cb) { tools[name] = { def, cb }; } }, { bots: [{ name: "default", token: TOKEN, isDefault: true }], token: TOKEN, defaultGuild: G, toolsets: { groups: undefined, unknown: [] } });
+  const call = async (name, args) => {
+    invalidateGuildCaches(G);
+    const res = await tools[name].cb(args);
+    return { ...JSON.parse(res.content[0].text), isError: res.isError === true };
+  };
+  const schema = z.object(tools.update_onboarding.def.inputSchema);
+  const opt = (n, extra = {}) => ({ title: `Option ${n}`, roles: [GAMER], ...extra });
+  const q = (n, extra = {}) => ({ title: `Question ${n}`, options: [opt(1)], ...extra });
+
+  // The schema matches Discord's limits, both ways.
+  check(schema.safeParse({ prompts: Array.from({ length: 15 }, (_, i) => q(i)) }).success && !schema.safeParse({ prompts: Array.from({ length: 16 }, (_, i) => q(i)) }).success, "onboarding: the schema takes 15 questions and not 16");
+  check(schema.safeParse({ prompts: [q(1, { options: Array.from({ length: 12 }, (_, i) => opt(i)) })] }).success && !schema.safeParse({ prompts: [q(1, { options: Array.from({ length: 13 }, (_, i) => opt(i)) })] }).success, "onboarding: the schema takes 12 options to a question and not 13");
+  check(schema.safeParse({ prompts: [q(1, { options: [opt(1, { emoji: "🎮" })] })] }).success && schema.safeParse({ prompts: [q(1, { in_onboarding: false })] }).success, "onboarding: an option takes an emoji, a question takes in_onboarding");
+
+  // Generated inputs the schema accepts.
+  const seeded = (seed) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const rnd = seeded(3001);
+  const pick = (list) => list[Math.floor(rnd() * list.length)];
+  // An emoji that is not one: another server's, a word, a name this server
+  // has no emoji by. The model's own list, not the resolver under test.
+  const badEmoji = (e) => e !== undefined && !["🎮", "🎨", "party", ":party:", `<:party:${PARTY}>`, PARTY].includes(e);
+  let raw = [];
+  let wrongRefusal = [];
+  let wrongAccept = [];
+  let notSaid = [];
+  let counts = { refusedHidden: 0, refusedJoin: 0, refusedEmoji: 0, accepted: 0, pushedLater: 0 };
+  for (let t = 0; t < 400; t++) {
+    stored = { guild_id: G, enabled: false, mode: 0, default_channel_ids: [], prompts: [] };
+    log = [];
+    // One kind of trial at a time, so each case is reached often: a hidden
+    // default channel, too many questions set to be asked while joining, one
+    // emoji that is not one, or none of those.
+    const flavor = pick(["hidden", "join", "emoji", "clean", "clean", "clean"]);
+    const GOOD = ["🎮", "🎨", "party", ":party:", `<:party:${PARTY}>`, PARTY];
+    const BAD = [`<:gone:${OTHER_SERVERS}>`, "gamer", "nope"];
+    const args = {};
+    const open = channels.filter((c) => !hiddenIds.has(c.id));
+    if (flavor === "hidden" || rnd() < 0.5) {
+      args.default_channels = Array.from({ length: 1 + Math.floor(rnd() * 7) }, () => pick(open).id);
+      if (flavor === "hidden") args.default_channels.splice(Math.floor(rnd() * args.default_channels.length), 0, pick([...hiddenIds]));
+      args.default_channels = args.default_channels.filter((v, i, a) => a.indexOf(v) === i);
+    }
+    if (flavor !== "hidden" || rnd() < 0.5) {
+      const n = flavor === "join" ? 5 + Math.floor(rnd() * 11) : 1 + Math.floor(rnd() * 15);
+      let trueLeft = flavor === "join" ? 5 + Math.floor(rnd() * (n - 4)) : Math.floor(rnd() * 5);
+      args.prompts = Array.from({ length: n }, (_, i) => {
+        const r = rnd();
+        const explicit = trueLeft > 0 && (flavor === "join" || r < 0.3) ? (trueLeft--, { in_onboarding: true }) : r < 0.5 ? { in_onboarding: false } : {};
+        return {
+          title: `Q${i}`,
+          ...explicit,
+          options: Array.from({ length: 1 + Math.floor(rnd() * 12) }, (_, k) => ({
+            title: `O${k}`,
+            ...(rnd() < 0.3 ? { emoji: pick(GOOD) } : {}),
+            ...(rnd() < 0.5 ? { roles: [pick([GAMER, ARTIST, "Gamer"])] } : { channels: [pick(open).name] }),
+          })),
+        };
+      });
+      if (flavor === "emoji") {
+        const target = pick(args.prompts);
+        pick(target.options).emoji = pick(BAD);
+      }
+    }
+    if (rnd() < 0.3) args.enabled = rnd() < 0.7;
+    if (Object.keys(args).length === 0) continue;
+    if (!schema.safeParse(args).success) continue;
+    const hidden = (args.default_channels ?? []).filter((id) => hiddenIds.has(id));
+    const askedJoin = (args.prompts ?? []).filter((p) => p.in_onboarding === true).length;
+    const anyBadEmoji = (args.prompts ?? []).some((p) => p.options.some((o) => badEmoji(o.emoji)));
+    const r = await call("update_onboarding", args);
+    const put = log.filter((l) => l.method === "PUT");
+    if (r.isError && /Discord API error|Invalid Form Body|_ERRORS?|\[[A-Z_]+\]/.test(r.summary)) raw.push(`trial ${t}: ${r.summary.slice(0, 160)}`);
+    const shouldRefuse = hidden.length > 0 || askedJoin > MAX_JOIN_QUESTIONS || anyBadEmoji;
+    if (shouldRefuse) {
+      if (!r.isError || put.length > 0 || r.data?.error_kind !== "validation") wrongRefusal.push(`trial ${t}: ${r.isError ? "" : "accepted "}${put.length} PUT, ${r.summary.slice(0, 120)}`);
+      else if (hidden.length > 0) {
+        counts.refusedHidden += 1;
+        if (!hidden.every((id) => r.summary.includes(channels.find((c) => c.id === id).name))) notSaid.push(`trial ${t}: hidden channels not named: ${r.summary.slice(0, 160)}`);
+      } else if (askedJoin > MAX_JOIN_QUESTIONS) {
+        counts.refusedJoin += 1;
+        if (!/in_onboarding false/.test(r.summary)) notSaid.push(`trial ${t}: ${r.summary.slice(0, 160)}`);
+      } else {
+        counts.refusedEmoji += 1;
+        if (!/Option "O\d+"/.test(r.summary)) notSaid.push(`trial ${t}: the option is not named: ${r.summary.slice(0, 160)}`);
+      }
+      continue;
+    }
+    if (r.isError || put.length !== 1) {
+      wrongAccept.push(`trial ${t}: ${r.summary.slice(0, 160)}`);
+      continue;
+    }
+    counts.accepted += 1;
+    if (args.prompts) {
+      // Asked while joining: the ones set true, then the ones left out, in order, while there is room.
+      let room = MAX_JOIN_QUESTIONS - askedJoin;
+      const want = args.prompts.map((p) => (p.in_onboarding !== undefined ? p.in_onboarding : room-- > 0));
+      const got = stored.prompts.map((p) => p.in_onboarding);
+      if (JSON.stringify(got) !== JSON.stringify(want)) wrongAccept.push(`trial ${t}: in_onboarding ${JSON.stringify(got)} wanted ${JSON.stringify(want)}`);
+      const pushed = args.prompts.filter((p, i) => p.in_onboarding === undefined && !want[i]);
+      if (pushed.length > 0) {
+        counts.pushedLater += 1;
+        if (!pushed.every((p) => r.summary.includes(`"${p.title}"`)) || !/under Channels & Roles/.test(r.summary)) notSaid.push(`trial ${t}: questions moved to Channels & Roles not said: ${r.summary.slice(0, 200)}`);
+      }
+      // Round trip: what get_onboarding returns, sent back, stores the same.
+      const before = JSON.stringify(stored.prompts.map(({ id, options, ...p }) => ({ ...p, options: options.map(({ id: _, ...o }) => o) })));
+      const read = await call("get_onboarding", {});
+      const again = await call("update_onboarding", { prompts: read.data.prompts });
+      const after = JSON.stringify(stored.prompts.map(({ id, options, ...p }) => ({ ...p, options: options.map(({ id: _, ...o }) => o) })));
+      if (again.isError || before !== after) wrongAccept.push(`trial ${t}: round trip changed the questions: ${again.summary.slice(0, 120)}`);
+    }
+  }
+  check(counts.accepted >= 120 && counts.refusedHidden >= 20 && counts.refusedJoin >= 10 && counts.refusedEmoji >= 20 && counts.pushedLater >= 20, `onboarding: the generated inputs cover each case (${JSON.stringify(counts)})`);
+  check(raw.length === 0, `onboarding: Discord's own refusal never reaches the AI raw (${raw.slice(0, 2).join(" | ")})`);
+  check(wrongRefusal.length === 0, `onboarding: a hidden default channel, more than ${MAX_JOIN_QUESTIONS} questions set to be asked while joining, or an emoji that is not one is refused before anything is sent (${wrongRefusal.slice(0, 2).join(" | ")})`);
+  check(notSaid.length === 0, `onboarding: the refusal or the result names what to change (${notSaid.slice(0, 2).join(" | ")})`);
+  check(wrongAccept.length === 0, `onboarding: everything else goes through in one request, questions left out are asked while joining while there is room, and get_onboarding's answer sent back changes nothing (${wrongAccept.slice(0, 2).join(" | ")})`);
+
+  if (savedDataDir === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
+  else process.env.DISCORD_MCP_DATA_DIR = savedDataDir;
+}
+
 if (failures > 0) {
   console.error(`\nunit: ${failures} failure(s)`);
   process.exit(1);

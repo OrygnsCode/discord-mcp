@@ -20,6 +20,7 @@ import { ok, fail } from "../envelope.js";
 import { settingSource } from "../settings.js";
 import { IMAGE_TYPES, loadAsset, savedImageBefore, toDataUri } from "../discord/images.js";
 import { templateCode } from "../builder/template.js";
+import { computeChannelPermissions } from "../discord/preflight.js";
 
 // Discord does not document a size cap for server images; this server holds
 // at most this much in memory for one.
@@ -136,9 +137,14 @@ async function welcomeEmoji(
   value: string
 ): Promise<{ emoji_id: string | null; emoji_name: string | null } | string> {
   const v = value.trim();
-  const custom = /^<a?:(\w{2,32}):(\d{17,20})>$/.exec(v);
-  if (custom) return { emoji_id: custom[2]!, emoji_name: custom[1]! };
   const own = async () => ((await rest.get(Routes.guildEmojis(guildId))) as Array<{ id: string; name: string | null }>);
+  // Written out as <:name:id>, it still has to be one of this server's:
+  // Discord refuses another server's, or a deleted one (UNKNOWN_EMOJI).
+  const custom = /^<a?:(\w{2,32}):(\d{17,20})>$/.exec(v);
+  if (custom) {
+    const found = (await own()).find((e) => e.id === custom[2]);
+    return found ? { emoji_id: found.id, emoji_name: found.name } : `${quoted(v)} is not one of this server's emoji: Discord takes only its own here.`;
+  }
   if (/^\d{17,20}$/.test(v)) {
     const found = (await own()).find((e) => e.id === v);
     return found ? { emoji_id: found.id, emoji_name: found.name } : `No emoji with the ID ${v} in this server.`;
@@ -151,6 +157,14 @@ async function welcomeEmoji(
   if (v.length > 0 && v.length <= 16 && !/[\w\s]/.test(v)) return { emoji_id: null, emoji_name: v };
   return `${quoted(v)} is not an emoji. Use one such as 👋, or one of the server's own by name or ID.`;
 }
+
+// Onboarding's limits, measured against Discord on 2026-12-09: 15 questions
+// in all, at most 4 of them asked while a member joins (in_onboarding; the
+// rest show under Channels & Roles), 12 options a question. Discord refuses
+// past them (TOO_MANY_ONBOARDING_PROMPTS, TOO_MANY_ONBOARDING_OPTIONS).
+export const MAX_PROMPTS = 15;
+export const MAX_JOIN_QUESTIONS = 4;
+export const MAX_PROMPT_OPTIONS = 12;
 
 // The messages Discord posts in the system channel. Discord stores each as
 // a flag that turns it off (system_channel_flags), so showing one clears it.
@@ -964,7 +978,9 @@ export function registerSettingsTools(
     "get_onboarding",
     {
       title: "Get onboarding",
-      description: "The new-member onboarding flow, when configured.",
+      description:
+        "The new-member onboarding flow: whether it is on, the default channels, and every question with its " +
+        "options, in the shape update_onboarding takes (it replaces all questions, so send back the ones to keep).",
       inputSchema: { guild: guildParam },
       annotations: { readOnlyHint: true },
     },
@@ -972,19 +988,48 @@ export function registerSettingsTools(
       const { rest, guildId } = await enter(config, guild);
       const onboarding = (await rest.get(Routes.guildOnboarding(guildId))) as {
         enabled: boolean;
-        prompts: Array<{ title: string; options: unknown[] }>;
+        mode?: number;
+        prompts: Array<{
+          title: string;
+          type?: number;
+          required?: boolean;
+          single_select?: boolean;
+          in_onboarding?: boolean;
+          options: Array<{
+            title: string;
+            description?: string | null;
+            emoji?: { id?: string | null; name?: string | null; animated?: boolean } | null;
+            channel_ids?: string[];
+            role_ids?: string[];
+          }>;
+        }>;
         default_channel_ids: string[];
       };
+      const emojiOf = (e: { id?: string | null; name?: string | null; animated?: boolean } | null | undefined) =>
+        e?.id ? `<${e.animated ? "a" : ""}:${e.name ?? "emoji"}:${e.id}>` : e?.name || undefined;
+      const later = onboarding.prompts.filter((p) => p.in_onboarding === false).length;
       return ok(
         `Onboarding is ${onboarding.enabled ? "enabled" : "disabled"} with ` +
-          `${onboarding.prompts.length} prompt(s).`,
+          `${onboarding.prompts.length} prompt(s)` +
+          (later > 0 ? `, ${later} of them shown under Channels & Roles rather than while joining.` : "."),
         {
           enabled: onboarding.enabled,
+          mode: onboarding.mode === 1 ? "advanced" : "default",
+          default_channel_ids: onboarding.default_channel_ids,
           prompts: onboarding.prompts.map((p) => ({
             title: p.title,
-            options: p.options.length,
+            type: p.type === 1 ? "dropdown" : "multiple_choice",
+            required: p.required ?? false,
+            single_select: p.single_select ?? false,
+            in_onboarding: p.in_onboarding !== false,
+            options: p.options.map((o) => ({
+              title: o.title,
+              ...(o.description ? { description: o.description } : {}),
+              ...(emojiOf(o.emoji) ? { emoji: emojiOf(o.emoji) } : {}),
+              channels: o.channel_ids ?? [],
+              roles: o.role_ids ?? [],
+            })),
           })),
-          default_channel_ids: onboarding.default_channel_ids,
         }
       );
     })
@@ -1013,7 +1058,7 @@ export function registerSettingsTools(
             "advanced counts prompt option channels too."
           ),
         default_channels: z.array(z.string()).max(50).optional()
-          .describe("Channel names or IDs every new member gets."),
+          .describe("Channel names or IDs every new member gets. Each must be one @everyone can see."),
         prompts: z
           .array(
             z.object({
@@ -1022,11 +1067,18 @@ export function registerSettingsTools(
                 .describe("Default multiple_choice."),
               required: z.boolean().optional(),
               single_select: z.boolean().optional(),
+              in_onboarding: z.boolean().optional()
+                .describe(
+                  `Asked while a new member joins (true), or only later under Channels & Roles (false). Discord asks at most ` +
+                    `${MAX_JOIN_QUESTIONS} while joining; left out, the first ${MAX_JOIN_QUESTIONS} are.`
+                ),
               options: z
                 .array(
                   z.object({
                     title: z.string().min(1).max(50),
                     description: z.string().max(100).optional(),
+                    emoji: z.string().max(100).optional()
+                      .describe("Shown with the option: a Unicode emoji such as 🎮, or one of this server's own by name, <:name:id> or ID."),
                     channels: z.array(z.string()).optional()
                       .describe("Channels this option grants."),
                     roles: z.array(z.string()).optional()
@@ -1034,10 +1086,11 @@ export function registerSettingsTools(
                   })
                 )
                 .min(1)
-                .max(50),
+                .max(MAX_PROMPT_OPTIONS)
+                .describe(`1 to ${MAX_PROMPT_OPTIONS} options, Discord's limit; each grants at least one channel or role.`),
             })
           )
-          .max(15)
+          .max(MAX_PROMPTS)
           .optional().describe("The questions new members answer; each option grants channels and roles. Replaces the current prompts."),
         confirm_token: confirmTokenParam,
       },
@@ -1068,19 +1121,67 @@ export function registerSettingsTools(
       // instead of producing a half-configured flow.
       let defaultChannelIds: string[] | undefined;
       if (default_channels) {
-        defaultChannelIds = [];
-        for (const entry of default_channels) {
-          defaultChannelIds.push((await resolveChannel(rest, guildId, entry)).id);
+        const picked = [];
+        for (const entry of default_channels) picked.push(await resolveChannel(rest, guildId, entry));
+        defaultChannelIds = picked.map((c) => c.id);
+        // Discord takes as default channels only ones @everyone can see,
+        // and its refusal names none of them
+        // (DEFAULT_CHANNEL_REQUIRES_EVERYONE_ACCESS, seen live), so the
+        // ones it would refuse are named here, before anything is sent.
+        const { getRoles } = await import("../discord/guildData.js");
+        const everyoneRoles = await getRoles(rest, guildId);
+        const closed = picked.filter(
+          (c) =>
+            (computeChannelPermissions(
+              "0",
+              [],
+              guildId,
+              everyoneRoles,
+              (c.permission_overwrites ?? []).map((o) => ({ ...o, type: Number(o.type) }))
+            ) &
+              P.ViewChannel) ===
+            0n
+        );
+        if (closed.length > 0) {
+          const one = closed.length === 1;
+          return fail(
+            `Discord takes as default channels only ones everyone can see, and ${joinWords(closed.map((c) => channelLabel(c)))} ` +
+              `${one ? "is" : "are"} hidden from @everyone. Leave ${one ? "it" : "them"} out, or let @everyone see ` +
+              `${one ? "it" : "them"} first. Nothing was changed.`,
+            { error_kind: "validation", hidden: closed.map((c) => ({ id: c.id, name: c.name })) }
+          );
         }
       }
 
       let builtPrompts:
         | Array<Record<string, unknown>>
         | undefined;
+      // Questions that go under Channels & Roles because Discord asks only
+      // MAX_JOIN_QUESTIONS while a member joins, said with the result.
+      const laterOnes: string[] = [];
       if (prompts) {
         const { getRoles } = await import("../discord/guildData.js");
         const { resolveOne, noSingleMatch } = await import("../discord/resolve.js");
         const roles = await getRoles(rest, guildId);
+        const asked = prompts.filter((p) => p.in_onboarding === true).length;
+        if (asked > MAX_JOIN_QUESTIONS) {
+          return fail(
+            `${asked} questions are set to be asked while a member joins, and Discord asks at most ${MAX_JOIN_QUESTIONS} then. ` +
+              "Set in_onboarding false on the others: they show under Channels & Roles. Nothing was changed.",
+            { error_kind: "validation" }
+          );
+        }
+        // Left out: asked while joining while there is room, else later.
+        let room = MAX_JOIN_QUESTIONS - asked;
+        const whileJoining = prompts.map((p) => {
+          if (p.in_onboarding !== undefined) return p.in_onboarding;
+          if (room > 0) {
+            room -= 1;
+            return true;
+          }
+          laterOnes.push(p.title);
+          return false;
+        });
         builtPrompts = [];
         for (const [promptIndex, prompt] of prompts.entries()) {
           const options: Array<Record<string, unknown>> = [];
@@ -1088,8 +1189,21 @@ export function registerSettingsTools(
             if (!option.channels?.length && !option.roles?.length) {
               return fail(
                 `Option "${option.title}" grants nothing; every option ` +
-                  "needs at least one channel or role."
+                  "needs at least one channel or role.",
+                { error_kind: "validation" }
               );
+            }
+            let emoji: Record<string, unknown> = {};
+            if (option.emoji !== undefined) {
+              const found = await welcomeEmoji(rest, guildId, option.emoji);
+              if (typeof found === "string") {
+                return fail(`Option "${option.title}": ${found} Nothing was changed.`, { error_kind: "validation" });
+              }
+              emoji = {
+                ...(found.emoji_id ? { emoji_id: found.emoji_id } : {}),
+                ...(found.emoji_name ? { emoji_name: found.emoji_name } : {}),
+                ...(found.emoji_id && /^<a:/.test(option.emoji.trim()) ? { emoji_animated: true } : {}),
+              };
             }
             const channelIds: string[] = [];
             for (const entry of option.channels ?? []) {
@@ -1112,6 +1226,7 @@ export function registerSettingsTools(
               id: String(optionIndex),
               title: option.title,
               ...(option.description ? { description: option.description } : {}),
+              ...emoji,
               channel_ids: channelIds,
               role_ids: roleIds,
             });
@@ -1123,7 +1238,7 @@ export function registerSettingsTools(
             options,
             single_select: prompt.single_select ?? false,
             required: prompt.required ?? false,
-            in_onboarding: true,
+            in_onboarding: whileJoining[promptIndex],
           });
         }
       }
@@ -1182,14 +1297,22 @@ export function registerSettingsTools(
           ...(mode !== undefined ? { mode: mode === "advanced" ? 1 : 0 } : {}),
         },
         reason: "Onboarding updated via discord-mcp",
-      })) as { enabled: boolean; prompts: Array<{ title: string }> };
+      })) as { enabled: boolean; prompts: Array<{ title: string; in_onboarding?: boolean }> };
 
       return ok(
         `Onboarding is now ${onboarding.enabled ? "enabled" : "disabled"} ` +
-          `with ${onboarding.prompts.length} prompt(s).`,
+          `with ${onboarding.prompts.length} prompt(s).` +
+          (laterOnes.length > 0
+            ? ` Discord asks at most ${MAX_JOIN_QUESTIONS} questions while a member joins, so ${joinWords(laterOnes.map((t) => quoted(t)))} ` +
+              `${laterOnes.length === 1 ? "shows" : "show"} under Channels & Roles instead.`
+            : ""),
         {
           enabled: onboarding.enabled,
           prompts: onboarding.prompts.map((p) => p.title),
+          asked_while_joining: onboarding.prompts.filter((p) => p.in_onboarding !== false).map((p) => p.title),
+          ...(onboarding.prompts.some((p) => p.in_onboarding === false)
+            ? { under_channels_and_roles: onboarding.prompts.filter((p) => p.in_onboarding === false).map((p) => p.title) }
+            : {}),
         }
       );
     })
