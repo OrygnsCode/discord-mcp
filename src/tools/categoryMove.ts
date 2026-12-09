@@ -157,6 +157,25 @@ export function planReorder(channels: readonly OrderChannel[], moves: readonly R
   return { updates, groups: affected, placed };
 }
 
+// One channel in a reorder request to Discord.
+export interface ReorderItem {
+  id: string;
+  position: number;
+  parent_id?: string | null;
+  lock_permissions?: boolean;
+}
+
+// The requests a reorder takes. Discord changes the category of only one
+// channel per request: two in one are refused whole with "Only one channel
+// can have a parent_id modified at a time" (seen live, 2026-12-09). So each
+// move into another category is its own request, and the positions follow
+// in one more. A reorder with at most one such move stays one request.
+export function reorderRequests(items: readonly ReorderItem[]): ReorderItem[][] {
+  const moves = items.filter((i) => i.parent_id !== undefined);
+  if (moves.length <= 1) return [[...items]];
+  return [...moves.map((m) => [m]), items.map(({ id, position }) => ({ id, position }))];
+}
+
 // What moving `channel` into `parent` (null: out of any category) does to its
 // permissions. `botPermissions` is the bot's server-wide permissions: setting
 // a channel's permission list needs Manage Roles, and without Administrator

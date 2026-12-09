@@ -41,7 +41,15 @@ import {
   simulateRoleOrder,
 } from "../discord/grants.js";
 import { loadScene } from "./grantGate.js";
-import { decideMove, planReorder, syncPermissionsParam, type OrderChannel, type ReorderMove } from "./categoryMove.js";
+import {
+  decideMove,
+  planReorder,
+  reorderRequests,
+  syncPermissionsParam,
+  type OrderChannel,
+  type ReorderItem,
+  type ReorderMove,
+} from "./categoryMove.js";
 import type { RecordEntry } from "../builder/records.js";
 import { changeData, recordChange, undoNote } from "./changes.js";
 import { ok, fail } from "../envelope.js";
@@ -54,6 +62,7 @@ import {
   requirePermissions,
   confirmTokenParam,
   dryRunParam,
+  problemResult,
 } from "./common.js";
 
 // Structural conveniences: cloning channels and roles, reordering, single
@@ -313,13 +322,31 @@ export function registerStructureTools(
         return ok("Every channel is already where it was asked to go. Nothing was changed.", { moved: [] });
       }
 
-      const body = plan.updates.map((u) => ({
+      const items: ReorderItem[] = plan.updates.map((u) => ({
         id: u.id,
         position: u.position,
         ...(u.parent_id !== undefined ? { parent_id: u.parent_id, lock_permissions: syncs.get(u.id)?.sync === true } : {}),
       }));
-      await rest.patch(Routes.guildChannels(guildId), { body, reason: "Reordered via discord-mcp" });
+      // Moves into other categories go one request each (reorderRequests).
+      // When one is refused after others went through, what went through
+      // is recorded, so undo_change can put it back, and said.
+      const requests = reorderRequests(items);
+      let sent = 0;
+      let stopped: unknown;
+      for (const request of requests) {
+        try {
+          await rest.patch(Routes.guildChannels(guildId), { body: request, reason: "Reordered via discord-mcp" });
+          sent += 1;
+        } catch (err) {
+          if (sent === 0) throw err;
+          stopped = err;
+          break;
+        }
+      }
       invalidateGuildCaches(guildId);
+      const finished = stopped === undefined;
+      const movedIds = new Set(requests.slice(0, sent).flat().filter((i) => i.parent_id !== undefined).map((i) => i.id));
+      const done = finished ? plan.updates : plan.updates.filter((u) => movedIds.has(u.id));
 
       const byId = new Map(all.map((c) => [c.id, c]));
       const nameOf = (id: string | null | undefined) => (id ? byId.get(id)?.name ?? id : null);
@@ -327,7 +354,7 @@ export function registerStructureTools(
         rest,
         guildId,
         "reorder_channels",
-        plan.updates.map((u) => {
+        done.map((u) => {
           const before = byId.get(u.id)!;
           const sync = syncs.get(u.id);
           const parentAfter = u.parent_id !== undefined ? u.parent_id : before.parent_id ?? null;
@@ -353,6 +380,27 @@ export function registerStructureTools(
           } as RecordEntry;
         })
       );
+
+      if (!finished) {
+        const problem = problemResult(stopped);
+        let said: { summary?: string; data?: Record<string, unknown> } = {};
+        try {
+          said = JSON.parse((problem.content[0] as { text: string }).text);
+        } catch {
+          said = { summary: String(stopped) };
+        }
+        const moved = done.map((u) => channelLabel(byId.get(u.id)!));
+        return fail(
+          `Moved ${moved.length} of ${requests.length - 1} channel(s) into their new categories (${moved.join(", ")}), ` +
+            `then Discord refused the next, so the rest was not moved and the order was not set: ${said.summary ?? "no reason given"}` +
+            undoNote(recorded),
+          {
+            ...(said.data ?? {}),
+            moved: done.map((u) => ({ id: u.id, name: byId.get(u.id)?.name ?? u.id, category: nameOf(u.parent_id) })),
+            ...changeData(recorded),
+          }
+        );
+      }
 
       const groupName = (key: string) => {
         if (key === "categories") return "the categories";

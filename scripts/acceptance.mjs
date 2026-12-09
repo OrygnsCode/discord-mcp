@@ -2943,7 +2943,46 @@ try {
   const clonedRole = await callTool("clone_role", { role: "omnitest-misc-role", new_name: "omnitest-misc-role-2" });
   expect(typeof clonedRole.data?.id === "string", "clone_role creates a copy");
 
-  await callTool("reorder_channels", { moves: [{ channel: pchan.data.id, position: 0 }] });
+  // reorder_channels, checked against Discord's own channel list: three
+  // moves, two into another category in one call (Discord takes one
+  // category change per request), then undone with Discord's exact
+  // positions compared with before.
+  {
+    const listNow = async () => (await (await fetch(`https://discord.com/api/v10/guilds/${guildId}/channels`, { headers: auth })).json());
+    const inOrder = (list, parent) =>
+      list.filter((c) => c.parent_id === parent).sort((a, b) => a.position - b.position || (BigInt(a.id) < BigInt(b.id) ? -1 : 1)).map((c) => c.id);
+    const snap = (list) => JSON.stringify(list.filter((c) => /^omnitest-ord-/.test(c.name)).map((c) => [c.id, c.parent_id ?? null, c.position]).sort());
+    const ordA = await callTool("create_channel", { name: "omnitest-ord-a", type: "category" });
+    const ordB = await callTool("create_channel", { name: "omnitest-ord-b", type: "category" });
+    const ids = [];
+    for (const name of ["omnitest-ord-1", "omnitest-ord-2", "omnitest-ord-3"]) {
+      ids.push((await callTool("create_channel", { name, category: ordA.data?.id })).data?.id);
+    }
+    const before = await listNow();
+    const moved = await callTool("reorder_channels", {
+      moves: [
+        { channel: ids[2], position: 0 },
+        { channel: ids[0], category: ordB.data?.id, position: 0 },
+        { channel: ids[1], category: ordB.data?.id, position: 0 },
+      ],
+    });
+    const after = await listNow();
+    expect(
+      !moved.isError && inOrder(after, ordB.data?.id).join() === [ids[1], ids[0]].join() && inOrder(after, ordA.data?.id).join() === ids[2],
+      `reorder_channels: two moves into another category in one call land in the order asked (${moved.summary})`
+    );
+    const undoPreview = await callTool("undo_change", { change_id: moved.data?.change_id });
+    const undone = await callTool("undo_change", { change_id: moved.data?.change_id, confirm_token: undoPreview.data?.confirm_token });
+    const steps = (undone.data?.changes ?? []).flatMap((c) => c.results ?? []);
+    expect(
+      steps.length > 0 && steps.every((s) => s.status === "done") && snap(await listNow()) === snap(before),
+      "reorder_channels: undo puts every channel back at Discord's exact positions"
+    );
+    for (const channel of [...ids, ordA.data?.id, ordB.data?.id]) {
+      const g = await callTool("delete_channel", { channel });
+      if (g.data?.confirm_token) await callTool("delete_channel", { channel, confirm_token: g.data.confirm_token });
+    }
+  }
 
   const bulkRoleGate = await callTool("bulk_update_roles", {
     action: "assign",

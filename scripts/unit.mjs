@@ -8897,6 +8897,17 @@ try {
     }
     if (p === `/guilds/${G}/emojis` && method === "POST") { const e = { id: String(990000000000000700n + BigInt(nextEmoji++)), name: opts.body.name, animated: false, ...(opts.body.roles ? { roles: opts.body.roles } : {}) }; emojis.push(e); return structuredClone(e); }
     if (p === `/guilds/${G}/roles` && method === "PATCH") return structuredClone(roles);
+    // The server's channel list: places and categories, one category change
+    // per request, as Discord takes them.
+    if (p === `/guilds/${G}/channels` && method === "PATCH") {
+      if (opts.body.filter((i) => "parent_id" in i).length > 1) throw new Error("Only one channel can have a parent_id modified at a time");
+      for (const i of opts.body) {
+        const c = channels.find((x) => x.id === i.id);
+        if (typeof i.position === "number") c.position = i.position;
+        if ("parent_id" in i) c.parent_id = i.parent_id;
+      }
+      return null;
+    }
     if ((m = p.match(/^\/channels\/(\d+)$/))) { const c = channels.find((x) => x.id === m[1]); if (method === "PATCH") Object.assign(c, opts.body); return structuredClone(c); }
     if ((m = p.match(/^\/channels\/(\d+)\/permissions\/(\d+)$/)) && (method === "PUT" || method === "DELETE")) {
       const c = channels.find((x) => x.id === m[1]);
@@ -11736,6 +11747,283 @@ try {
   const { SETUP_ERRORS } = await import("../dist/usageReport.js");
   const kinds = [failureKind(withCode("ENOTFOUND"), 22), failureKind(withCode("CERT_HAS_EXPIRED"), 22), failureKind(fileError, 22), failureKind(new InputFailure(1), 22), failureKind(1, 20), failureKind(1, 22)];
   check(JSON.stringify([...new Set(kinds)].sort()) === JSON.stringify([...SETUP_ERRORS].sort()), "wizard: every kind of failure it tells apart can be reported, and no other");
+}
+
+// --- channel order: reorder_channels and its undo, against a Discord that
+// keeps Discord's own rules for channel order, each seen live on 2026-12-09
+// as a bot without Administrator:
+//   - a position is kept exactly as sent; nothing else is renumbered;
+//   - a request that names a category for more than one channel is refused
+//     whole (400, code 40009), even when it names the one a channel is in;
+//   - the server's channel list (PATCH /guilds/{id}/channels) takes a new
+//     place for a channel the bot may not manage, but a channel's own
+//     settings (PATCH /channels/{id}) are refused there (403, 50013);
+//   - moving a channel into a category the bot may not manage is refused;
+//   - channels hidden from the bot are left out of its channel list.
+// Generated layouts and moves; what each should give comes from a small
+// model here, not from the planner under test.
+{
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { DiscordAPIError } = await import("@discordjs/rest");
+  const { getRestForToken } = await import("../dist/discord/client.js");
+  const { invalidateGuildCaches } = await import("../dist/discord/guildData.js");
+  const { registerStructureTools } = await import("../dist/tools/structure.js");
+  const { registerChangeTools } = await import("../dist/tools/changes.js");
+  const { reorderRequests } = await import("../dist/tools/categoryMove.js");
+  const savedDataDir = process.env.DISCORD_MCP_DATA_DIR;
+  process.env.DISCORD_MCP_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "dmcp-order-"));
+
+  // A small seeded random source, so a failure can be run again.
+  const seeded = (seed) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  // reorderRequests, on its own: generated sets of items.
+  {
+    const rnd = seeded(7);
+    let bad = 0;
+    for (let n = 0; n < 500; n++) {
+      const count = 1 + Math.floor(rnd() * 12);
+      const items = Array.from({ length: count }, (_, i) => {
+        const moved = rnd() < 0.4;
+        return { id: String(1000 + i), position: Math.floor(rnd() * 8), ...(moved ? { parent_id: rnd() < 0.2 ? null : String(50 + Math.floor(rnd() * 3)), lock_permissions: rnd() < 0.5 } : {}) };
+      });
+      const reqs = reorderRequests(items);
+      const moves = items.filter((i) => i.parent_id !== undefined);
+      const oneEach = reqs.every((r) => r.filter((i) => "parent_id" in i).length <= 1);
+      const everyMoveOnce = moves.every((m) => reqs.filter((r) => r.some((i) => i.id === m.id && "parent_id" in i && i.parent_id === m.parent_id && i.lock_permissions === m.lock_permissions)).length === 1);
+      const last = reqs[reqs.length - 1];
+      const positionsKept = items.every((it) => last.some((i) => i.id === it.id && i.position === it.position));
+      const single = moves.length <= 1 ? reqs.length === 1 && JSON.stringify(reqs[0]) === JSON.stringify(items) : reqs.length === moves.length + 1 && last.every((i) => !("parent_id" in i) && !("lock_permissions" in i));
+      if (!(oneEach && everyMoveOnce && positionsKept && single)) bad += 1;
+    }
+    check(bad === 0, `order: every request names a category for at most one channel, each move goes exactly once, and the last request sets every place (500 generated sets, ${bad} wrong)`);
+  }
+
+  const G = "960000000000000001";
+  const BOT = "960000000000000002";
+  const OWNER = "960000000000000003";
+  const BOTROLE = "960000000000000004";
+  const LOCKROLE = "960000000000000005";
+  const MANAGE = P.ManageChannels;
+  const VIEW = P.ViewChannel;
+  const TOKEN = "unit-order-fake-token";
+  const rest = getRestForToken(TOKEN);
+  let state;
+  let log;
+  const apiError = (status, code, message, method, url) =>
+    new DiscordAPIError({ code, message }, code, status, method, `https://discord.com/api/v10${url}`, { body: undefined, files: undefined });
+  // A channel the bot may not manage: its role denied Manage Channels there.
+  const lockedFor = (c) => (c.permission_overwrites ?? []).some((o) => o.id === BOTROLE && (BigInt(o.deny) & MANAGE) !== 0n);
+  const hiddenFor = (c) => (c.permission_overwrites ?? []).some((o) => o.id === G && (BigInt(o.deny) & VIEW) !== 0n);
+  function route(method, p0, body) {
+    const p = p0.replace("%40", "@");
+    log.push({ method, p, body: structuredClone(body) });
+    if (method === "GET" && p === "/users/@me") return { id: BOT, username: "bot" };
+    if (method === "GET" && p === "/users/@me/guilds") return [{ id: G, name: "Order test" }];
+    if (method === "GET" && p === `/guilds/${G}`) return { id: G, name: "Order test", owner_id: OWNER, features: [], system_channel_id: null, afk_channel_id: null, safety_alerts_channel_id: null, rules_channel_id: null, public_updates_channel_id: null };
+    if (method === "GET" && p === `/guilds/${G}/roles`) {
+      return [
+        { id: G, name: "@everyone", permissions: String(VIEW | P.SendMessages), position: 0, color: 0 },
+        { id: BOTROLE, name: "Bot", permissions: String(MANAGE | P.ManageRoles | VIEW | P.SendMessages), position: 5, managed: true, color: 0 },
+      ];
+    }
+    if (method === "GET" && p === `/guilds/${G}/members/${BOT}`) return { user: { id: BOT }, roles: [BOTROLE] };
+    if (method === "GET" && p === `/guilds/${G}/channels`) return structuredClone(state.filter((c) => !hiddenFor(c)));
+    if (method === "GET" && p.startsWith(`/guilds/${G}/roles/member-counts`)) throw apiError(404, 0, "404: Not Found", method, p);
+    if (method === "PATCH" && p === `/guilds/${G}/channels`) {
+      if (body.filter((i) => "parent_id" in i).length > 1) throw apiError(400, 40009, "Only one channel can have a parent_id modified at a time", method, p);
+      for (const i of body) {
+        if (i.parent_id && lockedFor(state.find((c) => c.id === i.parent_id))) throw apiError(403, 50013, "Missing Permissions", method, p);
+      }
+      for (const i of body) {
+        const c = state.find((x) => x.id === i.id);
+        if (!c) throw apiError(400, 50035, "Invalid Form Body", method, p);
+        if (typeof i.position === "number") c.position = i.position;
+        if ("parent_id" in i) {
+          c.parent_id = i.parent_id;
+          if (i.lock_permissions && i.parent_id) c.permission_overwrites = structuredClone(state.find((x) => x.id === i.parent_id).permission_overwrites ?? []);
+        }
+      }
+      return undefined;
+    }
+    let m = p.match(/^\/channels\/(\d+)$/);
+    if (m && method === "PATCH") {
+      const c = state.find((x) => x.id === m[1]);
+      if (!c) throw apiError(404, 10003, "Unknown Channel", method, p);
+      if (lockedFor(c)) throw apiError(403, 50013, "Missing Permissions", method, p);
+      Object.assign(c, body);
+      return structuredClone(c);
+    }
+    m = p.match(/^\/channels\/(\d+)\/permissions\/(\d+)$/);
+    if (m && (method === "PUT" || method === "DELETE")) {
+      const c = state.find((x) => x.id === m[1]);
+      c.permission_overwrites = (c.permission_overwrites ?? []).filter((o) => o.id !== m[2]);
+      if (method === "PUT") c.permission_overwrites.push({ id: m[2], type: body.type, allow: body.allow, deny: body.deny });
+      return undefined;
+    }
+    throw new Error(`fake Discord: no route for ${method} ${p}`);
+  }
+  rest.get = async (p) => route("GET", p);
+  rest.patch = async (p, opts = {}) => route("PATCH", p, opts.body);
+  rest.put = async (p, opts = {}) => route("PUT", p, opts.body);
+  rest.delete = async (p) => route("DELETE", p);
+  rest.post = async (p, opts = {}) => route("POST", p, opts.body);
+  const tools = {};
+  const fakeServer = { registerTool(name, def, cb) { tools[name] = { def, cb }; } };
+  const config = { bots: [{ name: "default", token: TOKEN, isDefault: true }], token: TOKEN, defaultGuild: G, toolsets: { groups: undefined, unknown: [] } };
+  registerStructureTools(fakeServer, config);
+  registerChangeTools(fakeServer, config);
+  const env = (r) => JSON.parse(r.content[0].text);
+  const call = async (name, args) => {
+    invalidateGuildCaches(G);
+    const res = await tools[name].cb(args);
+    return { ...env(res), isError: res.isError === true };
+  };
+
+  const VOICEISH = (t) => t === 2 || t === 13;
+  const keyOf = (c) => (c.type === 4 ? "categories" : `${c.parent_id ?? "top"}:${VOICEISH(c.type) ? "voice" : "text"}`);
+  const discordOrder = (list) => [...list].sort((a, b) => a.position - b.position || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+  const visibleGroups = (list) => {
+    const g = new Map();
+    for (const c of list.filter((c) => !hiddenFor(c))) g.set(keyOf(c), [...(g.get(keyOf(c)) ?? []), c]);
+    return new Map([...g].map(([k, v]) => [k, discordOrder(v).map((c) => c.id)]));
+  };
+  // The model: out of its group, into the new one at the place asked (last
+  // when past the end), among the channels the bot can see.
+  const model = (list, moves) => {
+    const byId = new Map(list.map((c) => [c.id, { ...c }]));
+    const groups = visibleGroups(list);
+    for (const mv of moves) {
+      const c = byId.get(mv.channel);
+      groups.set(keyOf(c), groups.get(keyOf(c)).filter((id) => id !== c.id));
+      if (mv.category !== undefined) c.parent_id = mv.category === "none" ? null : mv.category;
+      const into = groups.get(keyOf(c)) ?? [];
+      into.splice(Math.min(mv.position, into.length), 0, c.id);
+      groups.set(keyOf(c), into);
+    }
+    return groups;
+  };
+  const exact = (list) => JSON.stringify(list.map((c) => [c.id, c.parent_id ?? null, c.position, JSON.stringify([...(c.permission_overwrites ?? [])].sort((x, y) => x.id.localeCompare(y.id)))]).sort());
+
+  const rnd = seeded(20261209);
+  let trials = 0;
+  let orderWrong = [];
+  let refusedWrongly = [];
+  let undoWrong = [];
+  let partials = 0;
+  let partialWrong = [];
+  let manyMoves = 0;
+  let compared = 0;
+  for (let t = 0; t < 320; t++) {
+    // A layout: up to four categories (one may be closed to the bot), text,
+    // voice, forum and stage channels, some at the top level, some hidden,
+    // some the bot may not manage; positions as Discord hands them out
+    // (counting up), with some ties.
+    let next = 960000000000001000n;
+    const id = () => String(next++);
+    state = [];
+    const cats = [];
+    const nCats = 2 + Math.floor(rnd() * 3);
+    let pos = 1;
+    for (let i = 0; i < nCats; i++) {
+      const locked = i === nCats - 1 && rnd() < 0.5;
+      const cat = { id: id(), name: `cat${i}`, type: 4, parent_id: null, position: pos++, permission_overwrites: locked ? [{ id: BOTROLE, type: 0, allow: "0", deny: String(MANAGE) }] : [] };
+      cats.push(cat);
+      state.push(cat);
+    }
+    const homes = [null, ...cats.filter((c) => !lockedFor(c)).map((c) => c.id)];
+    const nCh = 4 + Math.floor(rnd() * 10);
+    for (let i = 0; i < nCh; i++) {
+      const type = [0, 0, 0, 2, 2, 15, 13, 5][Math.floor(rnd() * 8)];
+      const parent = homes[Math.floor(rnd() * homes.length)];
+      const ow = [];
+      if (rnd() < 0.15) ow.push({ id: G, type: 0, allow: "0", deny: String(VIEW) });
+      if (rnd() < 0.15) ow.push({ id: BOTROLE, type: 0, allow: "0", deny: String(MANAGE) });
+      state.push({ id: id(), name: `ch${i}`, type, parent_id: parent, position: rnd() < 0.2 ? Math.max(0, pos - 1) : pos++, permission_overwrites: ow });
+    }
+    const start = structuredClone(state);
+    // Moves the bot can make: channels it can see, into a category or the
+    // top level or within their own; categories among themselves.
+    const visible = state.filter((c) => !hiddenFor(c));
+    const movable = visible.filter((c) => c.type !== 4 && !lockedFor(c));
+    const nMoves = 1 + Math.floor(rnd() * 4);
+    const moves = [];
+    const used = new Set();
+    for (let i = 0; i < nMoves; i++) {
+      if (rnd() < 0.2) {
+        const cat = cats[Math.floor(rnd() * cats.length)];
+        if (used.has(cat.id) || hiddenFor(cat)) continue;
+        used.add(cat.id);
+        moves.push({ channel: cat.id, position: Math.floor(rnd() * (cats.length + 1)) });
+        continue;
+      }
+      const c = movable[Math.floor(rnd() * movable.length)];
+      if (!c || used.has(c.id)) continue;
+      used.add(c.id);
+      const r = rnd();
+      const target = r < 0.45 ? undefined : r < 0.55 ? "none" : cats[Math.floor(rnd() * cats.length)].id;
+      moves.push({ channel: c.id, position: Math.floor(rnd() * 7), ...(target !== undefined ? { category: target } : {}) });
+    }
+    if (moves.length === 0) continue;
+    trials += 1;
+    log = [];
+    const intoLocked = moves.some((mv) => mv.category && mv.category !== "none" && lockedFor(state.find((c) => c.id === mv.category)));
+    const crossing = moves.filter((mv) => mv.category !== undefined && (mv.category === "none" ? null : mv.category) !== (start.find((c) => c.id === mv.channel).parent_id ?? null));
+    if (crossing.length >= 2) manyMoves += 1;
+    const want = model(start, moves);
+    const r = await call("reorder_channels", { moves });
+    const seen40009 = log.some((l) => l.method === "PATCH" && l.p === `/guilds/${G}/channels` && l.body.filter((i) => "parent_id" in i).length > 1);
+    if (seen40009) refusedWrongly.push(`trial ${t}: a request named a category for more than one channel`);
+    if (intoLocked) {
+      // Refused when Discord reaches that move; what went before is said,
+      // and recorded so undo puts it back.
+      const okRequests = log.filter((l) => l.method === "PATCH" && l.p === `/guilds/${G}/channels`).length - 1;
+      if (okRequests >= 1 && !r.data?.change_id) {
+        partialWrong.push(`trial ${t}: ${okRequests} request(s) went through, but nothing was recorded to undo them`);
+      } else if (r.data?.change_id) {
+        partials += 1;
+        if (!/^Moved \d+ of \d+ channel\(s\) into their new categories/.test(r.summary) || okRequests < 1) partialWrong.push(`trial ${t}: ${r.summary.slice(0, 160)}`);
+      } else if (!/50013|permission/i.test(r.summary)) {
+        partialWrong.push(`trial ${t}: refused without saying why: ${r.summary.slice(0, 160)}`);
+      }
+    } else if (r.isError) {
+      refusedWrongly.push(`trial ${t}: ${r.summary.slice(0, 200)}`);
+    } else {
+      compared += 1;
+      const got = visibleGroups(state);
+      for (const [k, ids] of want) {
+        if (JSON.stringify(got.get(k) ?? []) !== JSON.stringify(ids)) orderWrong.push(`trial ${t} ${k}: want ${ids.join(",")} got ${(got.get(k) ?? []).join(",")}`);
+      }
+    }
+    // Undo, previewed and then run; everything back exactly, hidden
+    // channels and the ones the bot may not manage included.
+    const changeId = r.data?.change_id;
+    if (!changeId) {
+      if (!intoLocked && r.summary !== "Every channel is already where it was asked to go. Nothing was changed.") undoWrong.push(`trial ${t}: no change_id: ${r.summary.slice(0, 120)}`);
+      continue;
+    }
+    const preview = await call("undo_change", { change_id: changeId });
+    const done = await call("undo_change", { change_id: changeId, confirm_token: preview.data?.confirm_token });
+    const steps = (done.data?.changes ?? []).flatMap((c) => c.results);
+    const notDone = steps.filter((s) => s.status !== "done");
+    if (notDone.length || (done.warnings ?? []).length || exact(state) !== exact(start)) {
+      undoWrong.push(`trial ${t}: ${notDone.map((s) => `${s.name} ${s.status}: ${s.what.join(" ")}`).join("; ")} ${(done.warnings ?? []).join(" ")} ${exact(state) === exact(start) ? "" : "(not back exactly)"}`);
+    }
+  }
+  check(trials >= 250 && compared >= 200 && manyMoves >= 35 && partials >= 6, `order: the generated trials cover what matters (${trials} trials, ${compared} reorders compared with the model, ${manyMoves} with two or more moves into other categories, ${partials} stopped by a closed category)`);
+  check(refusedWrongly.length === 0, `order: no request breaks Discord's one-category-change rule, and no allowed reorder is refused (${refusedWrongly.slice(0, 3).join(" | ")})`);
+  check(orderWrong.length === 0, `order: every reorder leaves Discord in the order asked, among the channels the bot can see (${orderWrong.length} wrong: ${orderWrong.slice(0, 3).join(" | ")})`);
+  check(partialWrong.length === 0, `order: a move refused partway says what moved and records it (${partialWrong.slice(0, 3).join(" | ")})`);
+  check(undoWrong.length === 0, `order: undo puts every channel back exactly, the ones the bot may not manage and the hidden ones too (${undoWrong.length} wrong: ${undoWrong.slice(0, 3).join(" | ")})`);
+
+  if (savedDataDir === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
+  else process.env.DISCORD_MCP_DATA_DIR = savedDataDir;
 }
 
 if (failures > 0) {

@@ -844,9 +844,26 @@ export async function executeUndo(
             await rest.patch(Routes.guildRole(guildId, action.id), { body: fields, reason });
             putRole({ ...(live.roles.find((r) => r.id === action.id) as RoleLite), ...fields } as RoleLite);
           } else {
-            await rest.patch(Routes.channel(action.id), { body: fields, reason });
+            // A channel's place and category go back through the server's
+            // channel list, the way reorder_channels set them: that needs
+            // Manage Channels in the server, while the channel's own
+            // settings need it on the channel, which an override can deny
+            // the bot (seen live 2026-12-09: the reorder went through, and
+            // putting it back was refused). Discord changes one channel's
+            // category per request, so each goes alone.
+            const { position, parent_id, ...settings } = fields;
+            const place = {
+              ...(typeof position === "number" ? { position } : {}),
+              ...(parent_id !== undefined ? { parent_id } : {}),
+            };
+            if (Object.keys(place).length > 0) {
+              await rest.patch(Routes.guildChannels(guildId), { body: [{ id: action.id, ...place }], reason });
+            }
+            if (Object.keys(settings).length > 0) {
+              await rest.patch(Routes.channel(action.id), { body: settings, reason });
+            }
             const c = existingChannels.get(action.id);
-            if (c) putChannel({ ...c, ...fields } as GuildChannelLite);
+            if (c) putChannel({ ...c, ...settings, ...place } as GuildChannelLite);
           }
         }
         let rolesGone = 0;
