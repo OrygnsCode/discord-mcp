@@ -3,6 +3,37 @@
 
 import { normalize, rankCandidates, resolveOne } from "../dist/discord/resolve.js";
 
+// Discord gives some lists in no fixed order: a channel's permission settings
+// and a server's features come differently from one read to the next (measured
+// 2026-12-14: six settings already move, sixteen move nearly every time). A
+// fake Discord that always answers in the same order hides every comparison
+// that relies on it, so whatever fake a test puts in place of a client's get,
+// its answers have each of those lists moved along, one further every time.
+{
+  const { REST } = await import("@discordjs/rest");
+  const real = REST.prototype.get;
+  const ANY_ORDER = new Set(["permission_overwrites", "features"]);
+  let lists = 0;
+  const moved = (v, key) => {
+    if (Array.isArray(v)) {
+      const list = v.map((x) => moved(x));
+      if (!ANY_ORDER.has(key) || list.length < 2) return list;
+      const by = (lists += 1) % list.length;
+      return [...list.slice(by), ...list.slice(0, by)];
+    }
+    if (v && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, moved(x, k)]));
+    return v;
+  };
+  Object.defineProperty(REST.prototype, "get", {
+    configurable: true,
+    get: () => real,
+    set(fake) {
+      Object.defineProperty(this, "get", { configurable: true, writable: true, value: async (...args) => { return moved(await fake.apply(this, args)); } });
+    },
+  });
+}
+
+
 // Nothing here may run as a real bot. Importing config.js reads the .env
 // next to package.json, which on a developer's machine can hold a live
 // token; an empty value set first is kept, since dotenv never replaces a
