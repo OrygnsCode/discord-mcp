@@ -5,6 +5,21 @@ The format follows Keep a Changelog, and the project follows semantic
 versioning. Version 1.0.0 marked the public launch; releases since follow
 semver.
 
+## 2.3.2 (2026-12-14)
+
+### Fixed
+
+- Build plans that change who can see a channel no longer stop with "the
+  server changed" when nothing did. When something really did change, the
+  message names it.
+- get_welcome_screen says when a Community server has no welcome screen
+  yet, and update_welcome_screen can make the first one.
+
+### Changed
+
+- Every tool now tells the AI app whether it can delete or overwrite
+  things.
+
 ## 2.3.1 (2026-12-09)
 
 ### Fixed

@@ -1,6 +1,6 @@
 {
   "name": "@orygn/discord-mcp",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "Discord server management MCP for AI agents: chat, moderation, admin, and full server building. Formerly Omnicord.",
   "type": "module",
   "license": "Apache-2.0",
@@ -71,8 +71,7 @@
   },
   "mcpName": "io.github.OrygnsCode/discord-mcp",
   "releaseHighlights": [
-    "Moving several channels into other categories in one go works",
-    "Making a channel private keeps the bot's own access",
-    "Onboarding follows Discord's limits, and options can have emoji"
+    "Build plans that change who can see a channel no longer stop with \"the server changed\" when nothing did",
+    "update_welcome_screen can make a server's first welcome screen"
   ]
 }
