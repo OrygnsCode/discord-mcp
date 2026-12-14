@@ -417,6 +417,9 @@ badge above shows the current version. The version in `package.json`
 flows everywhere automatically: the MCP server identity, the health
 endpoint, and the wizard.
 
+Related: [PaSympa/discord-mcp](https://github.com/PaSympa/discord-mcp),
+another Discord MCP server.
+
 discord-mcp is an independent project and is not affiliated with,
 endorsed by, or sponsored by Discord.
 
