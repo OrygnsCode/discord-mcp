@@ -211,6 +211,8 @@ async function callTool(name, args = {}) {
 // system messages channel back where it was, through the REST API alone so
 // it does not depend on whatever broke.
 let systemChannelAtStart;
+// Whether the server was a Community server when the run began.
+let communityAtStart;
 async function crashCleanup() {
   const headers = { Authorization: `Bot ${token}`, "Content-Type": "application/json", "X-Audit-Log-Reason": "discord-mcp acceptance cleanup" };
   const call = async (method, path, body) => {
@@ -223,6 +225,17 @@ async function crashCleanup() {
     return null;
   };
   try {
+    // Onboarding and the welcome screen emptied, then Community off again if
+    // the run turned it on: each only works in that order, and the rules
+    // and updates channels cannot be deleted while Community is on.
+    await call("PUT", `/guilds/${guildId}/onboarding`, { enabled: false, prompts: [], default_channel_ids: [] });
+    await call("PATCH", `/guilds/${guildId}/welcome-screen`, { enabled: false, welcome_channels: [], description: null });
+    if (communityAtStart === false) {
+      const g = await call("GET", `/guilds/${guildId}`);
+      if (g?.features?.includes("COMMUNITY")) {
+        await call("PATCH", `/guilds/${guildId}`, { features: g.features.filter((f) => f !== "COMMUNITY") });
+      }
+    }
     const channels = (await call("GET", `/guilds/${guildId}/channels`)) ?? [];
     for (const c of channels.filter((x) => /^omnitest/i.test(x.name ?? "")).sort((a, b) => (a.type === 4) - (b.type === 4))) {
       await call("DELETE", `/channels/${c.id}`);
@@ -577,7 +590,9 @@ try {
     }
     throw new Error(`still rate limited on ${path}`);
   };
-  systemChannelAtStart =(await (await fetch(`https://discord.com/api/v10/guilds/${guildId}`, { headers: auth })).json()).system_channel_id ?? null;
+  const guildAtStart = await (await fetch(`https://discord.com/api/v10/guilds/${guildId}`, { headers: auth })).json();
+  systemChannelAtStart = guildAtStart.system_channel_id ?? null;
+  communityAtStart = (guildAtStart.features ?? []).includes("COMMUNITY");
 
   // Execute a real build, verify the overwrites Discord stored,
   // prove idempotent re-runs, then remove everything.
@@ -1753,9 +1768,23 @@ try {
     await callTool("delete_soundboard_sound", { sound: "omnitest-sound", confirm_token: soundAgain.data?.confirm_token });
   }
 
-  // Put the server back: welcome screen off, Community off, then sweep
-  // the channels and role this section created.
-  await callTool("update_welcome_screen", { enabled: false });
+  // Put the server back as a fresh one is: onboarding and the welcome
+  // screen emptied, not only switched off (Discord keeps their questions,
+  // cards and default channels, which would point at the channels this
+  // section deletes, and changes them only while Community is on), then
+  // Community off, then sweep the channels and roles this section created.
+  const onbEmpty = await callTool("update_onboarding", { enabled: false, prompts: [], default_channels: [] });
+  const welcomeEmpty = await callTool("update_welcome_screen", { enabled: false, description: "", channels: [] });
+  const onbNow = await discordGet(`/guilds/${guildId}/onboarding`);
+  const welcomeNow = await discordGet(`/guilds/${guildId}/welcome-screen`);
+  expect(
+    !onbEmpty.isError && onbNow.enabled === false && (onbNow.prompts ?? []).length === 0 && (onbNow.default_channel_ids ?? []).length === 0,
+    "onboarding is emptied, not only switched off"
+  );
+  expect(
+    !welcomeEmpty.isError && (welcomeNow.welcome_channels ?? []).length === 0 && !welcomeNow.description,
+    "the welcome screen is emptied too"
+  );
   // Turning Community off takes down what depends on it, so it asks first.
   const communityOffPreview = await callTool("update_server", { community: false });
   expect(
