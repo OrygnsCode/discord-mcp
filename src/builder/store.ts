@@ -84,6 +84,16 @@ export function hashSteps(steps: PlanStep[]): string {
   return createHash("sha256").update(JSON.stringify(canonical(steps))).digest("hex");
 }
 
+// The items whose steps are not the same in both lists, by the name shown,
+// for saying what moved since a plan was made.
+export function changedItems(before: PlanStep[], now: PlanStep[]): string[] {
+  const digest = (steps: PlanStep[]) =>
+    new Map(steps.map((s) => [`${s.action.replace(/^[a-z]+_/, "")}:${s.id ?? s.exists?.id ?? s.name}`, { name: String(s.name), hash: hashSteps([{ ...s, order: 0 }]) }]));
+  const a = digest(before);
+  const b = digest(now);
+  return [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k)?.hash !== b.get(k)?.hash).map((k) => (b.get(k) ?? a.get(k))!.name);
+}
+
 function sweep(now: number): void {
   const dir = storeDir();
   if (!existsSync(dir)) return;

@@ -69,6 +69,9 @@ function templateDigest(t: APITemplate) {
   };
 }
 
+// Discord's answer when a server has no welcome screen.
+const NO_WELCOME_SCREEN = 10069;
+
 // Welcome screens only exist on Community servers. Discord answers 403 or
 // 404 both when the server is not one and when the bot may not manage it,
 // so the server's features decide which to say.
@@ -90,6 +93,11 @@ async function welcomeScreenProblem(rest: import("@discordjs/rest").REST, guildI
       "The bot needs the Manage Server permission for it.",
     { error_kind: "permission", discord_error: { code: err.code, status: err.status } }
   );
+}
+
+// Whether that answer is the one for a server that is not a Community server.
+function needsCommunity(problem: ReturnType<typeof fail>): boolean {
+  return JSON.parse((problem.content[0] as { text: string }).text).data?.error_kind === "community_required";
 }
 
 // The channel types a welcome card can point to.
@@ -863,12 +871,19 @@ export function registerSettingsTools(
         // No welcome screen because the server is not a Community server is
         // the answer, not a failure: said as one, so an AI does not try
         // again.
-        if (problem && JSON.parse((problem.content[0] as { text: string }).text).data?.error_kind === "community_required") {
+        if (problem && needsCommunity(problem)) {
           return ok(
             "This server has no welcome screen: Discord shows one only on Community servers, and this one is not. " +
               "update_server with community true (and a rules and an updates channel) turns Community on.",
             { welcome_screen: null, community: false }
           );
+        }
+        // A Community server that never set one up.
+        if (problem && err instanceof DiscordAPIError && err.code === NO_WELCOME_SCREEN) {
+          const mayManage = ((await botPermissions(rest, guildId)) & (P.ManageGuild | P.Administrator)) !== 0n;
+          if (mayManage) {
+            return ok("This server has no welcome screen yet. update_welcome_screen makes one.", { welcome_screen: null, community: true });
+          }
         }
         if (problem) return problem;
         throw err;
@@ -918,8 +933,11 @@ export function registerSettingsTools(
         before = (await rest.get(Routes.guildWelcomeScreen(guildId))) as APIGuildWelcomeScreen;
       } catch (err) {
         const problem = await welcomeScreenProblem(rest, guildId, err);
-        if (problem) return problem;
-        throw err;
+        const none = err instanceof DiscordAPIError && err.code === NO_WELCOME_SCREEN;
+        if (problem && !(none && !needsCommunity(problem))) return problem;
+        if (!problem) throw err;
+        // A Community server with no welcome screen yet: this makes its first.
+        before = { description: null, welcome_channels: [] };
       }
       const emojiBefore = new Map(before.welcome_channels.map((c) => [c.channel_id, { emoji_id: c.emoji_id ?? null, emoji_name: c.emoji_name ?? null }]));
 

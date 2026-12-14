@@ -391,6 +391,9 @@ check(normalizedChannelName("My Cool Chat", "text") === "my-cool-chat", "text ch
   // because Discord held back the member count.
   const { hashSteps } = await import("../dist/builder/store.js");
   const del = (loses0, risk) => [{ order: 1, action: "delete_role", name: "Old", id: "1", details: { loses: [loses0, "its permission settings in 2 channels"] }, ...(risk ? { risks: [risk] } : {}) }];
+  const { changedItems } = await import("../dist/builder/store.js");
+  const step = (order, name, topic) => ({ order, action: "update_channel", name, id: `5${name}`, details: { apply: { topic } } });
+  check(changedItems([step(1, "a", "x"), step(2, "b", "x"), step(3, "c", "x")], [step(1, "b", "x"), step(2, "c", "y")]).join() === "a,c", "plan: what moved since is named, and an item that only got another step number is not");
   const h3 = hashSteps(del("the role, from 3 members", "removed from 3 members"));
   check(h3 === hashSteps(del("the role, from 4 members", "removed from 4 members")) && h3 === hashSteps(del("the role, from everyone who has it (the member count could not be read)", "removed from everyone who has it")) && h3 === hashSteps(del("the role (nobody has it)")), "plans: a deleted role's member count does not count as the server changing");
   check(h3 !== hashSteps(del("the role, from 3 members").map((s) => ({ ...s, details: { loses: ["the role, from 3 members", "its permission settings in 5 channels"] } }))) && h3 !== hashSteps(del("the role, from 3 members").map((s) => ({ ...s, name: "Other", id: "2" }))), "plans: what the step does still counts");
@@ -6143,16 +6146,36 @@ try {
   ];
   const channels = [{ id: STAGE, name: "Town Stage", type: 13, position: 0, permission_overwrites: [] }];
   let failChannelNamed;
+  // Discord gives a channel's permission settings in no fixed order: with
+  // six of them two reads already differ now and then, with sixteen nearly
+  // always (measured 2026-12-14).
+  let turns = 0;
+  const anyOrder = (list) => list.map((c) => {
+    const o = c.permission_overwrites ?? [];
+    const by = o.length ? (turns += 1) % o.length : 0;
+    return { ...c, permission_overwrites: [...o.slice(by), ...o.slice(0, by)] };
+  });
   const { DiscordAPIError: DiscordAPIErrorClass } = await import("@discordjs/rest");
   function route(method, rawPath, opts = {}) {
     const p = rawPath.replace("%40me", "@me");
     let m;
     if (method !== "GET") writes.push({ method, path: p, body: opts.body });
+    if (method === "PATCH" && (m = p.match(/^\/channels\/(\d+)$/))) return structuredClone(Object.assign(channels.find((c) => c.id === m[1]), opts.body));
+    if (method === "PUT" && (m = p.match(/^\/channels\/(\d+)\/permissions\/(\d+)$/))) {
+      const c = channels.find((x) => x.id === m[1]);
+      c.permission_overwrites = [...c.permission_overwrites.filter((o) => o.id !== m[2]), { id: m[2], ...opts.body }];
+      return undefined;
+    }
+    if (method === "DELETE" && (m = p.match(/^\/channels\/(\d+)\/permissions\/(\d+)$/))) {
+      const c = channels.find((x) => x.id === m[1]);
+      c.permission_overwrites = c.permission_overwrites.filter((o) => o.id !== m[2]);
+      return undefined;
+    }
     if (p === "/users/@me/guilds") return [{ id: G, name: "Stage Fake" }];
     if (p === "/users/@me") return { id: BOT, username: "bot", bot: true };
     if (p === `/guilds/${G}`) return { id: G, name: "Stage Fake", owner_id: OWNER, features: [], premium_tier: 0 };
     if (p === `/guilds/${G}/roles`) return structuredClone(roles);
-    if (p === `/guilds/${G}/channels` && method === "GET") return structuredClone(channels);
+    if (p === `/guilds/${G}/channels` && method === "GET") return anyOrder(structuredClone(channels));
     if (p === `/guilds/${G}/channels` && method === "POST") {
       if (opts.body?.name === failChannelNamed) throw new DiscordAPIErrorClass({ code: 50013, message: "Missing Permissions" }, 50013, 403, method, `https://discord.com/api/v10${p}`, { body: undefined, files: undefined });
       const c = { id: `9600000000000009${String(channels.length).padStart(2, "0")}`, type: 0, position: channels.length, permission_overwrites: [], ...opts.body };
@@ -6246,6 +6269,20 @@ try {
   channels.push({ id: "960000000000000777", name: "audit-log", type: 0, position: 9, permission_overwrites: [] });
   r = await call("execute_build_plan", { plan_id: stale });
   check(r.isError && /server changed since plan/.test(r.summary) && !writes.some((w) => w.method === "POST"), `execute_build_plan: it is refused when the server no longer matches what was reviewed (${r.summary})`);
+  check(r.summary.includes('"audit-log"') && !r.summary.includes('"audit-two"') && r.data?.reason === "server_changed", `execute_build_plan: and says which item is not as it was (${r.summary})`);
+  // The same settings in another order are not a change: a plan that opens
+  // or closes a channel several roles can see ran into this every time.
+  const many = Array.from({ length: 6 }, (_, i) => ({ id: `96000000000000011${i}`, name: `Team ${i}`, permissions: "0", position: 2 + i }));
+  roles.push(...many);
+  channels.push({ id: "960000000000000778", name: "teams-only", type: 0, position: 10, permission_overwrites: [{ id: G, type: 0, allow: "0", deny: String(P.ViewChannel) }, ...many.map((x) => ({ id: x.id, type: 0, allow: String(P.ViewChannel), deny: "0" }))] });
+  for (let i = 0; i < 8; i++) {
+    channels.find((c) => c.name === "teams-only").permission_overwrites = [{ id: G, type: 0, allow: "0", deny: String(P.ViewChannel) }, ...many.map((x) => ({ id: x.id, type: 0, allow: String(P.ViewChannel), deny: "0" }))];
+    r = await call("plan_server_build", { update_existing: true, blueprint: { channels: [{ name: "teams-only", private_to: ["Team 0"] }] } });
+    const before = r.data?.steps?.[0]?.changes?.[0]?.before;
+    const first = await call("execute_build_plan", { plan_id: r.data?.plan_id });
+    if (i === 0) check(JSON.stringify(before) === JSON.stringify(many.map((x) => x.name)), `plan_server_build: who can see a channel is listed in a fixed order (${JSON.stringify(before)})`);
+    check(!/server changed since plan/.test(first.summary) && !first.isError, `execute_build_plan: a plan runs though Discord gave the permission settings in another order (${first.summary})`);
+  }
   process.env.DISCORD_MCP_SAFE_MODE = "false";
   r = await call("execute_build_plan", { blueprint: { channels: [{ name: "open", permissions: [{ role: "@everyone", allow: ["mention_everyone"] }] }] } });
   check(!r.isError && writes.some((w) => w.method === "POST" && w.body.name === "open"), "execute_build_plan: with safe mode off nothing is held back");
@@ -12412,6 +12449,7 @@ try {
     return null;
   }
   let nextId = 970000000000900000n;
+  let welcome = { description: "hi", welcome_channels: [] };
   function route(method, p0, body) {
     const p = p0.replace("%40", "@");
     log.push({ method, p, body: structuredClone(body) });
@@ -12419,8 +12457,12 @@ try {
     if (method === "GET" && p === "/users/@me/guilds") return [{ id: G, name: "Onboarding test" }];
     if (method === "GET" && p === `/guilds/${G}`) return { id: G, name: "Onboarding test", owner_id: "970000000000000099", features: communityOn ? ["COMMUNITY"] : [] };
     if (method === "GET" && p === `/guilds/${G}/welcome-screen`) {
-      if (!communityOn) throw new DiscordAPIError({ code: 10069, message: "Unknown Welcome Screen" }, 10069, 404, method, `https://discord.com/api/v10${p}`, { body: undefined, files: undefined });
-      return { description: "hi", welcome_channels: [] };
+      if (!communityOn || !welcome) throw new DiscordAPIError({ code: 10069, message: "Unknown Welcome Screen" }, 10069, 404, method, `https://discord.com/api/v10${p}`, { body: undefined, files: undefined });
+      return structuredClone(welcome);
+    }
+    if (method === "PATCH" && p === `/guilds/${G}/welcome-screen`) {
+      welcome = { description: null, welcome_channels: [], ...welcome, ...body };
+      return structuredClone(welcome);
     }
     if (method === "GET" && p === `/guilds/${G}/roles`) {
       return [
@@ -12616,6 +12658,12 @@ try {
   const wsu = await call("update_welcome_screen", { description: "hello" });
   check(wsu.isError && wsu.data?.error_kind === "community_required", `welcome screen: changing it there is still refused, saying why (${wsu.summary})`);
   communityOn = true;
+  // A Community server that never had one: Discord answers the same 404.
+  welcome = undefined;
+  const none = await call("get_welcome_screen", {});
+  check(!none.isError && none.data?.welcome_screen === null && none.data?.community === true && !/Manage Server/.test(none.summary), `welcome screen: a Community server without one is told so, not that the bot lacks a permission (${none.summary})`);
+  const firstOne = await call("update_welcome_screen", { description: "hello" });
+  check(!firstOne.isError && welcome?.description === "hello", `welcome screen: and its first one can be made (${firstOne.summary})`);
 
   if (savedDataDir === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
   else process.env.DISCORD_MCP_DATA_DIR = savedDataDir;

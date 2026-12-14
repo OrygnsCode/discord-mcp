@@ -26,6 +26,7 @@ import {
   consumePlan,
   recordPlanRun,
   getPlan,
+  changedItems,
   hashSteps,
   planTtlMinutes,
   stagePlan,
@@ -515,11 +516,14 @@ export function registerBuilderTools(
       }
       if (plan && changesExisting) {
         if (hashSteps(validated.steps) !== plan.stepsHash) {
+          const moved = [...new Set(changedItems(plan.steps, validated.steps))];
+          const named = moved.slice(0, 5).map((name) => quoted(name)).join(", ") + (moved.length > 5 ? `, and ${moved.length - 5} more` : "");
           return fail(
             `The server changed since plan ${plan.planId} was made, so it no ` +
-              "longer does exactly what was approved. Nothing was built. Plan " +
-              "again and review the new steps.",
-            { planned_steps: plan.steps.length, steps_now: validated.steps.length }
+              "longer does exactly what was approved. Nothing was built. " +
+              (moved.length > 0 ? `Not as it was: ${named}. ` : "") +
+              "Plan again and review the new steps.",
+            { reason: "server_changed", planned_steps: plan.steps.length, steps_now: validated.steps.length }
           );
         }
         // The plan was the preview. When the app can show a dialog, the user

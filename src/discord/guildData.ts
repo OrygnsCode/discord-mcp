@@ -61,6 +61,11 @@ function fresh<T>(entry: CacheEntry<T> | undefined): T | undefined {
 // "fresh" is for callers that go by a channel's last_message_id, which
 // changes with every message while the cached list stands still: asked
 // that way the list is read again, and the cache takes the new copy.
+//
+// Discord gives a channel's permission settings in no fixed order, a new one
+// on nearly every read once there are a dozen or so. They are put in order
+// of id here, so two reads of an unchanged server are the same: a build plan
+// was refused as "the server changed" over the order alone.
 export async function getChannels(
   rest: REST,
   guildId: string,
@@ -71,6 +76,7 @@ export async function getChannels(
   const value = (await rest.get(
     Routes.guildChannels(guildId)
   )) as GuildChannelLite[];
+  for (const c of value) c.permission_overwrites?.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   let perBot = channelCache.get(guildId);
   if (!perBot) {
     perBot = new Map();
