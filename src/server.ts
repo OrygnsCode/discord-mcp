@@ -127,8 +127,10 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
 // The hints every tool carries for the apps that show or gate them, set
 // the same way for all of them (MCP's meanings):
 // - destructiveHint: true for a tool that changes something already there
-//   (overwrites, removes, reorders, ends), false for one that only adds;
-//   an explicit true in the tool's own definition always stands.
+//   (overwrites, removes, reorders, ends), false for one that only adds or
+//   only reads; an explicit true in the tool's own definition always stands.
+//   Said on read-only tools too, though MCP gives it no meaning there:
+//   OpenAI's directory asks for all three hints as booleans on every tool.
 // - openWorldHint: true for a tool that reaches Discord, false for one that
 //   only works with what this install keeps locally.
 // - idempotentHint: true where calling again with the same arguments
@@ -168,6 +170,8 @@ export function withAnnotations<D>(name: string, def: D): D {
       if (SAME_AGAIN.test(name)) a.idempotentHint = true;
       else if (ADDS_AGAIN.test(name)) a.idempotentHint = false;
     }
+  } else if (a.destructiveHint === undefined) {
+    a.destructiveHint = false;
   }
   if (a.openWorldHint === undefined) a.openWorldHint = !LOCAL_ONLY_TOOLS.has(name);
   return { ...(def as object), annotations: a } as D;

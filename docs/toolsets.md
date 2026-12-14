@@ -3,7 +3,7 @@
 discord-mcp ships 167 tools. Every one of them is described to your AI client
 before you type anything, which costs context on every request and gives the
 model more options to choose between than most sessions need. The full set is
-about 222 KB of JSON, roughly 55,000 tokens.
+about 224 KB of JSON, roughly 56,000 tokens.
 
 `DISCORD_MCP_TOOLS` narrows that to the groups you actually use.
 
@@ -47,15 +47,15 @@ selected, minus the payload of `core` alone.
 
 | Group | Tools | Size | What it covers |
 |---|---|---|---|
-| `core` | 15 | 12.2 KB | Always on. Diagnostics, setup check, server and channel and role listings, message and member search, `find`, `catch_up`. |
-| `messaging` | 21 | 33.0 KB | Sending (with files), editing, replies, DMs, reactions, polls, pins, scheduled messages. |
-| `moderation` | 17 | 20.3 KB | Bans, kicks, timeouts, prune, the audit log, raid actions, AutoMod rules. |
-| `structure` | 29 | 40.6 KB | Channels, roles, and permission overwrites, including locking, cloning, and archiving, undoing any recorded change, and the security review with its who-can-reach views. |
-| `builder` | 11 | 32.8 KB | Planning a server from a brief or a template link, editing an existing one, executing plans, blueprints and diffs. |
+| `core` | 15 | 12.5 KB | Always on. Diagnostics, setup check, server and channel and role listings, message and member search, `find`, `catch_up`. |
+| `messaging` | 21 | 33.1 KB | Sending (with files), editing, replies, DMs, reactions, polls, pins, scheduled messages. |
+| `moderation` | 17 | 20.4 KB | Bans, kicks, timeouts, prune, the audit log, raid actions, AutoMod rules. |
+| `structure` | 29 | 40.7 KB | Channels, roles, and permission overwrites, including locking, cloning, and archiving, undoing any recorded change, and the security review with its who-can-reach views. |
+| `builder` | 11 | 33.0 KB | Planning a server from a brief or a template link, editing an existing one, executing plans, blueprints and diffs. |
 | `threads` | 8 | 6.7 KB | Threads and their members. |
 | `forums` | 8 | 10.3 KB | Forum posts, replies, and tags. |
-| `community` | 31 | 30.7 KB | Invites, webhooks, events, stages, emojis, stickers, soundboard. |
-| `server` | 23 | 28.0 KB | Server settings, widget, welcome screen, rules screening, onboarding, templates, the bot's presence and profile, leaving a server, slash commands. |
+| `community` | 31 | 31.0 KB | Invites, webhooks, events, stages, emojis, stickers, soundboard. |
+| `server` | 23 | 28.2 KB | Server settings, widget, welcome screen, rules screening, onboarding, templates, the bot's presence and profile, leaving a server, slash commands. |
 | `realtime` | 4 | 2.9 KB | Live gateway event subscriptions. |
 
 ## What it saves
@@ -65,14 +65,14 @@ bytes each:
 
 | Setting | Tools | Payload | Tokens | Saved |
 |---|---|---|---|---|
-| unset (everything) | 167 | 222,759 B | ~55,700 | |
-| `core` only | 15 | 12,479 B | ~3,100 | 94% |
-| `messaging` | 36 | 46,293 B | ~11,600 | 79% |
-| `builder` | 26 | 46,028 B | ~11,500 | 79% |
-| `messaging,moderation` | 53 | 67,126 B | ~16,800 | 70% |
-| `messaging,moderation,structure` | 82 | 108,731 B | ~27,200 | 51% |
-| `DISCORD_MCP_READ_ONLY=true` | 61 | 52,755 B | ~13,200 | 76% |
-| read-only with `messaging,moderation` | 24 | 18,980 B | ~4,700 | 91% |
+| unset (everything) | 167 | 224,097 B | ~56,000 | |
+| `core` only | 15 | 12,839 B | ~3,200 | 94% |
+| `messaging` | 36 | 46,687 B | ~11,700 | 79% |
+| `builder` | 26 | 46,584 B | ~11,600 | 79% |
+| `messaging,moderation` | 53 | 67,616 B | ~16,900 | 70% |
+| `messaging,moderation,structure` | 82 | 109,321 B | ~27,300 | 51% |
+| `DISCORD_MCP_READ_ONLY=true` | 61 | 54,271 B | ~13,600 | 76% |
+| read-only with `messaging,moderation` | 24 | 19,556 B | ~4,900 | 91% |
 
 ## Choosing a set
 

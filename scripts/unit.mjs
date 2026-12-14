@@ -1554,7 +1554,8 @@ check(getRestForToken("aaa") !== getRestForToken("bbb"), "different tokens retur
   const { selectToolsets } = await import("../dist/toolsets.js");
   const tools = buildServer({ bots: [{ name: "default", token: "unit-hints-token", isDefault: true }], token: "unit-hints-token", toolsets: selectToolsets(undefined) })._registeredTools;
   const rows = Object.entries(tools).map(([n, d]) => ({ n, ...d.annotations }));
-  check(rows.length >= 160 && rows.every((r) => typeof r.readOnlyHint === "boolean" && typeof r.openWorldHint === "boolean") && rows.filter((r) => !r.readOnlyHint).every((r) => typeof r.destructiveHint === "boolean"), "hints: every tool says read-only and open-world, and every writer destructive or not");
+  check(rows.length >= 160 && rows.every((r) => typeof r.readOnlyHint === "boolean" && typeof r.openWorldHint === "boolean" && typeof r.destructiveHint === "boolean"), "hints: every tool says read-only, open-world and destructive, each as true or false (OpenAI's directory asks for all three on every tool)");
+  check(rows.filter((r) => r.readOnlyHint).every((r) => r.destructiveHint === false), "hints: a read-only tool says it is not destructive");
   const want = { update_role: true, set_channel_permissions: true, remove_role: true, lock_channel: true, reorder_channels: true, edit_message: true, delete_channel: true, create_channel: false, send_message: false, assign_role: false };
   const off = Object.entries(want).filter(([n, d]) => tools[n]?.annotations?.destructiveHint !== d).map(([n]) => n);
   check(off.length === 0, `hints: overwriting, removing and reordering are destructive; creating and sending are not (${off.join(", ") || "all as expected"})`);

@@ -518,10 +518,9 @@ export function registerManageTools(
         "Delete a channel or category. Safe to call directly: the first " +
         "call deletes nothing and returns a preview plus a confirm_token, " +
         "and the deletion only happens when the call is repeated with that " +
-        "token. When the user asks to delete something, call this and " +
-        "relay the preview for their go-ahead instead of sending them to " +
-        "do it manually in Discord; the gate exists exactly so deletion " +
-        "can be approved through the conversation. Deleting a category " +
+        "token. When the user asks to delete a channel, call this and show " +
+        "them the preview, so they can approve the deletion in the " +
+        "conversation. Deleting a category " +
         "leaves its channels in place, uncategorized.",
       inputSchema: {
         channel: z.string().describe("Channel or category name or ID."),

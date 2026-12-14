@@ -287,23 +287,23 @@ export function registerBuilderTools(
     {
       title: "Plan server build",
       description:
-        "Validate a blueprint against the live server and stage an ordered " +
-        "build plan. Checks Discord limits, name collisions, role " +
-        "references, feature requirements, and the bot's permissions, and " +
-        "reports every problem at once. Changes nothing on Discord. Use it " +
-        "for any multi-step structure, even a small one: the plan shows the " +
-        "user every step before anything happens. By default existing " +
-        "channels and roles with matching names are reused as they are. " +
-        "With update_existing, existing items are changed to match the " +
-        "blueprint too: renames (items carrying an id from " +
-        "export_server_blueprint), permissions, colors, topics, slowmode, " +
-        "category moves, and who can see or post. An item changes only the " +
-        "settings it lists; list one empty to clear it. To delete roles, " +
-        "categories, or channels, list them in remove; leaving something out " +
-        "of a blueprint never deletes it. Each change shows before and " +
-        "after, each deletion what it loses, with risks flagged. A plan that " +
-        "changes or deletes runs only by its plan_id, exactly as shown, or " +
-        "not at all.",
+        "Validate a blueprint against the live server and return an ordered " +
+        "build plan. It changes nothing: execute_build_plan carries the plan " +
+        "out. Checks Discord limits, name collisions, role references, " +
+        "feature requirements, and the bot's permissions, and reports every " +
+        "problem at once. Use it for any multi-step structure, even a small " +
+        "one: the plan shows the user every step before anything happens. " +
+        "By default the plan reuses existing channels and roles with " +
+        "matching names as they are. With update_existing, the plan also " +
+        "changes existing items to match the blueprint: renames (items " +
+        "carrying an id from export_server_blueprint), permissions, colors, " +
+        "topics, slowmode, category moves, and who can see or post. An item " +
+        "changes only the settings it lists; list one empty to clear it. To " +
+        "plan deleting roles, categories, or channels, list them in remove; " +
+        "leaving something out of a blueprint never deletes it. Each change " +
+        "shows before and after, each deletion what it loses, with risks " +
+        "flagged. A plan that changes or deletes runs only by its plan_id, " +
+        "exactly as shown, or not at all.",
       inputSchema: {
         guild: guildParam,
         blueprint: blueprintSchema.describe(

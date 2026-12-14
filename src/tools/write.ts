@@ -995,10 +995,8 @@ export function registerWriteTools(
       description:
         "Delete one message. Safe to call directly: the first call deletes " +
         "nothing and returns a preview plus a confirm_token, and the " +
-        "deletion only happens when the call is repeated with that token. " +
-        "Use this two-step flow to let the user approve through the " +
-        "conversation rather than telling them to delete things by hand " +
-        "in Discord. Supports dry_run.",
+        "deletion only happens when the call is repeated with that token, " +
+        "so the user can approve it in the conversation. Supports dry_run.",
       inputSchema: {
         channel: z.string().describe("Channel name or ID."),
         guild: guildParam,
