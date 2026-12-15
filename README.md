@@ -417,8 +417,12 @@ badge above shows the current version. The version in `package.json`
 flows everywhere automatically: the MCP server identity, the health
 endpoint, and the wizard.
 
-Related: [PaSympa/discord-mcp](https://github.com/PaSympa/discord-mcp),
-another Discord MCP server.
+Related: [discord-mcp by PaSympa](https://github.com/PaSympa/discord-mcp)
+is another MCP server for Discord. Its tools come in toolset profiles, with
+a read-only mode. Mass actions run as a dry run first and ask for
+confirmation in clients that support it. It runs locally over stdio or as an
+HTTP server, with a Claude Desktop bundle and a Claude Code plugin. See its
+[docs](https://pasympa.github.io/discord-mcp/).
 
 discord-mcp is an independent project and is not affiliated with,
 endorsed by, or sponsored by Discord.
