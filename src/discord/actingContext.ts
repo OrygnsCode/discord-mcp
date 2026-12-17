@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { REST } from "@discordjs/rest";
 
 // Per-call record of which bot is acting and in which server. enter() writes
 // it once the target server resolves; the safety gate reads it to name the
@@ -23,9 +24,17 @@ interface ActingStore {
   // its id is part of what a confirm token is bound to.
   server?: string;
   serverId?: string;
+  // The client of the bot acting there, and what its setup in that server is
+  // remembered under (see setupNotice.ts).
+  client?: ServerClient;
   // Something the result should say that the tool itself does not know,
   // such as which of two bots in the server was taken and why.
   notes?: string[];
+}
+
+export interface ServerClient {
+  rest: REST;
+  key: string;
 }
 
 const storage = new AsyncLocalStorage<ActingStore>();
@@ -59,6 +68,15 @@ export function getTargetServerId(): string | undefined {
 
 export function getTargetServer(): string | undefined {
   return storage.getStore()?.server;
+}
+
+export function setServerClient(client: ServerClient): void {
+  const store = storage.getStore();
+  if (store) store.client = client;
+}
+
+export function getServerClient(): ServerClient | undefined {
+  return storage.getStore()?.client;
 }
 
 export function addResultNote(note: string): void {

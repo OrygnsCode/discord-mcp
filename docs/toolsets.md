@@ -47,7 +47,7 @@ selected, minus the payload of `core` alone.
 
 | Group | Tools | Size | What it covers |
 |---|---|---|---|
-| `core` | 15 | 12.5 KB | Always on. Diagnostics, setup check, server and channel and role listings, message and member search, `find`, `catch_up`. |
+| `core` | 15 | 12.7 KB | Always on. Diagnostics, setup check, server and channel and role listings, message and member search, `find`, `catch_up`. |
 | `messaging` | 21 | 33.1 KB | Sending (with files), editing, replies, DMs, reactions, polls, pins, scheduled messages. |
 | `moderation` | 17 | 20.4 KB | Bans, kicks, timeouts, prune, the audit log, raid actions, AutoMod rules. |
 | `structure` | 29 | 40.7 KB | Channels, roles, and permission overwrites, including locking, cloning, and archiving, undoing any recorded change, and the security review with its who-can-reach views. |
@@ -65,14 +65,14 @@ bytes each:
 
 | Setting | Tools | Payload | Tokens | Saved |
 |---|---|---|---|---|
-| unset (everything) | 167 | 224,097 B | ~56,000 | |
-| `core` only | 15 | 12,839 B | ~3,200 | 94% |
-| `messaging` | 36 | 46,687 B | ~11,700 | 79% |
-| `builder` | 26 | 46,584 B | ~11,600 | 79% |
-| `messaging,moderation` | 53 | 67,616 B | ~16,900 | 70% |
-| `messaging,moderation,structure` | 82 | 109,321 B | ~27,300 | 51% |
-| `DISCORD_MCP_READ_ONLY=true` | 61 | 54,271 B | ~13,600 | 76% |
-| read-only with `messaging,moderation` | 24 | 19,556 B | ~4,900 | 91% |
+| unset (everything) | 167 | 224,285 B | ~56,100 | |
+| `core` only | 15 | 13,027 B | ~3,300 | 94% |
+| `messaging` | 36 | 46,875 B | ~11,700 | 79% |
+| `builder` | 26 | 46,772 B | ~11,700 | 79% |
+| `messaging,moderation` | 53 | 67,804 B | ~17,000 | 70% |
+| `messaging,moderation,structure` | 82 | 109,509 B | ~27,400 | 51% |
+| `DISCORD_MCP_READ_ONLY=true` | 61 | 54,459 B | ~13,600 | 76% |
+| read-only with `messaging,moderation` | 24 | 19,744 B | ~4,900 | 91% |
 
 ## Choosing a set
 

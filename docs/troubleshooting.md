@@ -90,7 +90,9 @@ These apply only when you run more than one bot (see
 
 The bot is missing a Discord permission, or its role is too low. discord-mcp
 preflights most of these and tells you the exact permission and where to
-grant it. Two frequent causes:
+grant it. Ask your AI to run the setup check on that server: it lists every
+permission the bot lacks there and the roles it cannot manage, with how to
+fix each. Two frequent causes:
 
 - The bot's highest role is below the role or member it is trying to act
   on. Move the bot's role higher in Server Settings, Roles.

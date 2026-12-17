@@ -12,8 +12,13 @@ import { join } from "node:path";
 import type { BotConfig, ServerConfig } from "../config.js";
 import { ENVIRONMENT_SOURCE, VERSION, configFolders } from "../config.js";
 import { ok, fail } from "../envelope.js";
-import { enterBot, botParam, ToolProblem } from "./common.js";
+import { enter, enterBot, botIdFromToken, botParam, setupKey, ToolProblem, type Entered } from "./common.js";
 import { describeRateLimit } from "../discord/client.js";
+import { RECOMMENDED_PERMISSIONS, botPlace, neededFrom, rankMatters, type RoleHere } from "../discord/botPlace.js";
+import { getBotUser, getRoles, invalidateGuildCaches } from "../discord/guildData.js";
+import { setupShown } from "../setupNotice.js";
+import { inviteUrl } from "../wizardLib.js";
+import { z } from "zod";
 
 import { readIntents } from "../discord/intents.js";
 import { getGatewayState } from "../discord/gateway.js";
@@ -169,16 +174,23 @@ export function registerDiagnostics(
       description:
         "End-to-end health check of the discord-mcp setup: token presence and " +
         "validity, privileged gateway intent toggles, Discord's growth thresholds " +
-        "(App Verification by servers, intent review by users), default guild membership, whether " +
+        "(App Verification by servers, intent review by users), default guild membership, " +
+        "the bot's permissions and role order in a server (pass guild; the default one when omitted), whether " +
         "this install runs from npm's temporary npx cache, how destructive " +
         "actions get confirmed in this app, and leftovers from before the 2.0 rename. " +
         "Every failed check comes with instructions for fixing it. With more " +
         "than one bot configured, pass bot to check a specific one. Run this " +
         "first when anything misbehaves.",
-      inputSchema: { bot: botParam },
+      inputSchema: {
+        guild: z
+          .string()
+          .optional()
+          .describe("Server name or ID to check the bot's permissions and role order in. Omit for the default server."),
+        bot: botParam,
+      },
       annotations: { readOnlyHint: true },
     },
-    async ({ bot: botArg }) => {
+    async ({ guild: guildArg, bot: botArg }) => {
       const checks: SetupCheck[] = [];
 
       // Check 0: where this copy runs from. First, because it has nothing to
@@ -259,9 +271,24 @@ export function registerDiagnostics(
         });
         return finishChecks(checks, config);
       }
+      // A server that was named picks the bot that handles it. One that
+      // cannot be picked out is a finding like any other, and a token that
+      // does not work is check 2's to report.
+      let named: Entered | undefined;
+      let unnamed: string | undefined;
+      if (guildArg) {
+        try {
+          named = await enter(config, guildArg, botArg);
+        } catch (err) {
+          if (err instanceof ToolProblem) unnamed = summaryOf(err.result);
+          else if (!(err instanceof DiscordAPIError && err.status === 401)) {
+            unnamed = `The server ${quoted(guildArg)} could not be looked up: ${unreachableReason(err)}.`;
+          }
+        }
+      }
       let entered: { rest: REST; bot: BotConfig };
       try {
-        entered = enterBot(config, botArg);
+        entered = named ?? enterBot(config, botArg);
       } catch (err) {
         if (err instanceof ToolProblem) return err.result;
         throw err;
@@ -420,8 +447,9 @@ export function registerDiagnostics(
         });
       }
 
-      // Check 6: default guild membership, only when one is configured.
-      if (config.defaultGuild) {
+      // Check 6: default guild membership, only when one is configured, and not
+      // when another server was asked about: another bot may handle that one.
+      if (config.defaultGuild && (!named || named.guildId === config.defaultGuild)) {
         const present = guilds.some((g) => g.id === config.defaultGuild);
         checks.push({
           check: "default_guild",
@@ -440,9 +468,102 @@ export function registerDiagnostics(
         });
       }
 
+      // Check 7: what the bot has in one server: the one named, else the
+      // default, else the only one it is in.
+      if (unnamed !== undefined) {
+        checks.push({ check: "server_permissions", status: "warn", detail: unnamed, fix: "list_servers shows the servers by name and ID. Then run the check again." });
+      } else {
+        const visible = config.allowedServers ? guilds.filter((g) => config.allowedServers!.has(g.id)) : guilds;
+        const target = named
+          ? { id: named.guildId, name: named.guildName }
+          : visible.find((g) => g.id === config.defaultGuild) ?? (!config.defaultGuild && visible.length === 1 ? visible[0] : undefined);
+        if (target) checks.push(...(await serverChecks(config, rest, bot, target)));
+      }
+
       return finishChecks(checks, config);
     }
   );
+}
+
+// What an answer's envelope says in a sentence.
+function summaryOf(result: ToolProblem["result"]): string {
+  const first = result.content[0];
+  return first?.type === "text" ? (JSON.parse(first.text) as { summary: string }).summary : "";
+}
+
+// The bot's permissions in a server, and where its role sits. A permission
+// few tools need is named without counting against the setup, and so is a
+// role or two above the bot's: owners keep theirs on top.
+async function serverChecks(config: ServerConfig, rest: REST, bot: BotConfig, server: { id: string; name: string }): Promise<SetupCheck[]> {
+  const where = `In ${quoted(server.name)}`;
+  let place;
+  try {
+    // Read anew: the check is often run again right after a fix.
+    invalidateGuildCaches(server.id);
+    const [me, roles] = await Promise.all([getBotUser(rest), getRoles(rest, server.id)]);
+    const member = (await rest.get(Routes.guildMember(server.id, me.id))) as { roles: string[] };
+    place = botPlace(server.id, roles as RoleHere[], member.roles);
+  } catch (err) {
+    return [{ check: "server_permissions", status: "warn", detail: `${where}, the bot's roles could not be read: ${unreachableReason(err)}.`, fix: "Run the check again in a moment." }];
+  }
+  // Imported here: server.ts registers this module.
+  const { effectiveTools } = await import("../server.js");
+  const tools = effectiveTools(config);
+  const needed = neededFrom(place.missing, tools);
+  const lesser = place.missing.filter((p) => !needed.includes(p));
+  const role = place.top ? quoted(place.top.name) : "the bot's role";
+  const appId = botIdFromToken(bot.token);
+  const checks: SetupCheck[] = [];
+  if (needed.length > 0) {
+    const one = needed.length === 1;
+    checks.push({
+      check: "server_permissions",
+      status: "warn",
+      detail:
+        `${where}, the bot is missing ${needed.join(", ")}, so the tools that need ${one ? "it" : "them"} are refused there.` +
+        (lesser.length > 0 ? ` It also lacks ${lesser.join(", ")}, for some uses only.` : ""),
+      fix:
+        (place.top ? `In Server Settings > Roles, open ${role} and turn ${one ? "it" : "them"} on` : "Give the bot a role with them") +
+        (appId ? `, or add the bot again with this link, which asks for everything its tools use: ${inviteUrl(appId, RECOMMENDED_PERMISSIONS)}` : "") +
+        ". Leave it if it is meant to be that way.",
+    });
+  } else {
+    checks.push({
+      check: "server_permissions",
+      status: "pass",
+      detail: place.administrator
+        ? `${where}, the bot is an Administrator, so it has every permission.`
+        : `${where}, the bot has the permissions its tools use.` + (lesser.length > 0 ? ` It lacks ${lesser.join(", ")}, for some uses only.` : ""),
+    });
+  }
+  // Where no tool that changes a role or a member is loaded, it is all one.
+  if (rankMatters(tools)) {
+    const n = place.above.length;
+    const names = place.above.slice(0, 10).map((r) => quoted(r.name)).join(", ") + (n > 10 ? `, and ${n - 10} more` : "");
+    const them = n === 1 ? "it" : "them";
+    checks.push(
+      !place.top
+        ? {
+            check: "server_role",
+            status: "warn",
+            detail: `${where}, the bot has no role of its own, so it cannot manage any role or member.`,
+            fix: "Give it a role, and drag that role up in Server Settings > Roles.",
+          }
+        : n === 0
+          ? { check: "server_role", status: "pass", detail: `${where}, the bot's role ${role} is above every role it may need to manage.` }
+          : {
+              check: "server_role",
+              status: place.low ? "warn" : "pass",
+              detail:
+                `${where}, the bot's role ${role} is below ${n} role${n === 1 ? "" : "s"} (${names}), so it cannot manage ${them} or ` +
+                `the members who have ${them}.` +
+                (place.low ? "" : " That is usual when owners keep their own roles on top."),
+              ...(place.low ? { fix: `In Server Settings > Roles, drag ${role} up, above the roles it should manage.` } : {}),
+            }
+    );
+  }
+  setupShown(setupKey(bot, server.id), place);
+  return checks;
 }
 
 function confirmationCheck(): SetupCheck {

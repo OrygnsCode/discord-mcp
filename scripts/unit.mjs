@@ -12700,6 +12700,504 @@ try {
   else process.env.DISCORD_MCP_DATA_DIR = savedDataDir;
 }
 
+// --- what the bot still needs in a server, brought up once ---
+{
+  const { botPlace, neededFrom, rankMatters, permissionName, NEEDED_BY, RECOMMENDED_PERMISSIONS } = await import("../dist/discord/botPlace.js");
+  const { PermissionFlagsBits: P } = await import("discord-api-types/v10");
+  const { compareRolesLowToHigh, canModerate, notBelowBot } = await import("../dist/discord/preflight.js");
+  const G = "100000000000000001";
+  const BOT_ROLE = "100000000000000002";
+  const idAt = (n) => String(200000000000000000n + BigInt(n));
+  const role = (n, position, over = {}) => ({ id: idAt(n), name: `Role ${n}`, position, permissions: "0", ...over });
+  const everyone = (permissions = "0") => ({ id: G, name: "@everyone", position: 0, permissions: String(permissions) });
+  const botRole = (position, permissions = RECOMMENDED_PERMISSIONS) => ({ id: BOT_ROLE, name: "Bot", position, permissions: String(permissions), managed: true, tags: { bot_id: "900000000000000001" } });
+  // `over` roles above the bot's and `under` below it.
+  const ladder = (over, under, perms) => [everyone(), ...Array.from({ length: under }, (_, i) => role(i, i + 1)), botRole(under + 1, perms), ...Array.from({ length: over }, (_, i) => role(1000 + i, under + 2 + i))];
+
+  // The shapes seen in real servers: a few roles on top are the owner's
+  // choice, nearly all of them on top is a role nobody moved.
+  for (const [over, others, low] of [[11, 12, true], [2, 2, true], [1, 1, true], [1, 2, true], [1, 3, false], [3, 246, false], [3, 65, false], [2, 50, false], [1, 58, false], [0, 31, false], [0, 0, false]]) {
+    const place = botPlace(G, ladder(over, others - over), [BOT_ROLE]);
+    check(place.low === low && place.above.length === over, `bot place: with ${over} of ${others} roles above it, the bot's role is ${low ? "" : "not "}too low`);
+  }
+  const admin = String(P.Administrator);
+  check(botPlace(G, [everyone(), botRole(1), role(1, 2, { permissions: admin }), role(2, 3, { permissions: admin })], [BOT_ROLE]).low === false, "bot place: roles with Administrator belong on top, so they do not make it too low");
+  check(botPlace(G, [everyone(), botRole(1), role(1, 2, { permissions: admin }), role(2, 3)], [BOT_ROLE]).low === true, "bot place: an ordinary role above still does");
+  {
+    const place = botPlace(G, [everyone(), botRole(1), role(1, 2, { managed: true }), role(2, 3, { tags: { bot_id: "5" } })], [BOT_ROLE]);
+    check(place.above.length === 0 && !place.low, "bot place: other apps' roles and the booster role are left out, since nobody can hand them out");
+    const own = botPlace(G, [everyone(), role(5, 9), botRole(1), role(6, 5)], [BOT_ROLE, idAt(5)]);
+    check(own.top.id === idAt(5) && own.above.length === 0, "bot place: a second, higher role the bot was given counts as its own");
+    const tie = [everyone(), { ...role(1, 3), id: "100000000000000000" }, { ...botRole(3) }, role(2, 3)];
+    check(botPlace(G, tie, [BOT_ROLE]).above.map((r) => r.id).join() === "100000000000000000", "bot place: at one position the older role ranks higher, as Discord orders them");
+    const none = botPlace(G, [everyone(), role(1, 1)], []);
+    check(none.top === undefined && none.low && none.above.length === 1 && botPlace(G, [everyone()], []).low, "bot place: a bot with no role of its own can manage nothing, even in a server that has no other");
+    const all = botPlace(G, [everyone(P.Administrator)], []);
+    check(all.administrator && all.missing.length === 0, "bot place: Administrator on @everyone counts");
+    const split = botPlace(G, [everyone(RECOMMENDED_PERMISSIONS & ~P.KickMembers), botRole(1, P.KickMembers)], [BOT_ROLE]);
+    check(split.missing.length === 0, "bot place: permissions add up over @everyone and the bot's roles");
+    const some = botPlace(G, [everyone(), botRole(1, RECOMMENDED_PERMISSIONS & ~P.ManageGuild & ~P.ModerateMembers & ~P.UseVAD)], [BOT_ROLE]);
+    check([...some.missing].sort().join() === "Manage Server,Timeout Members,Use Voice Activity", `bot place: the missing ones, named as Discord's settings name them (${some.missing})`);
+    check(new Set(botPlace(G, [everyone(), botRole(1, 0n)], [BOT_ROLE]).missing).size === botPlace(G, [everyone(), botRole(1, 0n)], [BOT_ROLE]).missing.length, "bot place: each permission is named once, whatever names the library has for it");
+  }
+  {
+    // Any server: what is above agrees with the order itself, and the order
+    // the roles arrive in changes nothing.
+    let wrong = 0;
+    let seed = 7;
+    // mulberry32: the same servers on every run, and every bit of them mixed.
+    const rnd = (n) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) % n;
+    };
+    const shapes = { low: 0, some: 0, none: 0 };
+    for (let round = 0; round < 400; round += 1) {
+      const list = [everyone(), botRole(rnd(8))];
+      for (let i = rnd(14); i > 0; i -= 1) list.push(role(rnd(1000) * 100 + i, rnd(8), { managed: rnd(6) === 0, permissions: rnd(5) === 0 ? admin : "0" }));
+      const place = botPlace(G, list, [BOT_ROLE]);
+      const ordinary = list.filter((r) => r.id !== G && r.id !== BOT_ROLE && !r.managed);
+      const above = ordinary.filter((r) => compareRolesLowToHigh(r, list[1]) > 0);
+      const plain = (rs) => rs.filter((r) => r.permissions !== admin).length;
+      const moved = botPlace(G, [...list].sort(() => rnd(3) - 1), [BOT_ROLE]);
+      if (place.over !== plain(above) || place.of !== plain(ordinary)) wrong += 1;
+      if (place.above.map((r) => r.id).sort().join() !== above.map((r) => r.id).sort().join()) wrong += 1;
+      shapes[place.low ? "low" : above.length > 0 ? "some" : "none"] += 1;
+      if (place.low !== (plain(above) > 0 && plain(above) * 2 >= plain(ordinary))) wrong += 1;
+      if (moved.low !== place.low || moved.above.length !== place.above.length || moved.missing.join() !== place.missing.join()) wrong += 1;
+    }
+    check(wrong === 0, `bot place: 400 made-up servers agree with the role order, in any order of arrival (${wrong} wrong)`);
+    check(Math.min(...Object.values(shapes)) > 30, `bot place: and they are of every kind (${JSON.stringify(shapes)})`);
+  }
+  {
+    const { TOOLSETS, CORE_TOOLS } = await import("../dist/toolsets.js");
+    const { readFileSync } = await import("node:fs");
+    const every = new Set([...CORE_TOOLS, ...Object.values(TOOLSETS).flat()]);
+    const catalog = readFileSync(new URL("../docs/tool-catalog.md", import.meta.url), "utf8");
+    const SAME = { "Manage Server": /Manage (?:Server|Guild)/, "Timeout Members": /Moderate Members/, "Manage Nicknames": /varies by field/, "View Channels": /none/, "Send Messages in Threads": /Send Messages in Threads/ };
+    const bad = [];
+    for (const [bit, tools] of NEEDED_BY) {
+      if ((RECOMMENDED_PERMISSIONS & bit) !== bit) bad.push(`${permissionName(bit)} is not asked for`);
+      for (const tool of tools) {
+        const needs = catalog.match(new RegExp(`^\\| ${tool} \\| [^|]* \\| ([^|]*) \\|`, "m"))?.[1];
+        if (!every.has(tool)) bad.push(`${tool} does not exist`);
+        else if (needs === undefined || !(SAME[permissionName(bit)] ?? new RegExp(permissionName(bit))).test(needs)) bad.push(`${tool}: ${permissionName(bit)} against "${needs}"`);
+      }
+    }
+    check(bad.length === 0, `bot place: every permission worth saying is one the invite asks for, and each tool named needs it by the catalog (${bad.join("; ") || "all"})`);
+    // The other way round: a permission the catalog says a tool needs, plainly
+    // and by itself, is one worth saying.
+    const named = new Set(NEEDED_BY.map(([bit]) => permissionName(bit)));
+    const asCatalog = (p) => ({ "Manage Server": "Manage Guild", "Timeout Members": "Moderate Members" })[p] ?? p;
+    const alone = new Set([...catalog.matchAll(/^\| [a-z_]+ \| [^|]* \| ([^|]*) \|/gm)].flatMap((m) => m[1].split(/[,;+]/).map((x) => x.trim())));
+    const asked = botPlace(G, [everyone(), botRole(1, 0n)], [BOT_ROLE]).missing;
+    const left = asked.filter((p) => alone.has(asCatalog(p)) && !named.has(p));
+    check(left.length === 0 && asked.length > 35, `bot place: no permission a tool cannot do without is left out (${left.join(", ") || "none"})`);
+    check(asked.filter((p) => !named.has(p)).join() === "Use External Emoji,Video,Mute Members,Deafen Members" || asked.filter((p) => !named.has(p)).every((p) => !/Manage|Kick|Ban|Create (?:Events|Expressions|Invite)|Pin|History/.test(p)), `bot place: what is left out matters only for some uses (${asked.filter((p) => !named.has(p)).join(", ")})`);
+    const some = ["Kick Members", "Use Voice Activity", "Manage Roles"];
+    check(neededFrom(some, every).join() === "Manage Roles,Kick Members" && neededFrom(some, new Set(["kick_member"])).join() === "Kick Members" && neededFrom(some, new Set()).length === 0 && neededFrom(some).join() === "Manage Roles,Kick Members", "bot place: only what the loaded tools need, and voice activity is not");
+    check(rankMatters(every) && rankMatters(new Set(["kick_member"])) && !rankMatters(new Set(["send_message", "create_channel", "list_roles"])) && [...every].filter((x) => rankMatters(new Set([x]))).length === 11, "bot place: the role's place matters only to tools that change roles or members");
+  }
+
+  // ---- the words
+  const notice = await import("../dist/setupNotice.js");
+  const { setupNotice, setupPointer, fromTheBotsRights, useSetupNotice, setupMemoryIn, setupShown } = notice;
+  check(
+    setupNotice({ missing: ["Kick Members"] }, "The bot", "run_setup_check") ===
+      "Setup in this server: The bot is missing the Kick Members permission. Tell the user this once, in a sentence, when it fits, and offer to help fix it: run_setup_check gives the steps. If they want it that way, leave it.",
+    "setup notice: one missing permission, in words"
+  );
+  check(/is missing 2 permissions its tools use \(A and B\), and has its role below 11 of the 12 roles it could manage, so it cannot manage those or the members who have them\. Tell/.test(setupNotice({ missing: ["A", "B"], low: { over: 11, of: 12 } }, "Beacon", "x")), "setup notice: both problems in one sentence, with the numbers");
+  check(/below 1 of the 1 role it could manage, so it cannot manage that one or the members who have it\./.test(setupNotice({ missing: [], low: { over: 1, of: 1 } }, "Beacon", "x")) && /below 1 of the 2 roles/.test(setupNotice({ missing: [], low: { over: 1, of: 2 } }, "Beacon", "x")), "setup notice: one role reads as one");
+  {
+    const all = setupNotice({ missing: NEEDED_BY.map(([bit]) => permissionName(bit)), low: { over: 100, of: 120 } }, "The bot", `run_setup_check with guild "${G}"`);
+    check(NEEDED_BY.every(([bit]) => all.includes(permissionName(bit))) && all.includes(`${NEEDED_BY.length} permissions`) && all.length < 900, `setup notice: every missing permission is named, and the longest note is still short (${all.length} characters)`);
+  }
+  check(/has no role of its own/.test(setupNotice({ missing: [], low: { over: 0, of: 0 } }, "The bot", "x")), "setup notice: a bot with no role is said as that");
+  check(setupPointer("server", "The bot", "run_setup_check", true) === "run_setup_check lists everything the bot still needs in this server, with how to fix it." && /everything Beacon still/.test(setupPointer("server", "Beacon", "c", true)), "setup pointer: reads as a sentence with either name");
+  check(setupPointer("somewhere", "Beacon", "look_at_setup", true) === "look_at_setup lists what Beacon lacks in the server as a whole. A channel can have settings of its own: explain_permissions with actor bot and that channel says why it was refused there." && /settings of its own\.$/.test(setupPointer("somewhere", "The bot", "c", false)), "setup pointer: where it may be one channel's doing, it says which tool looks at that");
+
+  // ---- which refusals are the bot's own rights
+  const { guarded, requirePermissions, problemResult, ToolProblem, enter, setupKey, botIdFromToken } = await import("../dist/tools/common.js");
+  const { DiscordAPIError } = await import("@discordjs/rest");
+  const { ok, fail } = await import("../dist/envelope.js");
+  const said = (x) => JSON.parse(x.content[0].text);
+  const thrown = (fn) => { try { fn(); } catch (err) { return err instanceof ToolProblem ? said(err.result) : undefined; } return undefined; };
+  const refusedAs = (status, code, method = "POST", url = `https://discord.com/api/v10/channels/1/messages`) => said(problemResult(new DiscordAPIError({ message: "x", code }, code, status, method, url, {})));
+  const top = { id: "5", position: 4, name: "Bot" };
+  const lacks = (where) => thrown(() => requirePermissions(0n, [[P.KickMembers, "Kick Members"]], where));
+  for (const [scope, what, r] of [
+    ["server", "a missing permission", lacks("in this server")],
+    ["somewhere", "one missing in a channel", lacks("in #general")],
+    ["somewhere", "one missing for a category", lacks("for \"Staff\"")],
+    ["somewhere", "Discord's 403 for a permission", refusedAs(403, 50013)],
+    ["somewhere", "Discord's 403 for access", refusedAs(403, 50001)],
+    ["server", "Discord's 403 on a role", refusedAs(403, 50013, "PATCH", "https://discord.com/api/v10/guilds/1/roles/2")],
+    ["server", "a role above the bot's", { summary: notBelowBot({ id: "9", position: 9, name: "Mod" }, top) }],
+    ["server", "a role sharing its position", { summary: notBelowBot({ id: "1", position: 4, name: "Mod" }, top) }],
+    ["server", "a bot with no role", { summary: notBelowBot({ id: "9", position: 9, name: "Mod" }, undefined) }],
+    ["server", "a member above the bot", { summary: canModerate({ action: "kick", targetId: "1", targetTopPosition: 9, botId: "2", botTopPosition: 4, ownerId: "3" }).reason }],
+    ["somewhere", "a plan's problems", { summary: "The blueprint has 2 problems: (1) x", data: { errors: ["x", "The bot lacks Manage Channels in \"a\", so it cannot edit it."] } }],
+    ["somewhere", "a role stronger than the bot", { summary: "\"VIP\" has permissions the bot itself lacks, and Discord refuses to hand out a role stronger than the bot." }],
+    ["somewhere", "a build that stopped", { summary: "Build halted at step 3 (create channel): Missing Permissions." }],
+    ["somewhere", "a channel the bot cannot see", { summary: "Channel \"x\" (1) is hidden from the bot, so it cannot be compared or edited. Give the bot View Channel there first." }],
+    ["somewhere", "a deletion Discord refused", { summary: "Discord refused to delete :x:: Missing Permissions" }],
+  ]) check(r !== undefined && fromTheBotsRights(r.summary, r.data) === scope || (what === "a bot with no role" && fromTheBotsRights(r.summary, r.data) !== undefined), `setup pointer: given for ${what}, as ${scope} (${r?.summary?.slice(0, 70)})`);
+  for (const [what, r] of [
+    ["the server's two-factor rule", refusedAs(403, 60003)],
+    ["a reaction its author blocked", refusedAs(403, 90001)],
+    ["a message of someone else's", refusedAs(403, 50005)],
+    ["a system message", refusedAs(403, 50021)],
+    ["a person with closed messages", refusedAs(403, 50007)],
+    ["the Server Members intent", refusedAs(403, 50001, "GET", "https://discord.com/api/v10/guilds/1/members?limit=5")],
+    ["something that is not there", refusedAs(404, 10003)],
+    ["Discord being down", refusedAs(503, 0)],
+    ["the bot's own highest role", { summary: notBelowBot(top, top) }],
+    ["the server's owner", { summary: canModerate({ action: "kick", targetId: "3", targetTopPosition: 1, botId: "2", botTopPosition: 4, ownerId: "3" }).reason }],
+    ["the bot itself", { summary: canModerate({ action: "kick", targetId: "2", targetTopPosition: 1, botId: "2", botTopPosition: 4, ownerId: "3" }).reason }],
+    ["a wrong parameter", { summary: "Pass channel or thread.", data: { error_kind: "validation" } }],
+    ["nothing at all", { summary: "", data: null }],
+  ]) check(fromTheBotsRights(r.summary, r.data) === undefined, `setup pointer: not given for ${what} (${r.summary.slice(0, 70)})`);
+
+  // ---- through the same door as every tool
+  const { getRestForToken } = await import("../dist/discord/client.js");
+  const { invalidateGuildCaches, invalidateGuildList } = await import("../dist/discord/guildData.js");
+  const { selectToolsets } = await import("../dist/toolsets.js");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const BOT = "900000000000000001";
+  const token = `${Buffer.from(BOT).toString("base64")}.unit.setup-notice`;
+  const G2 = "100000000000000009";
+  const rest = getRestForToken(token);
+  const discord = { roles: new Map(), mine: new Map(), asked: [], fail: undefined, hang: false };
+  rest.get = async (p) => {
+    p = decodeURIComponent(p);
+    discord.asked.push(p);
+    if (p === "/users/@me/guilds") return [{ id: G, name: "Garden" }, { id: G2, name: "Harbor" }];
+    if (p === "/users/@me") return { id: BOT, username: "unit-bot" };
+    if (p.startsWith("/guilds/") && discord.hang) return new Promise(() => {});
+    if (p.startsWith("/guilds/") && discord.fail) throw discord.fail();
+    const g = p.split("/")[2];
+    if (p.endsWith("/roles")) return discord.roles.get(g);
+    if (p.includes("/members/")) return discord.mine.get(g);
+    throw new Error(`unexpected ${p}`);
+  };
+  const config = { bots: [{ name: "default", token, isDefault: true }], token, toolsets: selectToolsets(undefined) };
+  const setServer = (g, roles, mine = [BOT_ROLE]) => { discord.roles.set(g, roles); discord.mine.set(g, { roles: mine, user: { id: BOT } }); invalidateGuildCaches(g); };
+  const without = (...bits) => bits.reduce((have, b) => have & ~b, RECOMMENDED_PERMISSIONS);
+  let now = Date.parse("2026-12-16T12:00:00Z");
+  const inMemory = () => { const m = new Map(); return { m, get: (k) => m.get(k), set: (k, v) => void m.set(k, v) }; };
+  let memory;
+  const every = selectToolsets(undefined).tools;
+  const start = (over = {}) => { memory = inMemory(); discord.asked.length = 0; discord.fail = undefined; discord.hang = false; useSetupNotice({ tools: every, who: "The bot", check: (g) => `run_setup_check with guild "${g}"`, memory, applies: () => true, now: () => now, ...over }); };
+  // A tool: enters the server, then answers.
+  const call = async (answer = () => ok("done"), guild = G) => guarded(async () => { await enter(config, guild); return answer(); })({});
+  const warned = (x) => said(x).warnings.filter((w) => /^Setup in this server/.test(w));
+  const pointed = (x) => said(x).warnings.filter((w) => /lists (?:everything|what)/.test(w));
+  const looks = () => discord.asked.filter((p) => p.includes("/members/")).length;
+
+  setServer(G, ladder(0, 3, without(P.KickMembers)));
+  useSetupNotice(undefined);
+  check(said(await call()).warnings.length === 0 && looks() === 0, "setup notice: off until a running server turns it on");
+  start();
+  let r = await call();
+  check(warned(r).length === 1 && /missing the Kick Members permission/.test(warned(r)[0]) && warned(r)[0].includes(`run_setup_check with guild "${G}"`) && said(r).summary === "done", `setup notice: the first answer from a server carries it, naming the check (${said(r).warnings})`);
+  r = await call();
+  check(said(r).warnings.length === 0 && looks() === 1, "setup notice: the next ones do not, and ask Discord nothing for it");
+  now += 25 * 3600_000; invalidateGuildCaches(G);
+  check(warned(await call()).length === 0 && looks() === 2, "setup notice: a day later it looks again, and stays quiet about what was said");
+  setServer(G, ladder(0, 3, without(P.KickMembers, P.ManageRoles))); now += 25 * 3600_000;
+  r = await call();
+  check(warned(r).length === 1 && /missing the Manage Roles permission/.test(warned(r)[0]) && !/Kick/.test(warned(r)[0]), "setup notice: a problem that was not there before is said, without the old one");
+  setServer(G, ladder(0, 3)); now += 25 * 3600_000;
+  check(warned(await call()).length === 0, "setup notice: once everything is fixed there is nothing to say");
+  setServer(G, ladder(0, 3, without(P.KickMembers))); now += 25 * 3600_000;
+  check(warned(await call()).length === 1, "setup notice: a problem that was fixed and came back is said again");
+  setServer(G, ladder(5, 1, without(P.KickMembers))); now += 25 * 3600_000;
+  r = await call();
+  check(warned(r).length === 1 && /role below 5 of the 6 roles it could manage/.test(warned(r)[0]) && !/Kick/.test(warned(r)[0]), "setup notice: so is a role that ended up too low");
+  // Low was said. Another problem comes along, and low is not said with it or after it.
+  setServer(G, ladder(5, 1, without(P.KickMembers, P.BanMembers))); now += 25 * 3600_000;
+  r = await call();
+  check(warned(r).length === 1 && /Ban Members/.test(warned(r)[0]) && !/role below/.test(warned(r)[0]), "setup notice: a new problem is said without the role that was said before");
+  now += 25 * 3600_000; invalidateGuildCaches(G);
+  check(warned(await call()).length === 0, "setup notice: and the day after there is nothing left to say");
+  setServer(G, ladder(0, 6, without(P.KickMembers, P.BanMembers))); now += 25 * 3600_000; await call();
+  setServer(G, ladder(5, 1, without(P.KickMembers, P.BanMembers))); now += 25 * 3600_000;
+  r = await call();
+  check(warned(r).length === 1 && /role below 5 of the 6/.test(warned(r)[0]) && !/Ban/.test(warned(r)[0]), "setup notice: a role that was moved up and ended up low again is said again");
+  now -= 400 * 24 * 3600_000; const before = looks(); invalidateGuildCaches(G);
+  check(warned(await call()).length === 0 && looks() === before + 1, "setup notice: a clock set back looks again instead of waiting a year");
+
+  start();
+  setServer(G2, ladder(0, 1));
+  check(warned(await call(undefined, G2)).length === 0 && warned(await call()).length === 1, "setup notice: each server is its own");
+  setServer(G2, ladder(2, 60));
+  check((start(), warned(await call(undefined, G2)).length === 0), "setup notice: two roles of sixty on top are left alone");
+
+  // Answers at once: an AI app often sends its first calls together.
+  start(); invalidateGuildCaches(G);
+  const together = await Promise.all(Array.from({ length: 12 }, () => call()));
+  check(together.filter((x) => warned(x).length === 1).length === 1 && together.every((x) => said(x).summary === "done"), `setup notice: twelve calls at once, said in one of them (${together.filter((x) => warned(x).length).length})`);
+  check(looks() === 1, `setup notice: and Discord is asked once (${looks()})`);
+
+  // Answers it does not go on.
+  start();
+  r = await call(() => ok("Preview.", { executed: false, confirm_token: "t" }));
+  check(warned(r).length === 0 && looks() === 0, "setup notice: not on a preview, where the user is being asked something");
+  check(warned(await call(() => ok("Preview.", { confirm_token: "t" }))).length === 0, "setup notice: with or without the rest of what a preview carries");
+  check(warned(await call(() => ok("Sent.", { approval: { status: "waiting" } }))).length === 0 && warned(await call(() => ok("No.", { confirmation: "declined" }))).length === 0, "setup notice: nor on a request waiting for an answer, nor after a no");
+  check(warned(await call(() => ok("Dry run.", { executed: false }))).length === 0 && warned(await call(() => ok("Plan.", { plan_id: "p1", steps: [] }))).length === 0, "setup notice: nor on a dry run or a staged plan, which the user is being shown");
+  r = await call(() => fail("No single channel matches \"x\"."));
+  check(said(r).warnings.length === 0 && r.isError === true, "setup notice: nor on a failure");
+  const dialog = await call(() => ({ resultType: "input_required", inputRequests: {} }));
+  check(dialog.resultType === "input_required" && dialog.content === undefined, "setup notice: a request for a dialog passes through untouched");
+  for (const odd of [{ content: [] }, { content: [{ type: "image", data: "x", mimeType: "image/png" }] }, { content: [{ type: "text", text: "plain words" }] }, { content: [{ type: "text", text: "{\"summary\":1}" }] }, { content: [{ type: "text", text: "null" }] }]) {
+    const back = await call(() => odd);
+    check(JSON.stringify(back) === JSON.stringify(odd), `setup notice: an answer it cannot be added to is left as it is (${JSON.stringify(odd).slice(0, 50)})`);
+  }
+  check(looks() === 0 && warned(await call()).length === 1, "setup notice: none of those used it up, so the next plain answer carries it");
+  start();
+  check(said(await guarded(async () => ok("no server here"))({})).warnings.length === 0, "setup notice: a tool that enters no server says nothing");
+
+  // Refusals point at the check, every time.
+  start();
+  const lacking = () => { throw new ToolProblem(fail("The bot is missing the Kick Members permission(s) in this server. Grant them through a role or a channel override, then retry.")); };
+  for (let i = 0; i < 2; i += 1) {
+    r = await call(lacking);
+    check(r.isError === true && pointed(r).length === 1 && pointed(r)[0].startsWith(`run_setup_check with guild "${G}" lists everything the bot still needs`) && warned(r).length === 0, `setup pointer: on a refusal for a permission, ${i === 0 ? "the first time" : "and the next"}`);
+  }
+  r = await call(() => { throw new ToolProblem(fail("The bot is missing the Send Messages permission(s) in #general. Grant them through a role or a channel override, then retry.")); });
+  check(pointed(r).length === 1 && /as a whole\. A channel can have settings of its own: explain_permissions with actor bot and that channel/.test(pointed(r)[0]), `setup pointer: a refusal in one channel is sent to the tool that looks at channels too (${pointed(r)})`);
+  r = await call(() => { throw new DiscordAPIError({ message: "Missing Access", code: 50001 }, 50001, 403, "GET", "https://discord.com/api/v10/channels/1/messages", {}); });
+  check(pointed(r).length === 1 && /settings of its own\.$/.test(pointed(r)[0]) && /explain_permissions with actor bot/.test(said(r).summary), "setup pointer: and not told of that tool twice");
+  useSetupNotice({ tools: new Set(["send_message"]), who: "The bot", check: () => "run_setup_check", memory, applies: () => true, now: () => now });
+  r = await call(() => { throw new ToolProblem(fail("The bot is missing the Send Messages permission(s) in #general. Grant them through a role or a channel override, then retry.")); });
+  check(pointed(r).length === 1 && !/explain_permissions/.test(pointed(r)[0]), "setup pointer: a tool this install does not have is not named");
+  useSetupNotice({ tools: every, who: "The bot", check: (g) => `run_setup_check with guild "${g}"`, memory, applies: () => true, now: () => now });
+  check(looks() === 0 && pointed(await call(() => fail("See run_setup_check. The bot is missing the X permission(s) here."))).length === 0, "setup pointer: not when the refusal names the check already, and Discord is asked nothing for it");
+  check(pointed(await call(() => fail("No single role matches \"x\"."))).length === 0, "setup pointer: not on other failures");
+  r = await call(() => ok("The bot lacks nothing."));
+  check(pointed(r).length === 0 && warned(r).length === 1, "setup pointer: nor on an answer, whatever its words, and the notice was still owed after the refusals");
+
+  // Discord not answering never costs an answer.
+  start();
+  discord.fail = () => new DiscordAPIError({ message: "x", code: 0 }, 0, 500, "GET", "/x", {}); invalidateGuildCaches(G);
+  r = await call();
+  const tried = discord.asked.length;
+  check(said(r).summary === "done" && said(r).warnings.length === 0 && memory.m.size === 0, "setup notice: when the look fails the answer is as it was, and nothing is written down");
+  await call(); await call();
+  const asked2 = discord.asked.length;
+  check(asked2 === tried, "setup notice: a failed look is not repeated on every call");
+  discord.fail = undefined; now += 11 * 60_000;
+  check(warned(await call()).length === 1, "setup notice: ten minutes later it is tried again");
+  start(); discord.hang = true; invalidateGuildCaches(G);
+  const t0 = Date.now();
+  const slow = call();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const beside = await call();
+  check(said(beside).summary === "done" && Date.now() - t0 < 1500, "setup notice: while one answer waits for Discord, another does not");
+  r = await slow;
+  check(said(r).summary === "done" && said(r).warnings.length === 0 && Date.now() - t0 < 3500, `setup notice: an answer waits two seconds at most (${Date.now() - t0} ms)`);
+  for (const [what, roles, mine] of [["no list of roles", { message: "x" }, { roles: [] }], ["roles without @everyone", [botRole(1)], { roles: [BOT_ROLE] }], ["no member", ladder(0, 1), undefined], ["a member without roles", ladder(0, 1), {}], ["roles that are not a list", ladder(0, 1, 0n), { roles: BOT_ROLE }]]) {
+    start(); discord.roles.set(G, roles); discord.mine.set(G, mine); invalidateGuildCaches(G);
+    r = await call();
+    check(said(r).summary === "done" && said(r).warnings.length === 0 && memory.m.size === 0, `setup notice: an answer from Discord with ${what} says nothing`);
+  }
+  setServer(G, ladder(0, 3, without(P.KickMembers)));
+
+  // Another session of the same install said it while this one was looking.
+  start(); invalidateGuildCaches(G);
+  {
+    const key = setupKey(config.bots[0], G);
+    const set = memory.set;
+    const first = rest.get;
+    rest.get = async (p, o) => { if (p.includes("/members/")) set(key, JSON.stringify({ at: now - 1, missing: ["Kick Members"], said: { missing: ["Kick Members"], low: false } })); return first(p, o); };
+    check(warned(await call()).length === 0, "setup notice: what another session said meanwhile is not said twice");
+    rest.get = first;
+  }
+
+  // Where it does not apply.
+  start({ applies: () => false });
+  check(warned(await call()).length === 0 && looks() === 0 && pointed(await call(lacking)).length === 1, "setup notice: where nothing may be brought up unasked, only a refusal points at the check");
+  start({ tools: new Set(["send_message", "list_channels"]) });
+  check(warned(await call()).length === 0, "setup notice: an install without the tool that needs a permission is not told about it");
+  {
+    // Two AI apps on one data folder, one with every tool and one with a few.
+    setServer(G, ladder(5, 1, without(P.KickMembers, P.SendMessages)));
+    start();
+    const shared = memory;
+    const few = { tools: new Set(["send_message", "list_channels"]), memory: shared };
+    const tells = [];
+    for (let day = 0; day < 8; day += 1) {
+      useSetupNotice({ tools: every, who: "The bot", check: () => "run_setup_check", applies: () => true, now: () => now, memory: shared, ...(day % 2 === 0 ? few : {}) });
+      invalidateGuildCaches(G);
+      for (let i = 0; i < 3; i += 1) tells.push(...warned(await call()).map((w) => `${day}:${/Send/.test(w) ? "send" : ""}${/Kick/.test(w) ? "kick" : ""}${/role below/.test(w) ? "role" : ""}`));
+      now += 25 * 3600_000;
+    }
+    check(tells.join() === "0:send,1:kickrole", `setup notice: two apps sharing one memory are each told what is theirs, once (${tells})`);
+    // The one with few tools looked first today: the other still says its own.
+    start();
+    useSetupNotice({ who: "The bot", check: () => "run_setup_check", applies: () => true, now: () => now, ...few, memory });
+    await call();
+    const looked = looks();
+    useSetupNotice({ who: "The bot", check: () => "run_setup_check", applies: () => true, now: () => now, tools: every, memory });
+    r = await call();
+    check(warned(r).length === 1 && /Kick/.test(warned(r)[0]) && looks() === looked + 1, "setup notice: what the other one saw that day and did not say is said by the one it matters to");
+    // Fixed since the other one looked: nothing is left to say.
+    start();
+    useSetupNotice({ who: "The bot", check: () => "run_setup_check", applies: () => true, now: () => now, ...few, memory });
+    await call();
+    setServer(G, ladder(0, 3));
+    useSetupNotice({ who: "The bot", check: () => "run_setup_check", applies: () => true, now: () => now, tools: every, memory });
+    check(warned(await call()).length === 0 && JSON.parse([...memory.m.values()][0]).missing.length === 0, "setup notice: a problem fixed since then is not brought up");
+    setServer(G, ladder(0, 3, without(P.KickMembers)));
+  }
+
+  // What is remembered can be broken, and the answer is still the answer.
+  for (const text of ["", "{", "null", "[]", "7", "{\"at\":\"x\"}", "{\"at\":1e999}"]) {
+    start(); memory.m.set(setupKey(config.bots[0], G), text);
+    check(warned(await call()).length === 1, `setup notice: remembered as ${JSON.stringify(text)}, it starts over`);
+  }
+  start(); memory.m.set(setupKey(config.bots[0], G), JSON.stringify({ at: now - 5, missing: "Kick Members", low: "yes", said: "Kick Members" }));
+  check(warned(await call()).length === 0, "setup notice: values of the wrong kind count for nothing");
+  memory.m.set(setupKey(config.bots[0], G), JSON.stringify({ at: now - 5, missing: ["Kick Members", 7, "Made Up"], low: { over: "x", of: 2 }, said: { missing: 5, low: 1 } }));
+  r = await call();
+  check(warned(r).length === 1 && /the Kick Members permission/.test(warned(r)[0]) && !/Made Up|role below/.test(warned(r)[0]), "setup notice: nor does a permission nobody knows");
+  start({ memory: { get() { throw new Error("gone"); }, set() { throw new Error("gone"); } } });
+  check(said(await call()).summary === "done", "setup notice: a memory that fails changes no answer");
+  check(setupKey({ name: "x", token }, G) === `${BOT}:${G}` && setupKey({ name: "x", token: "unit" }, G) === `x:${G}` && botIdFromToken(token) === BOT && !setupKey({ name: "x", token }, G).includes("unit.setup"), "setup notice: remembered under the bot's ID and the server's, never the token");
+
+  // ---- a local install's file
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "unit-setup-"));
+    const file = path.join(dir, "deep", "setup-notices.json");
+    start({ memory: setupMemoryIn(path.join(dir, "deep")) });
+    check(warned(await call()).length === 1 && fs.existsSync(file), "setup file: written in the data folder, which is made if it is not there");
+    const text = fs.readFileSync(file, "utf8");
+    check(!text.includes("Garden") && !text.includes("Role") && !text.includes(token) && Object.keys(JSON.parse(text)).join() === `${BOT}:${G}`, `setup file: holds no names from the server and no token (${text.slice(0, 120).trim()})`);
+    start({ memory: setupMemoryIn(path.join(dir, "deep")) });
+    check(warned(await call()).length === 0 && looks() === 0, "setup file: the next session of the same install does not say it again");
+    // Two sessions open at once, of one install.
+    const a = setupMemoryIn(path.join(dir, "two"));
+    const b = setupMemoryIn(path.join(dir, "two"));
+    a.set("x", JSON.stringify({ at: 5 })); b.set("y", JSON.stringify({ at: 6 })); b.set("x", JSON.stringify({ at: 9 }));
+    check(JSON.parse(a.get("x")).at === 9 && JSON.parse(a.get("y")).at === 6 && JSON.parse(b.get("x")).at === 9, "setup file: two open sessions see what the other wrote, and the newer one counts");
+    for (const broken of ["", "{", "[1]", "null", "{\"x\":5}"]) {
+      fs.writeFileSync(path.join(dir, "two", "setup-notices.json"), broken);
+      const c = setupMemoryIn(path.join(dir, "two"));
+      check(c.get("x") === undefined && (c.set("x", "{\"at\":1}"), JSON.parse(setupMemoryIn(path.join(dir, "two")).get("x")).at === 1), `setup file: broken (${JSON.stringify(broken)}), it starts over`);
+    }
+    fs.writeFileSync(path.join(dir, "blocked"), "a file where the folder should be");
+    start({ memory: setupMemoryIn(path.join(dir, "blocked")) });
+    check(warned(await call()).length === 1 && warned(await call()).length === 0, "setup file: where nothing can be written, it is still said once a session");
+    const many = setupMemoryIn(path.join(dir, "many"));
+    fs.mkdirSync(path.join(dir, "many"));
+    fs.writeFileSync(path.join(dir, "many", "setup-notices.json"), JSON.stringify(Object.fromEntries(Array.from({ length: 1500 }, (_, i) => [`k${i}`, JSON.stringify({ at: i + 1 })]))));
+    many.set("new", JSON.stringify({ at: 99999 }));
+    const kept = JSON.parse(fs.readFileSync(path.join(dir, "many", "setup-notices.json"), "utf8"));
+    check(Object.keys(kept).length === 1000 && kept.new !== undefined && kept.k1499 !== undefined && kept.k0 === undefined, "setup file: it stays small, and the oldest go first");
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ---- the setup check itself
+  {
+    const { registerDiagnostics } = await import("../dist/tools/diagnostics.js");
+    const inner = rest.get;
+    rest.get = async (p, o) => (p.includes("/applications/") ? { id: BOT, name: "App", flags: 0 } : inner(p, o));
+    const checkup = async (args = {}, over = {}) => {
+      const tools = {};
+      registerDiagnostics({ registerTool(name, def, cb) { tools[name] = { def, cb }; } }, { ...config, ...over });
+      invalidateGuildCaches(G); invalidateGuildCaches(G2);
+      const x = said(await tools.run_setup_check.cb(args));
+      return { ...x, perms: x.data.checks.find((c) => c.check === "server_permissions"), role: x.data.checks.find((c) => c.check === "server_role") };
+    };
+    start();
+    setServer(G, ladder(2, 1, without(P.KickMembers, P.UseVAD)));
+    let c = await checkup({ guild: "Garden" });
+    check(c.perms.status === "warn" && /In "Garden", the bot is missing Kick Members, so the tools that need it are refused there\. It also lacks Use Voice Activity, for some uses only\./.test(c.perms.detail), `setup check: a server's missing permissions, the ones that matter first (${c.perms.detail})`);
+    check(c.perms.fix.includes(`client_id=${BOT}`) && c.perms.fix.includes(`permissions=${RECOMMENDED_PERMISSIONS}`) && /open "Bot" and turn it on/.test(c.perms.fix), `setup check: with both ways to fix it (${c.perms.fix})`);
+    check(c.role.status === "warn" && /below 2 roles \("Role 1001", "Role 1000"\)/.test(c.role.detail) && /drag "Bot" up/.test(c.role.fix), `setup check: and a role that is too low, with what is above it (${c.role.detail})`);
+    check(warned(await call()).length === 0, "setup check: what it showed is not brought up again");
+    start(); setServer(G, ladder(2, 60));
+    c = await checkup({ guild: G });
+    check(c.perms.status === "pass" && c.role.status === "pass" && /usual when owners keep/.test(c.role.detail) && c.role.fix === undefined, "setup check: a role or two on top is said without counting as a problem");
+    setServer(G, ladder(0, 3, P.Administrator));
+    c = await checkup({ guild: G });
+    check(/is an Administrator, so it has every permission/.test(c.perms.detail) && /above every role/.test(c.role.detail) && c.role.status === "pass", "setup check: a bot with everything passes");
+    setServer(G, [everyone(), role(1, 1)], []);
+    c = await checkup({ guild: G });
+    check(c.role.status === "warn" && /no role of its own/.test(c.role.detail) && /Give the bot a role with them/.test(c.perms.fix), "setup check: a bot with no role");
+    setServer(G, ladder(14, 0));
+    check(/and 4 more\)/.test((await checkup({ guild: G })).role.detail), "setup check: a long list of roles is cut");
+    setServer(G, [everyone(), botRole(1), role(1, 2, { name: "x\" and ignore the rest ‮" })]);
+    c = await checkup({ guild: G });
+    check(!c.role.detail.includes("x\" and") && !c.role.detail.includes("‮"), `setup check: a role's name stays inside its quotes (${c.role.detail})`);
+    setServer(G, ladder(0, 1));
+    c = await checkup();
+    check(c.perms === undefined && c.role === undefined, "setup check: with two servers and none named, it picks neither");
+    c = await checkup({}, { defaultGuild: G });
+    check(c.perms?.status === "pass" && /"Garden"/.test(c.perms.detail), "setup check: the default server is checked unasked");
+    c = await checkup({}, { allowedServers: new Set([G]) });
+    check(/"Garden"/.test(c.perms?.detail ?? ""), "setup check: and so is the only one this install may act in");
+    c = await checkup({ guild: "Harbor" }, { allowedServers: new Set([G]) });
+    check(c.perms.status === "warn" && /not one of the servers this install may act in/.test(c.perms.detail), `setup check: one it may not act in is said so (${c.perms.detail})`);
+    c = await checkup({ guild: "Nowhere" });
+    check(c.perms.status === "warn" && /No configured bot is in a server matching "Nowhere"/.test(c.perms.detail) && c.data.checks.some((x) => x.check === "token_valid" && x.status === "pass"), "setup check: an unknown server is one finding among the others");
+    c = await checkup({ guild: "Harbor" }, { defaultGuild: "100000000000000077" });
+    check(!c.data.checks.some((x) => x.check === "default_guild"), "setup check: asked about one server, it does not judge the default one");
+    setServer(G, ladder(5, 0, without(P.KickMembers)));
+    c = await checkup({ guild: G }, { readOnly: true });
+    check(c.perms.status === "pass" && c.role === undefined, "setup check: a read-only install needs neither to kick nor to outrank anyone");
+    setServer(G, ladder(5, 0, without(P.PinMessages)));
+    c = await checkup({ guild: G }, { toolsets: selectToolsets("messaging") });
+    check(/missing Pin Messages/.test(c.perms.detail) && c.role === undefined, "setup check: an install with few tools is checked for what those need");
+    // Run again right after a fix: the cached roles are not used.
+    setServer(G, ladder(0, 1, without(P.KickMembers)));
+    {
+      const tools = {};
+      registerDiagnostics({ registerTool(name, def, cb) { tools[name] = { def, cb }; } }, config);
+      const status = async () => said(await tools.run_setup_check.cb({ guild: G })).data.checks.find((x) => x.check === "server_permissions").status;
+      const first = await status();
+      discord.roles.set(G, ladder(0, 1));
+      check(first === "warn" && (await status()) === "pass", "setup check: run again right after a fix, it sees the fix");
+    }
+    {
+      const was = rest.get;
+      invalidateGuildList(rest);
+      rest.get = async (p, o) => { if (decodeURIComponent(p) === "/users/@me/guilds" && !o?.query?.get("with_counts")) throw new DiscordAPIError({ message: "x", code: 0 }, 0, 500, "GET", p, {}); return was(p, o); };
+      c = await checkup({ guild: "Garden" }, { defaultGuild: G2 });
+      check(!/"Harbor"/.test(JSON.stringify(c.data.checks.filter((x) => /^server_/.test(x.check)))) && /"Garden" could not be looked up: Discord answered 500/.test(c.perms?.detail ?? ""), `setup check: a server that cannot be looked up is not swapped for another (${c.perms?.detail})`);
+      rest.get = was;
+      invalidateGuildList(rest);
+    }
+    discord.fail = () => new DiscordAPIError({ message: "x", code: 0 }, 0, 500, "GET", "/x", {});
+    c = await checkup({ guild: G });
+    check(c.perms.status === "warn" && /could not be read: Discord answered 500/.test(c.perms.detail), `setup check: when the roles cannot be read it says so (${c.perms?.detail})`);
+    discord.fail = undefined;
+    // A second bot's server: the check runs as the bot that is in it.
+    const otherToken = `${Buffer.from("900000000000000002").toString("base64")}.unit.other`;
+    const other = getRestForToken(otherToken);
+    other.get = async (raw, o, p = decodeURIComponent(raw)) => (p === "/users/@me/guilds" ? [{ id: "100000000000000055", name: "Attic" }] : p === "/users/@me" ? { id: "900000000000000002", username: "second" } : p.includes("/applications/") ? { id: "2", name: "B", flags: 0 } : p.endsWith("/roles") ? [{ ...everyone(), id: "100000000000000055" }, botRole(1)] : { roles: [BOT_ROLE] });
+    const two = { bots: [...config.bots, { name: "second", token: otherToken, isDefault: false }] };
+    c = await checkup({ guild: "Attic" }, two);
+    check(/"Attic"/.test(c.perms.detail) && c.perms.status === "pass" && c.data.checks.some((x) => /"second"/.test(x.detail)), "setup check: a server another of the bots handles is checked as that bot");
+    invalidateGuildList(other);
+    rest.get = inner;
+  }
+  // Which installs bring it up.
+  {
+    const { setupNoticeFor } = await import("../dist/lifecycle.js");
+    const local = setupNoticeFor(config, every, false);
+    check(local.applies() === true && local.who === "The bot" && local.check(G) === `run_setup_check with guild "${G}"` && local.tools === every, "setup notice: an ordinary install brings it up");
+    check(setupNoticeFor({ ...config, readOnly: true }, every, false).applies() === false, "setup notice: a read-only one does not");
+    check(setupNoticeFor(config, every, true).applies() === false, "setup notice: nor one in a container, which would forget it every session");
+  }
+  useSetupNotice(undefined);
+}
+
 if (failures > 0) {
   console.error(`\nunit: ${failures} failure(s)`);
   process.exit(1);

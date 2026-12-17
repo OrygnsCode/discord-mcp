@@ -1,5 +1,6 @@
 import { VERSION, type ServerConfig } from "./config.js";
 import { IS_INSTALLED, dataDir } from "./home.js";
+import { setupMemoryIn, useSetupNotice, type SetupNoticeOptions } from "./setupNotice.js";
 import { checksForUpdates, startUpdateCheck } from "./updateCheck.js";
 
 // When the background work starts: the Discord gateway connection and the
@@ -94,6 +95,25 @@ export async function startBackgroundWork(config: ServerConfig): Promise<void> {
   // Whether a newer version is out, asked of npm at most once a day and
   // never waited for (see updateCheck.ts).
   void startUpdateCheck({ current: VERSION, dir: dataDir(), installed: checksForUpdates(process.env, IS_INSTALLED) });
+  // What the bot still needs in a server is mentioned once.
+  const { runContext } = await import("./usageReport.js");
+  const { effectiveTools } = await import("./server.js");
+  useSetupNotice(setupNoticeFor(config, effectiveTools(config), runContext() === "container"));
+}
+
+// How this install brings up what its bot still needs (setupNotice.ts). Not
+// unasked in read-only mode, which needs next to nothing, nor in a
+// container, whose data folder often lasts one session: there it would be
+// said in every one. The setup check says it whenever it is asked.
+export function setupNoticeFor(config: ServerConfig, tools: ReadonlySet<string>, container: boolean): SetupNoticeOptions {
+  const unasked = config.readOnly !== true && !container;
+  return {
+    tools,
+    who: "The bot",
+    check: (serverId) => `run_setup_check with guild "${serverId}"`,
+    memory: setupMemoryIn(dataDir()),
+    applies: () => unasked,
+  };
 }
 
 // Calls still running. A shutdown lets them finish first, so a change that

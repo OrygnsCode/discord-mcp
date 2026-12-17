@@ -32,6 +32,7 @@ import {
   getResultNotes,
   runWithActingContext,
   setActingBot,
+  setServerClient,
   setTargetServer,
 } from "../discord/actingContext.js";
 import {
@@ -56,6 +57,7 @@ import { setting, settingSource } from "../settings.js";
 import { gatewayKeepsCacheFresh, isGatewayBot } from "../discord/gateway.js";
 import { MessageLinkError, parseMessageLink, rememberMessageLink } from "../discord/messageLinks.js";
 import { oneLine, quoted } from "../discord/names.js";
+import { noteSetup } from "../setupNotice.js";
 import { pendingUpdateNotice, updateNoticeGiven } from "../updateCheck.js";
 import { VERSION } from "../config.js";
 import { summarizeHidden, type HiddenSummary } from "../discord/hiddenChannels.js";
@@ -189,6 +191,10 @@ export function guarded<A>(
       } catch (err) {
         result = problemResult(err);
       }
+      // What the bot still needs in this server, when it is worth saying
+      // (setupNotice.ts). First, since it may wait for Discord and nothing
+      // below does.
+      await noteSetup(result);
       // A newer version, when one is out, is mentioned once per session,
       // on the first result that can carry it.
       const update = pendingUpdateNotice(VERSION);
@@ -442,8 +448,10 @@ export async function enter(
         setActingBot({ bot: bot.name, server: resolution.guildName });
       }
       setTargetServer(resolution.guildName, resolution.guildId);
+      const rest = getRestForToken(bot.token);
+      setServerClient({ rest, key: setupKey(bot, resolution.guildId) });
       return {
-        rest: getRestForToken(bot.token),
+        rest,
         guildId: resolution.guildId,
         guildName: resolution.guildName,
         bot,
@@ -536,6 +544,11 @@ export function onlyServer(
       { error_kind: "no_server", servers: list }
     )
   );
+}
+
+// What a bot's setup in one server is remembered under (setupNotice.ts).
+export function setupKey(bot: { name: string; token: string }, guildId: string): string {
+  return `${botIdFromToken(bot.token) ?? bot.name}:${guildId}`;
 }
 
 // A bot token starts with its bot's user ID, which is the app's ID, in

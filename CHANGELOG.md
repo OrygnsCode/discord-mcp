@@ -5,6 +5,22 @@ The format follows Keep a Changelog, and the project follows semantic
 versioning. Version 1.0.0 marked the public launch; releases since follow
 semver.
 
+## Unreleased
+
+### Added
+
+- Your AI now tells you once when the bot isn't fully set up in a server,
+  like a missing permission or a role that was never moved up, and offers
+  to help fix it.
+- run_setup_check looks at the bot's permissions and role order in a
+  server. Name the server with guild, or leave it out for your default
+  one.
+
+### Changed
+
+- When something is refused because of the bot's permissions or role, the
+  answer points to run_setup_check.
+
 ## 2.3.2 (2026-12-14)
 
 ### Fixed

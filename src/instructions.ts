@@ -89,11 +89,12 @@ export function serverInstructions(facts: InstructionFacts): string {
 
   const last: string[] = [];
   if (has("undo_change")) last.push("A result names the change_id that undo_change reverses, when the change can be reversed.");
-  // run_setup_check checks the token, intents and default server, not
-  // permissions in a server: a refusal is explained by explain_permissions.
+  // One refusal is explained by explain_permissions, in a channel too; what
+  // the bot lacks in a whole server is listed by run_setup_check.
   last.push(
     has("explain_permissions")
-      ? "When a call is refused for permissions, explain_permissions with actor bot says what the bot has and why. When a call fails on setup, run_setup_check says what to fix."
+      ? "When a call is refused for permissions, explain_permissions with actor bot says what the bot has and why, and " +
+          "run_setup_check with guild lists everything it lacks in that server. When a call fails on setup, run_setup_check says what to fix."
       : "When a call fails on permissions or setup, run_setup_check says what to fix."
   );
   parts.push(last.join(" "));
