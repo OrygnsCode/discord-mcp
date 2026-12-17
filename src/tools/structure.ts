@@ -25,6 +25,8 @@ import {
 } from "../discord/preflight.js";
 import { resolveOne, noSingleMatch } from "../discord/resolve.js";
 import { describeRateLimit } from "../discord/client.js";
+import { gatewayKeepsCacheFresh, isGatewayBot } from "../discord/gateway.js";
+import { hiddenChannelsIn } from "../discord/hiddenChannels.js";
 import { gateDestructive } from "../safety.js";
 import { quoted } from "../discord/names.js";
 import {
@@ -48,6 +50,7 @@ import {
   planReorder,
   reorderRequests,
   syncPermissionsParam,
+  unseenInGroups,
   type OrderChannel,
   type ReorderItem,
   type ReorderMove,
@@ -462,6 +465,11 @@ export function registerStructureTools(
         const c = byId.get(p.id)!;
         return `${channelLabel(c)} is ${p.index + 1} of ${p.of} among ${groupName(p.group)}`;
       });
+      // Known only for the bot that holds the live connection.
+      const unseen = isGatewayBot(rest)
+        ? unseenInGroups(hiddenChannelsIn(guildId, { listed: new Set(all.map((c) => c.id)), current: gatewayKeepsCacheFresh(rest) }), plan.placed)
+        : undefined;
+      if (unseen) warnings.push(unseen);
       const clampedNote = plan.placed.some((p) => p.clamped) ? ["A position past the end of its group put the channel last."] : [];
       return ok(
         `Moved ${plan.placed.length} channel(s): ${said.join("; ")}.` + undoNote(recorded),

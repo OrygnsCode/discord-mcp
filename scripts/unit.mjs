@@ -1651,7 +1651,75 @@ check(getRestForToken("aaa") !== getRestForToken("bbb"), "different tokens retur
   plan = planReorder([...cats, ...inCat], [{ id: "120000000000000001", parent: "110000000000000009", index: 99 }]);
   const moved = plan.updates.find((u) => u.id === "120000000000000001");
   check(moved?.parent_id === "110000000000000009" && plan.placed[0].clamped && plan.placed[0].index === 0 && plan.placed[0].of === 1, "reorder: a move into another category sends the new parent, and a place past the end is last and noted");
-  check(plan.updates.some((u) => u.id === "120000000000000002" && u.position === 0), "reorder: the channel left behind closes the gap");
+  check(plan.updates.length === 1, `reorder: the channel left behind is in order as it stands, so it is not touched (${JSON.stringify(plan.updates)})`);
+  {
+    // Channels the bot cannot see are missing from its list, and sit in the
+    // gaps between the positions of the ones it can.
+    const C = "110000000000000001";
+    const at = (n, position, parent = C, type = 0) => ch(String(130000000000000000n + BigInt(n)), `c${n}`, type, position, parent);
+    const bySort = (a, b) => a.position - b.position || (BigInt(a.id) < BigInt(b.id) ? -1 : 1);
+    const after = (all, updates) => { const u = new Map(updates.map((x) => [x.id, x])); return all.map((c) => ({ ...c, ...(u.has(c.id) ? { position: u.get(c.id).position, parent_id: u.get(c.id).parent_id !== undefined ? u.get(c.id).parent_id : c.parent_id } : {}) })).sort(bySort); };
+    const names = (list, parent = C) => list.filter((c) => c.parent_id === parent).map((c) => c.name).join();
+    const unseen = at(2, 1);
+    const seenOnes = [at(1, 0), at(3, 2), at(4, 3)];
+    let p = planReorder(seenOnes, [{ id: seenOnes[2].id, index: 0 }]);
+    check(names(after([...seenOnes, unseen], p.updates)) === "c4,c2,c1,c3" && p.updates.every((u) => u.position !== 1), `reorder: a channel it cannot see stays second while the others trade places around it (${names(after([...seenOnes, unseen], p.updates))})`);
+    p = planReorder(seenOnes, [{ id: seenOnes[0].id, parent: null, index: 0 }]);
+    check(p.updates.length === 1 && names(after([...seenOnes, unseen], p.updates)) === "c2,c3,c4", "reorder: one leaving the category moves nothing that stays");
+    const guest = at(9, 7, null);
+    p = planReorder([...seenOnes, guest], [{ id: guest.id, parent: C, index: 3 }]);
+    check(names(after([...seenOnes, guest, unseen], p.updates)) === "c1,c2,c3,c4,c9" && p.updates.length === 1, "reorder: one coming in last leaves every other where it is");
+    const gaps = [at(1, 1), at(3, 3), at(4, 4), at(6, 6)];
+    const hidden = [at(2, 2), at(5, 5)];
+    p = planReorder([...gaps, guest], [{ id: guest.id, parent: C, index: 2 }]);
+    check(names(after([...gaps, guest, ...hidden], p.updates)) === "c1,c2,c3,c9,c4,c5,c6" && p.updates.map((u) => `${u.id.slice(-1)}:${u.position}`).join() === "9:4,4:5", `reorder: one coming into the middle moves only what is in its way (${names(after([...gaps, guest, ...hidden], p.updates))})`);
+    const tied = [at(1, 4), at(2, 4), at(3, 4)];
+    p = planReorder(tied, [{ id: tied[0].id, parent: null, index: 0 }]);
+    const p2 = planReorder(tied, [{ id: tied[1].id, index: 1 }]);
+    check(p.updates.length === 1 && p2.updates.length === 0, "reorder: channels that share a number are left sharing it while their order is right");
+
+    // Any server: what was asked for is what Discord will show, and within a
+    // group no unseen channel changes places.
+    let seed = 11;
+    const rnd = (n) => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) % n; };
+    const wrong = { order: 0, unseen: 0, negative: 0, strangers: 0, moves: 0 };
+    let within = 0;
+    for (let round = 0; round < 3000; round += 1) {
+      const everything = [];
+      const spread = rnd(2) === 0;
+      let pos = 0;
+      for (const parent of [null, C, "110000000000000002"]) for (let i = rnd(8); i > 0; i -= 1) { pos += spread ? 1 + rnd(3) : rnd(2); everything.push(at(everything.length * 7 + rnd(6) + 1, pos, parent, rnd(4) === 0 ? 2 : 0)); }
+      const blind = new Set(everything.filter(() => rnd(4) === 0).map((c) => c.id));
+      const list = everything.filter((c) => !blind.has(c.id));
+      if (list.length === 0) continue;
+      const stays = rnd(2) === 0;
+      const asked = Array.from({ length: 1 + rnd(3) }, () => ({ id: list[rnd(list.length)].id, index: rnd(7), ...(stays ? {} : { parent: [null, C, "110000000000000002"][rnd(3)] }) }));
+      const plan2 = planReorder(list, asked);
+      const result = after(everything, plan2.updates);
+      const shown = result.filter((c) => !blind.has(c.id));
+      for (const [key, group] of plan2.groups) if (shown.filter((c) => sortGroup(c) === key).map((c) => c.id).join() !== group.map((c) => c.id).join()) wrong.order += 1;
+      if (plan2.updates.some((u) => u.position < 0 || !Number.isInteger(u.position))) wrong.negative += 1;
+      if (plan2.updates.some((u) => blind.has(u.id))) wrong.strangers += 1;
+      if (plan2.updates.some((u) => { const c = list.find((x) => x.id === u.id); return u.position === c.position && u.parent_id === undefined; })) wrong.moves += 1;
+      if (stays && spread) {
+        within += 1;
+        const rank = (chs) => { const g = new Map(); for (const c of [...chs].sort(bySort)) { const k = sortGroup(c); g.set(k, [...(g.get(k) ?? []), c.id]); } return [...g].sort().flatMap(([, ids]) => ids.map((id, i) => (blind.has(id) ? `${id}@${i}` : ""))).filter(Boolean).sort().join(); };
+        if (rank(everything) !== rank(result)) wrong.unseen += 1;
+      }
+    }
+    check(wrong.order === 0 && wrong.negative === 0 && wrong.strangers === 0 && wrong.moves === 0, `reorder: 3,000 made-up servers come out in the order asked for, with nothing sent that changes nothing (${JSON.stringify(wrong)})`);
+    check(within > 500 && wrong.unseen === 0, `reorder: and in ${within} of them, reordered within their groups, every unseen channel keeps its exact place`);
+  }
+  {
+    // What the answer says about the ones it cannot see.
+    const { unseenInGroups } = await import("../dist/tools/categoryMove.js");
+    const hid = (type, parent_id) => ({ id: "1", type, parent_id, position: 3 });
+    const groups = ["110000000000000001:text", "categories", "110000000000000001:text"].map((group, i) => ({ id: String(i), group, index: i, of: 5, clamped: false }));
+    const C = "110000000000000001";
+    check(unseenInGroups([hid(0, C), hid(2, C), hid(0, null), hid(0, "110000000000000002")], groups) === "1 channel the bot cannot see is among these too: it keeps its place and is not counted here.", "reorder: one unseen channel in the group is mentioned, and those elsewhere are not");
+    check(unseenInGroups([hid(0, C), hid(15, C), hid(4, null)], groups) === "3 channels the bot cannot see are among these too: they keep their places and are not counted here.", "reorder: so are several, a forum and a category among them");
+    check(unseenInGroups([hid(2, C)], groups) === undefined && unseenInGroups([hid(0, C)], []) === undefined && unseenInGroups([], groups) === undefined && unseenInGroups(undefined, groups) === undefined, "reorder: and nothing is said when there are none, or nobody knows");
+  }
   // Nothing to do.
   plan = planReorder(cats.map((c, i) => ({ ...c, position: i })), [{ id: "110000000000000001", index: 0 }]);
   check(plan.updates.length === 0, "reorder: a channel already in place changes nothing");
@@ -4326,6 +4394,10 @@ try {
   // Found live: Discord gives a server's features in a different order each
   // read, and a confirmation is tied to the preview's words, so an undo of a
   // Community switch could never be confirmed. The preview must not change.
+  {
+    const same = planUndo(rec([serverEdit]), { ...base, guild: Object.fromEntries(Object.entries(serverEdit.fields).map(([k, v]) => [k, v.before])) });
+    check(same.length === 1 && same[0].type === "skip" && same[0].lines.join() === "The server settings are already as they were.", `undo: server settings already back are said in plain words (${JSON.stringify(same[0]?.lines)})`);
+  }
   const order1 = planUndo(rec([{ op: "updated", kind: "server", id: G, name: "Dev", fields: { features: { before: ["SOUNDBOARD"], after: ["SOUNDBOARD", "NEWS", "COMMUNITY"] } } }]), { ...base, guild: { features: ["COMMUNITY", "NEWS", "SOUNDBOARD"] } });
   const order2 = planUndo(rec([{ op: "updated", kind: "server", id: G, name: "Dev", fields: { features: { before: ["SOUNDBOARD"], after: ["SOUNDBOARD", "NEWS", "COMMUNITY"] } } }]), { ...base, guild: { features: ["NEWS", "SOUNDBOARD", "COMMUNITY"] } });
   check(JSON.stringify(order1.map((a) => a.lines)) === JSON.stringify(order2.map((a) => a.lines)) && /COMMUNITY/.test(JSON.stringify(order1.map((a) => a.lines))), "undo: the preview of a features change reads the same whatever order Discord lists them in");
@@ -11725,6 +11797,19 @@ try {
   check(cleanToken(`  ${token}\r\n`) === token && cleanToken(`${zwsp}${token}${zwsp}`) === token && cleanToken(`${token.slice(0, 10)}${nbsp}${token.slice(10)}`) === token, "token: spaces, line breaks, and invisible characters copied along are dropped");
   check(cleanToken(`"${token}"`) === token && cleanToken(`'${token}'`) === token && cleanToken(`Bot ${token}`) === token, "token: so are surrounding quotes and a Bot prefix");
   check(tokenShape(token) === "ok", "token: a bot token's shape is ok");
+  {
+    // What the hidden prompt says about a paste.
+    const { arrivedText } = lib;
+    const n = token.length;
+    const paste = `${String.fromCharCode(27)}[200~ "${token}"\r\n${String.fromCharCode(27)}[201~`;
+    check(arrivedText("") === "" && arrivedText("  \r\n") === "" && arrivedText(zwsp) === "", "arrived: nothing, or only blanks, says nothing");
+    check(arrivedText("x") === "got 1 character, press Enter" && arrivedText(token) === `got ${n} characters, press Enter`, "arrived: one character, or a whole token, is counted");
+    check(arrivedText(paste) === arrivedText(token), "arrived: what is taken off a token is not counted");
+    check(!arrivedText(token).includes(token.slice(0, 4)), "arrived: the token itself is never shown");
+    const full = arrivedText(token);
+    const short = `got ${n} characters`;
+    check(arrivedText(token, full.length) === full && arrivedText(token, full.length - 1) === short && arrivedText(token, short.length) === short && arrivedText(token, short.length - 1) === `got ${n}` && arrivedText(token, `got ${n}`.length - 1) === "" && arrivedText(token, -5) === "", "arrived: it says less where the row is short, and nothing where it has no room");
+  }
   check(tokenShape(`${token}${String.fromCharCode(0x2026)}`) === "unusable" && tokenShape(`${token}${String.fromCharCode(0xe9)}`) === "unusable", "token: a character outside plain ASCII makes it unusable");
   // Why that is checked before calling Discord: fetch throws on it.
   let headerRefused = false;

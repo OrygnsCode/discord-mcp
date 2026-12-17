@@ -5,7 +5,7 @@ The format follows Keep a Changelog, and the project follows semantic
 versioning. Version 1.0.0 marked the public launch; releases since follow
 semver.
 
-## Unreleased
+## 2.4.0 (2026-12-16)
 
 ### Added
 
@@ -15,6 +15,12 @@ semver.
 - run_setup_check looks at the bot's permissions and role order in a
   server. Name the server with guild, or leave it out for your default
   one.
+- Setup shows that your pasted token arrived, and how long it is.
+
+### Fixed
+
+- Reordering leaves channels the bot can't see where they are, instead of
+  pushing them around.
 
 ### Changed
 

@@ -1,10 +1,12 @@
 // Loaded with --import by smoke-wizard.mjs, before the wizard starts. Stands
 // in for fetch: plays Discord the way SMOKE_DISCORD says, answers the usage
 // report, and writes every request to SMOKE_FETCH_LOG. With
-// SMOKE_STDIN_ERROR set, the terminal fails once the wizard is reading it.
+// SMOKE_STDIN_ERROR set, the terminal fails once the wizard is reading it;
+// with SMOKE_TTY set, its input is a terminal of that many columns that can
+// hide what is typed.
 import { appendFileSync } from "node:fs";
 
-const { SMOKE_FETCH_LOG: log, SMOKE_DISCORD = "", SMOKE_STDIN_ERROR } = process.env;
+const { SMOKE_FETCH_LOG: log, SMOKE_DISCORD = "", SMOKE_STDIN_ERROR, SMOKE_TTY } = process.env;
 const mode = new Set(SMOKE_DISCORD.split(",").filter(Boolean));
 let calls = 0;
 let appCalls = 0;
@@ -60,6 +62,14 @@ globalThis.fetch = async (input, init = {}) => {
   }
   return Response.json({ message: "404: Not Found" }, { status: 404 });
 };
+
+// A terminal, as far as the wizard can tell: what is typed is hidden, and
+// arrives as it is typed instead of line by line.
+if (SMOKE_TTY) {
+  Object.defineProperty(process.stdin, "isTTY", { value: true });
+  process.stdin.setRawMode = () => process.stdin;
+  Object.defineProperty(process.stdout, "columns", { value: Number(SMOKE_TTY) });
+}
 
 if (SMOKE_STDIN_ERROR) {
   const timer = setInterval(() => {

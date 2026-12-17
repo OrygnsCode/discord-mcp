@@ -54,7 +54,8 @@ you find out immediately if something is wrong rather than later:
 1. It points you to the Discord Developer Portal to create an application
    and a bot, if you do not have one.
 2. It takes the bot token. The screen echo is off, so the token is not
-   displayed as you paste it. It then checks the token with Discord and
+   displayed as you paste it; the prompt counts the characters instead, so
+   you can see that it arrived. It then checks the token with Discord and
    tells you the bot's name if it worked.
 3. It reads which privileged intents are enabled and waits while you turn
    on any that are missing, rechecking when you press Enter. This is the

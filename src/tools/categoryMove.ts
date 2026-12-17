@@ -68,8 +68,13 @@ export interface MoveDecision {
 // category) the text-like channels, then the voice and stage ones below
 // them, whatever their numbers say. Positions are not unique: two channels
 // can share one, and Discord then sorts them by ID, so sending one channel's
-// new position alone can leave it short of where it was asked to go. A
-// reorder here sends the whole group's order, as the Discord app does.
+// new position alone can leave it short of where it was asked to go. So a
+// reorder here works out the whole group's order.
+//
+// A bot's channel list leaves out the channels it cannot see, and they hold
+// positions too. Numbering the visible ones anew from 0 would push them
+// about, so the visible ones trade the positions they already have: what
+// sits in a gap between them stays in that gap.
 
 export interface OrderChannel extends ChannelForMove {
   position: number;
@@ -94,6 +99,21 @@ export interface ReorderMove {
   parent?: string | null;
   // Where it goes among its group, from 0 at the top.
   index: number;
+}
+
+// What to say when channels the bot cannot see sit where it put a channel:
+// its own count of that group is short of what people see. Undefined when
+// there are none, or nobody knows.
+export function unseenInGroups(
+  hidden: readonly { type: number; parent_id?: string | null }[] | undefined,
+  placed: ReorderPlan["placed"]
+): string | undefined {
+  const groups = new Set(placed.map((p) => p.group));
+  const n = hidden?.filter((c) => groups.has(sortGroup(c))).length ?? 0;
+  if (n === 0) return undefined;
+  return n === 1
+    ? "1 channel the bot cannot see is among these too: it keeps its place and is not counted here."
+    : `${n} channels the bot cannot see are among these too: they keep their places and are not counted here.`;
 }
 
 export interface ReorderPlan {
@@ -134,17 +154,28 @@ export function planReorder(channels: readonly OrderChannel[], moves: readonly R
   }
   const updates: ReorderPlan["updates"] = [];
   const affected = new Map<string, OrderChannel[]>();
+  const before = new Map(channels.map((c) => [c.id, c]));
   for (const key of touched) {
     const list = groups.get(key) ?? [];
     affected.set(key, list);
-    list.forEach((c, i) => {
+    const stayed = list.map((c) => before.get(c.id)!).filter((c) => sortGroup(c) === key);
+    // A group a channel only left, or that ends up as it was, is in order as
+    // it stands.
+    const asItStands = stayed.length === list.length && stayed.every((c, i) => i === 0 || bySortOrder(stayed[i - 1]!, c) < 0);
+    // Otherwise the ones that stayed take their old positions in the new
+    // order, and one that came in goes right behind the channel above it.
+    // Where that leaves no room, the rest move down by one.
+    const positions = stayed.map((c) => c.position).sort((a, b) => a - b);
+    let last = -1;
+    for (const c of list) {
+      const was = before.get(c.id)!;
       const moved = (c.parent_id ?? null) !== (originalParent.get(c.id) ?? null);
-      const original = channels.find((x) => x.id === c.id);
-      if (moved || original?.position !== i) {
-        updates.push({ id: c.id, position: i, ...(moved ? { parent_id: c.parent_id ?? null } : {}) });
+      const position = asItStands ? was.position : Math.max(sortGroup(was) === key ? positions.shift()! : 0, last + 1);
+      if (moved || was.position !== position) {
+        updates.push({ id: c.id, position, ...(moved ? { parent_id: c.parent_id ?? null } : {}) });
       }
-      c.position = i;
-    });
+      c.position = last = position;
+    }
   }
   const placed = moves
     .filter((m) => model.has(m.id))

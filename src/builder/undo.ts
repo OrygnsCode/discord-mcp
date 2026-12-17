@@ -376,7 +376,7 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
           type: "skip",
           entry: i,
           name: e.name,
-          lines: lines.length ? lines : [`${label(e.kind, e.name, tOf(e))} is already as it was.`],
+          lines: lines.length ? lines : [e.kind === "server" ? "The server settings are already as they were." : `${label(e.kind, e.name, tOf(e))} is already as it was.`],
         });
         return;
       }

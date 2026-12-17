@@ -45,6 +45,7 @@ import {
   uniqueBotName,
   serializeBotsFile,
   addBotToBotsFile,
+  arrivedText,
   cleanToken,
   tokenShape,
   DiscordUnreachable,
@@ -97,6 +98,9 @@ const input: {
   started: boolean;
   lastWasCR: boolean;
   error: unknown;
+  // Told what has been typed so far on the line being read, after each piece
+  // of input.
+  typed: ((line: string) => void) | undefined;
 } = {
   buffer: "",
   lines: [],
@@ -105,6 +109,7 @@ const input: {
   started: false,
   lastWasCR: false,
   error: undefined,
+  typed: undefined,
 };
 
 function deliverLine(line: string | undefined): void {
@@ -143,6 +148,7 @@ function feedInput(text: string): void {
     }
     input.buffer += ch;
   }
+  input.typed?.(input.buffer);
 }
 
 function startInput(): void {
@@ -209,7 +215,21 @@ async function askHidden(prompt: string): Promise<string> {
     note("input_visible");
     return ask(`${prompt} ${dim("(this terminal cannot hide it)")}: `);
   }
-  process.stdout.write(`${prompt} ${dim("(input is hidden)")}: `);
+  const hidden = "(input is hidden)";
+  process.stdout.write(`${prompt} ${dim(hidden)}: `);
+  // How much has arrived, written over itself with backspaces, which every
+  // terminal knows.
+  const used = `${prompt} ${hidden}: `.length;
+  let shown = "";
+  input.typed = (typed) => {
+    // Nobody waits once Enter was pressed: what it said last stays.
+    if (!input.waiter) return;
+    const text = arrivedText(typed, (process.stdout.columns || 80) - used - 1);
+    if (text === shown) return;
+    const shorter = Math.max(0, shown.length - text.length);
+    process.stdout.write("\b".repeat(shown.length) + (text && green(text)) + " ".repeat(shorter) + "\b".repeat(shorter));
+    shown = text;
+  };
   try {
     const line = await nextLine();
     process.stdout.write("\n");
@@ -217,6 +237,7 @@ async function askHidden(prompt: string): Promise<string> {
     if (line.trim().toLowerCase() === "q") throw new Cancelled();
     return line.trim();
   } finally {
+    input.typed = undefined;
     try {
       process.stdin.setRawMode(false);
     } catch {

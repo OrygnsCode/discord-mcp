@@ -145,6 +145,79 @@ try {
   check(rejects.report.outcome === "cancelled" && rejects.report.step === "token" && !("error" in rejects.report) && !("code" in rejects.report), "rejects: reports cancelled at the token step, with no error or code");
   check(["token_secret", "token_unusable", "token_ctrl_v", "token_control", "input_visible"].every((t) => rejects.trouble.includes(t)) && rejects.trouble.length === 5, `rejects: and what went wrong on the way (${rejects.trouble.join(", ")})`);
 
+  // At a terminal the token is hidden, so the prompt says how much arrived:
+  // a paste that did nothing and one that worked must not look the same.
+  {
+    // What is on the screen, backspaces applied.
+    const screen = (text) => {
+      const rows = [[]];
+      let at = 0;
+      for (const c of text) {
+        if (c === "\n") { rows.push([]); at = 0; } else if (c === "\r") at = 0; else if (c === "\b") at = Math.max(0, at - 1); else { rows.at(-1)[at] = c; at += 1; }
+      }
+      return rows.map((r) => Array.from(r, (c) => c ?? " ").join("").trimEnd());
+    };
+    const promptRow = (text) => screen(text).filter((r) => r.includes("Paste the bot token")).at(-1) ?? "";
+    const bracketed = (text) => `${String.fromCharCode(27)}[200~${text}${String.fromCharCode(27)}[201~`;
+    const keys = [
+      ["1\r", (t) => /How many|1\./.test(t)],
+      [ctrlV, (t) => promptRow(t).endsWith(":")],
+      [String.fromCharCode(127), (t) => promptRow(t).endsWith("got 1 character, press Enter")],
+      [token.slice(0, 30), (t) => promptRow(t).endsWith("(input is hidden):")],
+      [token.slice(30), (t) => promptRow(t).endsWith("got 30 characters, press Enter")],
+      [String.fromCharCode(127).repeat(token.length), (t) => promptRow(t).endsWith(`got ${token.length} characters, press Enter`)],
+      [bracketed(` ${token} `), (t) => promptRow(t).endsWith("(input is hidden):")],
+      ["\r", (t) => promptRow(t).endsWith(`got ${token.length} characters, press Enter`)],
+    ];
+    const seen = [];
+    let sent = 0;
+    let done = false;
+    const tty = await runWizard("typed", "fine", undefined, {
+      env: { SMOKE_TTY: "80" },
+      onOutput: (text, child) => {
+        const next = keys[sent];
+        if (next && next[1](text)) {
+          seen.push(promptRow(text));
+          sent += 1;
+          child.stdin.write(next[0]);
+        } else if (!next && !done && /Choose 1-3/.test(text)) {
+          // The next question shows what is typed, so it counts nothing.
+          done = true;
+          child.stdin.write("1");
+          setTimeout(() => child.stdin.end("\r\r\r\r\r\r"), 200);
+        }
+      },
+    });
+    checkReport("typed", tty);
+    check(sent === keys.length, `typed: the prompt said how much had arrived at every step (${sent} of ${keys.length}: ${JSON.stringify(seen)})`);
+    check(promptRow(tty.out).endsWith(`(input is hidden): got ${token.length} characters, press Enter`) && tty.out.includes("This is smokebot"), "typed: and the token that was pasted is the one checked");
+    check(done && screen(tty.out).every((r) => !/got \d/.test(r) || r.includes("Paste the bot token")), "typed: and no other question counts what is typed");
+    check(!tty.trouble.includes("input_visible") && tty.discord.every((c) => c.auth === `Bot ${token}`), `typed: hidden, and without the marks a terminal puts around a paste (${tty.trouble})`);
+
+    // In a narrow terminal the line must not wrap: backspaces stop at the
+    // start of a row, and what was written before would stay there.
+    for (const [columns, ending] of [[60, `got ${token.length} characters`], [50, `got ${token.length}`], [45, "(input is hidden):"]]) {
+      let step = 0;
+      const pieces = ["1\r", token.slice(0, 9), token.slice(9), "\r\r\r\r\r\r"];
+      let widest = 0;
+      const narrow = await runWizard(`narrow-${columns}`, "fine", undefined, {
+        env: { SMOKE_TTY: String(columns) },
+        onOutput: (text, child) => {
+          const row = promptRow(text);
+          widest = Math.max(widest, row.length);
+          const ready = [/1\./.test(text), row.endsWith(":"), columns === 45 || /got 9( characters)?$/.test(row), columns === 45 || row.endsWith(ending)][step];
+          if (!ready || step >= pieces.length) return;
+          step += 1;
+          if (step === pieces.length) child.stdin.end(pieces[step - 1]);
+          else child.stdin.write(pieces[step - 1]);
+          // Nothing more is printed at 45 columns, so nothing calls this again.
+          if (columns === 45 && step === 2) setTimeout(() => { child.stdin.write(pieces[2]); child.stdin.end(pieces[3]); step = 4; }, 200);
+        },
+      });
+      check(promptRow(narrow.out).endsWith(ending) && widest < columns && narrow.out.includes("This is smokebot"), `typed: at ${columns} columns it stays on one row (${widest} wide: "${promptRow(narrow.out).trim()}")`);
+    }
+  }
+
   // Discord busy once, then fine: the same token is checked again on Enter,
   // and setup runs to the end. The token is pasted the way copying leaves it.
   const messy = `  "${String.fromCharCode(0x200b)}${token}"  `;

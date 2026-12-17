@@ -9,7 +9,8 @@ and read the results back.
 
 - It says Ctrl+V came through as a key: some terminals, Windows ones
   especially, do not paste with Ctrl+V while typing is hidden. Paste with a
-  right-click instead (Cmd+V on macOS, Ctrl+Shift+V on Linux).
+  right-click instead (Cmd+V on macOS, Ctrl+Shift+V on Linux). The prompt
+  says how many characters it got once the token is there.
 - It says it could not reach Discord: check that discord.com opens in your
   browser. A VPN, proxy, firewall, or antivirus can keep Node.js from
   reaching it even when the browser can.

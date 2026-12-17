@@ -656,6 +656,18 @@ export function cleanToken(raw: string): string {
   return token.replace(/\s+/g, "");
 }
 
+// Shown beside the hidden prompt while something arrives there: without it a
+// paste that worked and one that did nothing look the same. Only how much
+// came, never what. It is written over itself, which works on one row only,
+// so it says less, or nothing, where the row has no room for it.
+export function arrivedText(raw: string, room = Infinity): string {
+  const n = [...cleanToken(raw)].length;
+  if (n === 0) return "";
+  const count = `got ${n}`;
+  const said = `${count} character${n === 1 ? "" : "s"}`;
+  return [`${said}, press Enter`, said, count].find((text) => text.length <= room) ?? "";
+}
+
 // What a pasted token looks like, before Discord sees it. Three shapes
 // cannot even be sent, since fetch refuses them in a request header:
 // "ctrl_v" holds the character Ctrl+V types where a terminal reads it as a
