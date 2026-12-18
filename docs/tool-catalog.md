@@ -347,7 +347,9 @@ components are not offered. Galleries and thumbnails take ordinary URLs, or
 Reading one of these messages back works normally. Discord leaves `content`
 empty on a Components V2 message, so the digest every read tool shares pulls
 the text out of the components instead, joins it in order, renders link
-buttons as markdown links, and marks the message `components_v2`. Without
+buttons as markdown links, and marks the message `components_v2`. A
+collapsible's sections are read with their labels whether they're open or
+shut, and an overflow menu's link items read like link buttons. Without
 that a panel this feature posts would read back blank.
 
 ### 7.2 Files

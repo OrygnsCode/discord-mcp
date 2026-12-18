@@ -5,7 +5,12 @@ The format follows Keep a Changelog, and the project follows semantic
 versioning. Version 1.0.0 marked the public launch; releases since follow
 semver.
 
-## Unreleased
+## 2.4.1 (2026-12-18)
+
+### Fixed
+
+- Messages that use Discord's new collapsible sections or overflow menus are
+  read in full, including what's folded inside.
 
 ### Changed
 
