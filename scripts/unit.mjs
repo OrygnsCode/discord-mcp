@@ -2191,6 +2191,65 @@ check(
 check(textFromComponents({ type: 10, content: "bare" }) === "bare", "a single component object works, not just an array");
 check(textFromComponents(null) === "", "null is handled");
 check(textFromComponents("string") === "", "a non-object is handled");
+
+// Collapsibles (Discord, December 2026) keep their sections under items, each
+// with a label and maybe a description, at the top level or in a container.
+// Overflow menus keep their items under groups, in an action row or as a
+// section's accessory. Shapes as Discord's API returns them.
+const guide = [
+  { type: 10, content: "Server guide" },
+  {
+    type: 24,
+    items: [
+      {
+        label: "Rules",
+        description: "Read before posting",
+        components: [
+          { type: 10, content: "Be kind." },
+          { type: 9, components: [{ type: 10, content: "Ask the mods" }], accessory: { type: 2, style: 5, label: "Mod list", url: "https://example.com/mods" } },
+        ],
+      },
+      { label: "Roles", expanded: true, components: [{ type: 10, content: "Pick one in #roles." }, { type: 14, divider: true }] },
+    ],
+  },
+  { type: 17, components: [{ type: 24, items: [{ label: "In a container", components: [{ type: 10, content: "still read" }] }] }] },
+];
+check(
+  textFromComponents(guide) === "Server guide\nRules\nRead before posting\nBe kind.\nAsk the mods\n[Mod list](https://example.com/mods)\nRoles\nPick one in #roles.\nIn a container\nstill read",
+  `a collapsible's labels, descriptions and contents are read in order, open or shut (${JSON.stringify(textFromComponents(guide))})`
+);
+const menus = [
+  {
+    type: 1,
+    components: [
+      { type: 2, style: 5, label: "Docs", url: "https://example.com/docs" },
+      {
+        type: 25,
+        groups: [
+          { label: "Links", components: [{ type: 26, style: 3, label: "Website", url: "https://example.com" }, { type: 26, style: 1, label: "Report", custom_id: "report" }] },
+          { components: [{ type: 26, style: 3, label: "Status", description: "Is it up?", url: "https://status.example.com" }, { type: 26, style: 2, label: "Delete", custom_id: "del" }] },
+        ],
+      },
+    ],
+  },
+  { type: 9, components: [{ type: 10, content: "Settings" }], accessory: { type: 25, groups: [{ components: [{ type: 26, style: 3, label: "Help", url: "https://example.com/help" }] }] } },
+];
+check(
+  textFromComponents(menus) === "[Docs](https://example.com/docs)\n[Website](https://example.com)\n[Status](https://status.example.com)\nSettings\n[Help](https://example.com/help)",
+  `an overflow menu's link items read like link buttons, its other actions are left out (${JSON.stringify(textFromComponents(menus))})`
+);
+const odd = [
+  { type: 24, items: [null, "x", 5, { components: [{ type: 10, content: "only a body" }] }, { label: 7, description: null, components: "no" }, { label: "Empty" }] },
+  { type: 24 },
+  { type: 24, items: "no" },
+  { type: 25 },
+  { type: 25, groups: [null, { components: null }, { components: [{ type: 26, label: "No link" }, { type: 26, url: "https://example.com/no-label" }]}] },
+];
+check(textFromComponents(odd) === "only a body\nEmpty", `odd or partial collapsibles and menus read what they have and never throw (${JSON.stringify(textFromComponents(odd))})`);
+check(
+  textFromComponents([{ type: 24, items: [{ label: "Shut", expanded: false, components: [{ type: 10, content: "hidden until opened" }] }] }]).includes("hidden until opened"),
+  "a section shut by default is read all the same"
+);
 }
 
 // Role hierarchy: the client's tie-break, and how a build stacks new roles
@@ -7394,6 +7453,11 @@ try {
   check(embedTexts(six).join() === "e0,e1,e2,e3,e4" && embedTexts([{ image: { url: "x" } }, { title: "kept" }]).join() === "kept" && embedTexts(undefined).length === 0 && embedTexts([]).length === 0, "embeds: those with words are listed, five at most");
 
   const base = { id: "1", channel_id: "2", author: { id: "3", username: "ann" }, content: "", timestamp: "2026-11-11T00:00:00.000Z", attachments: [], embeds: [], type: 0 };
+  // A Components V2 message whose words sit in a collapsible reads with them.
+  const v2 = { ...base, flags: 1 << 15, components: [{ type: 10, content: "FAQ" }, { type: 24, items: [{ label: "Is it free?", components: [{ type: 10, content: "Yes." }] }] }] };
+  check(digestMessage(v2).content === "FAQ\nIs it free?\nYes.", `digest: a message with a collapsible reads with what is folded inside (${JSON.stringify(digestMessage(v2).content)})`);
+  const forwardedGuide = { ...base, message_reference: { type: 1 }, message_snapshots: [{ message: { content: "", flags: 1 << 15, embeds: [], attachments: [], components: v2.components } }] };
+  check(forwardedOf(forwardedGuide)?.content === "FAQ\nIs it free?\nYes.", `digest: and so does a forward of one (${JSON.stringify(forwardedOf(forwardedGuide))})`);
   let d = digestMessage({ ...base, content: "plain" });
   check(!("embeds_text" in d) && !("forwarded" in d) && d.embeds === 0 && d.content === "plain", "digest: an ordinary message reads exactly as before");
   d = digestMessage({ ...base, embeds: [full, { image: { url: "x" } }] });

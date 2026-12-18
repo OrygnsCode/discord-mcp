@@ -53,7 +53,7 @@
     "@discordjs/rest": "^2.6.1",
     "@discordjs/ws": "^2.0.4",
     "@modelcontextprotocol/server": "^2.4.0",
-    "discord-api-types": "^0.38.58",
+    "discord-api-types": "^0.38.64",
     "dotenv": "^17.2.1",
     "jpeg-js": "^0.4.4",
     "pngjs": "^7.0.0",

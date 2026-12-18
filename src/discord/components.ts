@@ -415,7 +415,10 @@ function compileBlock(
 // carries an empty content field, so any digest built from content alone
 // shows it as blank. Walking the tree for its text puts the words back where
 // every reader already looks. Link buttons come along as markdown links
-// because in a rules or welcome panel the button is often the point.
+// because in a rules or welcome panel the button is often the point, and so
+// do the link items of an overflow menu. A collapsible keeps its sections
+// under items, each with a label (and maybe a line under it) that is read
+// before what the section holds, whether a reader has it open or not.
 export function textFromComponents(node: unknown): string {
   const lines: string[] = [];
 
@@ -431,12 +434,22 @@ export function textFromComponents(node: unknown): string {
       lines.push(n.content);
     }
     if (
-      n.type === ComponentType.Button &&
+      (n.type === ComponentType.Button || n.type === ComponentType.MenuActionItem) &&
       typeof n.url === "string" &&
       typeof n.label === "string"
     ) {
       lines.push(`[${n.label}](${n.url})`);
     }
+    if (n.type === ComponentType.Collapsible && Array.isArray(n.items)) {
+      for (const section of n.items) {
+        if (!section || typeof section !== "object") continue;
+        const s = section as Record<string, unknown>;
+        if (typeof s.label === "string") lines.push(s.label);
+        if (typeof s.description === "string") lines.push(s.description);
+        walk(s.components);
+      }
+    }
+    if (n.type === ComponentType.OverflowMenu) walk(n.groups);
 
     walk(n.components);
     walk(n.accessory);
