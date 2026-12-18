@@ -30,6 +30,7 @@ import {
   messageIdParam,
   dryRunParam,
   mentionsParam,
+  writtenByPeople,
 } from "./common.js";
 import { allowedMentions } from "../discord/mentions.js";
 
@@ -447,12 +448,15 @@ export function registerReactionTools(
           expires_at: message.poll.expiry,
           answers: results,
         },
-        shortLists > 0
-          ? [
-              `Voters are listed up to ${cap} per answer; raise voters_per_answer ` +
-                "(up to 1000) to see more.",
-            ]
-          : []
+        [
+          ...writtenByPeople([message]),
+          ...(shortLists > 0
+            ? [
+                `Voters are listed up to ${cap} per answer; raise voters_per_answer ` +
+                  "(up to 1000) to see more.",
+              ]
+            : []),
+        ]
       );
     })
   );

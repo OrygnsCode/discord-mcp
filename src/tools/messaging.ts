@@ -24,6 +24,7 @@ import {
   resolveMember,
   memberDisplayName,
   digestMessage,
+  writtenByPeople,
   TEXT_BEARING_TYPES,
   botPermissions,
   requirePermissions,
@@ -77,12 +78,14 @@ export function registerMessagingTools(
       )) as APIMessage;
       const author = message.author.global_name ?? message.author.username;
       const data = { channel: { id: target.id, name: target.name }, message: digestMessage(message) };
+      const notes = writtenByPeople([message]);
       if (!include_images) {
         const count = collectImages(message).length;
         return ok(
           `Message by ${quoted(author)} in ${channelLabel(target)}.` +
             (count > 0 ? ` It has ${count} image(s); call again with include_images to see them.` : ""),
-          data
+          data,
+          notes
         );
       }
 
@@ -127,6 +130,7 @@ export function registerMessagingTools(
       }
       const notShown = wanted.length - shown.length - skipped.length;
       const warnings = [
+        ...notes,
         ...skipped.map((s) => `Could not show ${s}.`),
         ...(notShown > 0 ? [`${notShown} more image(s) not returned; raise max_images (up to 10) to see them.`] : []),
         ...(withheld.length > 0

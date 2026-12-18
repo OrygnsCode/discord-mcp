@@ -11,7 +11,7 @@ import { COMPONENTS_V2_FLAG, textFromComponents } from "../discord/components.js
 import { ok, fail } from "../envelope.js";
 import { collectImages } from "../discord/messageImages.js";
 import { getPortalIntents, isGatewayBot } from "../discord/gateway.js";
-import { embedText, enter, forwardedOf, guarded, guildParam, resolveChannel, resolveMember, memberDisplayName } from "./common.js";
+import { embedText, enter, forwardedOf, guarded, guildParam, resolveChannel, resolveMember, memberDisplayName, writtenByPeople } from "./common.js";
 
 // "What did I miss": recent messages across a server in one call. Every
 // channel carries the id of its newest message, and ids encode their time,
@@ -323,6 +323,7 @@ export function registerCatchUpTools(server: McpServer, config: ServerConfig): v
           quiet_channels_skipped: pool.filter((c) => STREAM_TYPES.has(c.type)).length - candidates.filter((c) => c.kind === "channel").length,
         },
         [
+          ...writtenByPeople(results.flatMap((r) => r.messages as unknown[])),
           ...(left > 0 ? [`${left} more active channel(s) or thread(s) were not read; raise max_channels (up to 30) or name channels.`] : []),
           ...(results.some((r) => r.more_not_read) ? ["Some channels had more messages than per_channel; read_messages reads further."] : []),
           ...(unreadable.length ? [`The bot cannot read the history of ${unreadable.join(", ")}.`] : []),

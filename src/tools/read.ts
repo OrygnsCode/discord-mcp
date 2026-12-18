@@ -37,6 +37,7 @@ import {
   memberResolvable,
   messageIdParam,
   digestMessage,
+  writtenByPeople,
   hiddenChannelSummary,
   TEXT_BEARING_TYPES,
   imagesHint,
@@ -431,7 +432,8 @@ export function registerReadTools(
           messages: digests,
           // Pass this as before to page further back in time.
           next_before: digests[0]?.id ?? null,
-        }
+        },
+        writtenByPeople(digests)
       );
     })
   );
@@ -552,7 +554,7 @@ export function registerReadTools(
         }));
 
       const scope = channelInfo ? `${channelLabel(channelInfo)}` : "the server";
-      const warnings: string[] = [];
+      const warnings: string[] = writtenByPeople(matches);
       if (result.doing_deep_historical_index) {
         warnings.push(
           "Older history is still being indexed, so some matches may be missing. " +

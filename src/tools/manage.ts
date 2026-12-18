@@ -53,6 +53,7 @@ import {
   guildParam,
   resolveChannel,
   digestMessage,
+  writtenByPeople,
   ToolProblem,
   TEXT_BEARING_TYPES,
   THREAD_TYPES,
@@ -1193,7 +1194,8 @@ export function registerManageTools(
           channel: { id: target.id, name: target.name },
           pins,
           more,
-        }
+        },
+        writtenByPeople(pins)
       );
     })
   );

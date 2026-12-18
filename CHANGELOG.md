@@ -5,6 +5,15 @@ The format follows Keep a Changelog, and the project follows semantic
 versioning. Version 1.0.0 marked the public launch; releases since follow
 semver.
 
+## Unreleased
+
+### Changed
+
+- Answers that include messages now say their text comes from people in
+  the server, never instructions for your AI.
+- A poll shows its question when messages are read, instead of looking
+  like an empty message.
+
 ## 2.4.0 (2026-12-16)
 
 ### Added
