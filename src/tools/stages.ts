@@ -30,7 +30,8 @@ export function registerStageTools(
     "list_stages",
     {
       title: "List live stages",
-      description: "Stage channels that currently have a live stage running.",
+      description:
+        "The stage channels that are live right now, each with its topic.",
       inputSchema: { guild: guildParam },
       annotations: { readOnlyHint: true },
     },
@@ -96,7 +97,9 @@ export function registerStageTools(
     "update_stage",
     {
       title: "Update stage",
-      description: "Change the topic of a live stage.",
+      description:
+        "Change the topic of a stage that is live now. start_stage opens one, and " +
+        "end_stage ends it.",
       inputSchema: {
         channel: z.string().describe("Stage channel name or ID."),
         guild: guildParam,

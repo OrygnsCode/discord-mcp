@@ -46,7 +46,7 @@ import {
   noGrants,
   simulateRoleOrder,
 } from "../discord/grants.js";
-import { loadScene } from "./grantGate.js";
+import { CONFIRM_STEPS, loadScene } from "./grantGate.js";
 import {
   decideMove,
   followsCategory,
@@ -58,6 +58,7 @@ import {
   type ReorderItem,
   type ReorderMove,
 } from "./categoryMove.js";
+import { MOVE_ASKS, accessFromMove, gateMove } from "./moveGate.js";
 import type { RecordEntry } from "../builder/records.js";
 import { changeData, channelNow, keepChannel, ownRolesChanged, recordChange, undoNote } from "./changes.js";
 import { ok, fail } from "../envelope.js";
@@ -143,8 +144,9 @@ export function registerStructureTools(
     {
       title: "Clone channel",
       description:
-        "Copy a channel's settings and permission overwrites into a new " +
-        "channel in the same category.",
+        "Copy a channel's topic, slowmode, bitrate, user limit, and permissions " +
+        "into a new channel in the same category. Messages, forum tags, and forum " +
+        "settings are not copied.",
       inputSchema: {
         channel: z.string().describe("Channel name or ID to copy."),
         guild: guildParam,
@@ -232,7 +234,9 @@ export function registerStructureTools(
     "clone_role",
     {
       title: "Clone role",
-      description: "Copy a role's permissions, color, and settings into a new role.",
+      description:
+        "Copy a role's permissions, color, and settings into a new role. A " +
+        "gradient and an icon are not copied.",
       inputSchema: {
         role: z.string().describe("Role name or ID to copy."),
         guild: guildParam,
@@ -286,17 +290,17 @@ export function registerStructureTools(
     {
       title: "Reorder channels",
       description:
-        "Move channels to new places, and optionally into another category, " +
-        "in one call. A position is a place among the channels next to it, " +
-        "from 0 at the top: a category among the categories; any other " +
-        "channel among those of its category (or of the top level, which sits " +
-        "above every category) of the same kind, since text-like channels " +
-        "always show above voice and stage ones. A position past the end " +
-        "puts it last. The result lists each group's new order. A channel " +
-        "moved into a category follows that category's permissions when it " +
-        "followed its old one (sync_permissions decides it either way), and " +
-        "the result warns when one stays visible in a hidden category. Returns " +
-        "a change_id that undo_change reverses.",
+        "Move channels to new places, and optionally into another category, in " +
+        "one call. A position is a place among the channels next to it, from 0 at " +
+        "the top: a category among the categories; any other channel among those " +
+        "of its category (or of the top level, which sits above every category) " +
+        "of the same kind, since text-like channels always show above voice and " +
+        "stage ones. A position past the end puts it last. The result lists each " +
+        "group's new order. A channel moved into a category follows that " +
+        "category's permissions when it followed its old one (sync_permissions " +
+        "decides it either way), and the result warns when one stays visible in a " +
+        `hidden category. ${MOVE_ASKS}: ${CONFIRM_STEPS}. Returns a change_id ` +
+        "that undo_change reverses.",
       inputSchema: {
         guild: guildParam,
         moves: z
@@ -310,10 +314,11 @@ export function registerStructureTools(
             })
           )
           .min(1).max(50).describe("The moves, applied in order."),
+        confirm_token: confirmTokenParam,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    guarded(async ({ guild, moves }) => {
+    guarded(async ({ guild, moves, confirm_token }) => {
       const { rest, guildId } = await enter(config, guild);
       const perms = await botPermissions(rest, guildId);
       requirePermissions(perms, [[P.ManageChannels, "Manage Channels"]], "in this server");
@@ -368,6 +373,24 @@ export function registerStructureTools(
       if (plan.updates.length === 0) {
         return ok("Every channel is already where it was asked to go. Nothing was changed.", { moved: [] });
       }
+
+      const byIdNow = new Map(all.map((c) => [c.id, c]));
+      const taken = plan.updates.flatMap((u) => {
+        const sync = syncs.get(u.id);
+        return sync?.sync ? [{ channel: byIdNow.get(u.id)!, overwrites: sync.overwrites }] : [];
+      });
+      const opens = await accessFromMove(rest, guildId, all, taken);
+      const opening = taken.filter((t) => [...opens.see, ...opens.join, ...opens.history, ...opens.channels].some((c) => c.id === t.channel.id));
+      const gate = gateMove({
+        tool: "reorder_channels",
+        grants: opens,
+        moved: opening,
+        category: opening.length === 1 ? "its new category" : "their new categories",
+        args: { moves: plan.updates.map((u) => [u.id, u.position, u.parent_id ?? null, syncs.get(u.id)?.sync === true]) },
+        confirmToken: confirm_token,
+        note: `It would move ${plan.placed.length} channel(s). With sync_permissions false a channel keeps its own permissions and stays as hidden as it is.`,
+      });
+      if (gate) return gate;
 
       const items: ReorderItem[] = plan.updates.map((u) => ({
         id: u.id,

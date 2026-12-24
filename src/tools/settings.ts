@@ -217,13 +217,17 @@ export function registerSettingsTools(
       title: "Update server",
       description:
         "Edit server settings: name, description, icon, banner, invite " +
-        "background, AFK behavior, system and rules channels, verification " +
-        "level, explicit media filter, and default notifications. Images " +
-        "come from public URLs. Only passed fields change. Descriptions " +
-        "need a Community server; the banner and invite background need boosts. " +
-        "A lower verification level, a weaker media filter, or turning " +
-        `Community off lowers the server's protection, so that needs confirming: ${CONFIRM_STEPS}. ` +
-        "Raising them, and every other setting, happens at once.",
+        "background, AFK behavior, system channel, verification level, explicit " +
+        "media filter, and default notifications. Images come from public URLs. " +
+        "Only passed fields change, except that turning Community on also sets " +
+        "the media filter to all members, notifications to mentions only, and " +
+        "verification to at least low, as Discord requires. Turning it on needs " +
+        "rules_channel and public_updates_channel. Descriptions need a Community " +
+        "server; the banner and invite background need boosts. A lower " +
+        "verification level, a weaker media filter, or turning Community off " +
+        "lowers the server's protection, so that needs confirming: " +
+        `${CONFIRM_STEPS}. Raising them, and every other setting, happens at ` +
+        "once.",
       inputSchema: {
         guild: guildParam,
         name: z.string().min(2).max(100).optional().describe("New server name."),
@@ -616,7 +620,10 @@ export function registerSettingsTools(
     "get_server_widget",
     {
       title: "Get server widget",
-      description: "Widget settings: enabled state and invite channel.",
+      description:
+        "Whether the server's public web widget (a box for websites showing its " +
+        "name, who is online, and its voice channels) is on, and which channel " +
+        "its invite opens.",
       inputSchema: { guild: guildParam },
       annotations: { readOnlyHint: true },
     },
@@ -841,7 +848,9 @@ export function registerSettingsTools(
     "get_welcome_screen",
     {
       title: "Get welcome screen",
-      description: "The Community welcome screen, when the server has one.",
+      description:
+        "The welcome screen new members see on a Community server: its text and " +
+        "the channels it points to.",
       inputSchema: { guild: guildParam },
       annotations: { readOnlyHint: true },
     },
@@ -1073,15 +1082,14 @@ export function registerSettingsTools(
     {
       title: "Update onboarding",
       description:
-        "Configure the new-member onboarding flow on a Community server: " +
-        "prompts with options that grant channels and roles, the default " +
-        "channels every member sees, and the enabled state. Discord's app " +
-        "asks for at least seven default channels when configuring this " +
-        "by hand; the API has been observed to accept fewer. Members pick " +
-        "these options themselves, so offering a role that gives moderator " +
-        "or admin powers, or opens channels hidden from everyone, needs " +
-        "confirming: the first call changes nothing and returns a preview " +
-        "and a confirm_token, and repeating the call with the token saves it.",
+        "Configure the new-member onboarding flow on a Community server: prompts " +
+        "with options that grant channels and roles, the default channels every " +
+        "member sees, and the enabled state. Passing prompts replaces every " +
+        "current question. Members pick these options themselves, so offering a " +
+        "role that gives moderator or admin powers, or opens channels hidden from " +
+        "everyone, needs confirming: the first call changes nothing and returns a " +
+        "preview and a confirm_token, and repeating the call with the token saves " +
+        "it.",
       inputSchema: {
         guild: guildParam,
         enabled: z.boolean().optional().describe("true turns onboarding on, false turns it off."),
@@ -1356,7 +1364,9 @@ export function registerSettingsTools(
     "list_integrations",
     {
       title: "List integrations",
-      description: "Installed integrations: bots, Twitch and YouTube links.",
+      description:
+        "The bots, apps, and Twitch or YouTube links installed on the server, and " +
+        "whether each is on. Needs Manage Server.",
       inputSchema: { guild: guildParam },
       annotations: { readOnlyHint: true },
     },
@@ -1438,7 +1448,9 @@ export function registerSettingsTools(
     "list_server_templates",
     {
       title: "List server templates",
-      description: "Discord templates created from this server.",
+      description:
+        "The templates made from this server, whose links start a new server with " +
+        "the same layout. Needs Manage Server.",
       inputSchema: { guild: guildParam },
       annotations: { readOnlyHint: true },
     },
@@ -1490,7 +1502,9 @@ export function registerSettingsTools(
     "sync_server_template",
     {
       title: "Sync server template",
-      description: "Update a template to match the server's current structure.",
+      description:
+        "Update a template to match the server's roles, channels, and settings as " +
+        "they are now. Whoever uses its link from then on gets the new layout.",
       inputSchema: {
         code: z.string().regex(TEMPLATE_REF, "A template code is letters, digits, and dashes, or a discord.new link.").describe("Template code from list_server_templates, or its discord.new link."),
         guild: guildParam,
@@ -1556,7 +1570,7 @@ export function registerSettingsTools(
   server.registerTool(
     "prune_members",
     {
-      title: "Prune members",
+      title: "Remove inactive members",
       description:
         "Remove members inactive for a number of days who hold no roles. " +
         "Needs Kick Members and Manage Server, or Administrator where the " +

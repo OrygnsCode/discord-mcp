@@ -143,7 +143,10 @@ export function registerEventTools(
     "get_event",
     {
       title: "Get event",
-      description: "One scheduled event in detail.",
+      description:
+        "One scheduled event in full: its type, status, start and end, channel or " +
+        "location, description, repeat, and how many members are interested. " +
+        "list_events lists them all.",
       inputSchema: {
         event: z.string().describe("Event name or ID."),
         guild: guildParam,
@@ -458,7 +461,9 @@ export function registerEventTools(
     "get_event_attendees",
     {
       title: "Get event attendees",
-      description: "Members who marked themselves interested in an event.",
+      description:
+        "Members who marked themselves interested in an event, up to 100 by name, " +
+        "and how many there are in all.",
       inputSchema: {
         event: z.string().describe("Event name or ID."),
         guild: guildParam,

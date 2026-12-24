@@ -569,14 +569,16 @@ export function registerPermissionTools(
     {
       title: "Set channel permissions",
       description:
-        "Set a permission overwrite on a channel for one role or member: " +
-        "which permissions are explicitly allowed and which are denied. " +
-        "It replaces that role's or member's whole overwrite on the channel, " +
-        "so list every permission it should keep, not only the new one; " +
-        "get_channel_permissions shows the current one. Permission names " +
-        "like manage_messages or send_messages. " + CATEGORY_NOTE + " A " +
-        "change that would let someone see a channel they cannot see now, or " +
-        `give them ${POWER_EXAMPLES} there, needs confirming: ${CONFIRM_STEPS}.`,
+        "Set a permission overwrite on a channel for one role or member: which " +
+        "permissions are explicitly allowed and which are denied. It replaces " +
+        "that role's or member's whole overwrite on the channel, so list every " +
+        "permission it should keep, not only the new one; get_channel_permissions " +
+        "shows the current one. Permission names like manage_messages or " +
+        `send_messages. ${CATEGORY_NOTE} If the change would shut the bot out of ` +
+        "the channel, the bot also gets a permission entry of its own there, and " +
+        "the result says so. A change that would let someone see a channel they " +
+        `cannot see now, or give them ${POWER_EXAMPLES} there, needs confirming: ` +
+        `${CONFIRM_STEPS}.`,
       inputSchema: {
         channel: z.string().describe("Channel name or ID."),
         guild: guildParam,
@@ -680,11 +682,13 @@ export function registerPermissionTools(
     {
       title: "Clear channel permissions",
       description:
-        "Remove a role's or member's permission overwrite from a channel, " +
-        "so their permissions there come from their roles and the other " +
-        "overwrites. " + CATEGORY_NOTE + " Removing one that keeps someone " +
-        "out (a private channel's denial for @everyone, say) needs " +
-        `confirming, as does one whose removal gives ${POWER_EXAMPLES}: ${CONFIRM_STEPS}.`,
+        "Remove a role's or member's permission overwrite from a channel, so " +
+        "their permissions there come from their roles and the other overwrites. " +
+        `${CATEGORY_NOTE} If removing the overwrite would shut the bot out of the ` +
+        "channel, the bot also gets a permission entry of its own there, and the " +
+        "result says so. Removing one that keeps someone out (a private channel's " +
+        "denial for @everyone, say) needs confirming, as does one whose removal " +
+        `gives ${POWER_EXAMPLES}: ${CONFIRM_STEPS}.`,
       inputSchema: {
         channel: z.string().describe("Channel name or ID."),
         guild: guildParam,

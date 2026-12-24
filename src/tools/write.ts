@@ -109,17 +109,18 @@ export function registerWriteTools(
     {
       title: "Send message",
       description:
-        "Send a message to a channel, optionally as a reply, with embeds, " +
-        "or as a Components V2 layout of text, sections, image galleries, " +
-        "separators and link buttons inside colored containers, and with up " +
-        "to 10 files, fetched from public URLs or given as text or base64. Components replace content " +
-        "and embeds rather than joining them, and the choice is permanent " +
-        "for that message; in a layout, a file shows only where a gallery " +
-        "or thumbnail points at it as attachment://<filename>. For a private message to " +
-        "one person use send_dm; to post under a custom name and avatar " +
-        "use send_webhook_message; to send later use schedule_message. " +
-        "Mentions are suppressed by default; raise the mentions mode only " +
-        "deliberately. Supports dry_run.",
+        "Send a message to a channel, optionally as a reply, with embeds, or as a " +
+        "rich layout (Discord's Components V2) of text, sections, image " +
+        "galleries, separators and link buttons inside colored containers, and " +
+        "with up to 10 files, fetched from public URLs or given as text or " +
+        "base64. Components replace content and embeds rather than joining them, " +
+        "and the choice is permanent for that message; in a layout, a file shows " +
+        "only where a gallery or thumbnail points at it as " +
+        "attachment://<filename>. For a private message to one person use " +
+        "send_dm; to post under a custom name and avatar use " +
+        "send_webhook_message; to send later use schedule_message. Mentions are " +
+        "suppressed by default; raise the mentions mode only deliberately. " +
+        "Supports dry_run.",
       inputSchema: {
         channel: z.string().describe("Channel name or ID."),
         guild: guildParam,
@@ -855,11 +856,10 @@ export function registerWriteTools(
     {
       title: "Assign role",
       description:
-        "Give a member a role. Preflights the bot's role hierarchy so the " +
-        "failure mode is an explanation, not a 403. Supports dry_run. A role " +
-        `that would give the member ${POWER_EXAMPLES}, or let them see ` +
-        `channels hidden from them now, needs confirming: ${CONFIRM_STEPS}. ` +
-        "Other roles are given at once.",
+        "Give a member a role. The bot can do this only for roles below its own. " +
+        `Supports dry_run. A role that would give the member ${POWER_EXAMPLES}, ` +
+        "or let them see channels hidden from them now, needs confirming: " +
+        `${CONFIRM_STEPS}. Other roles are given at once.`,
       inputSchema: {
         guild: guildParam,
         member: z.string().describe("Member name or user ID."),
@@ -1004,9 +1004,9 @@ export function registerWriteTools(
       title: "Delete message",
       description:
         "Delete one message. Safe to call directly: the first call deletes " +
-        "nothing and returns a preview plus a confirm_token, and the " +
-        "deletion only happens when the call is repeated with that token, " +
-        "so the user can approve it in the conversation. Supports dry_run.",
+        "nothing and returns a preview plus a confirm_token, and the deletion " +
+        "only happens when the call is repeated with that token. Show the user " +
+        "the preview. Supports dry_run.",
       inputSchema: {
         channel: z.string().describe("Channel name or ID."),
         guild: guildParam,

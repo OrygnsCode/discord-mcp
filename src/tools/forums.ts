@@ -112,9 +112,9 @@ export function registerForumTools(
     {
       title: "Create forum post",
       description:
-        "Start a post in a forum channel: a title, the opening message, " +
-        "optional tags from the forum's tag list, and up to 10 files fetched " +
-        "from public URLs.",
+        "Start a post in a forum channel: a title, the opening message, optional " +
+        "tags from the forum's tag list, and up to 10 files, from public URLs or " +
+        "given as text or base64.",
       inputSchema: {
         forum: z.string().describe("Forum channel name or ID."),
         guild: guildParam,
@@ -182,7 +182,10 @@ export function registerForumTools(
     "list_forum_posts",
     {
       title: "List forum posts",
-      description: "Posts in a forum, filterable by tag, optionally archived too.",
+      description:
+        "The posts in a forum channel, with each one's state and counts, all of " +
+        "them or only those with one tag. Archived posts are listed only when " +
+        "asked for.",
       inputSchema: {
         forum: z.string().describe("Forum channel name or ID."),
         guild: guildParam,
@@ -228,7 +231,9 @@ export function registerForumTools(
     "reply_to_forum_post",
     {
       title: "Reply to forum post",
-      description: "Add a reply inside a forum post: text, embeds, or both.",
+      description:
+        "Add a reply inside a forum post: text, embeds, or both. Mentions in it " +
+        "notify nobody unless mentions says so.",
       inputSchema: {
         post: z.string().describe("Post title or thread ID."),
         guild: guildParam,
@@ -436,7 +441,9 @@ export function registerForumTools(
     "update_forum_tag",
     {
       title: "Update forum tag",
-      description: "Rename a forum tag or change its moderated flag.",
+      description:
+        "Rename a forum's tag, or change whether only people with Manage Threads " +
+        "can put it on a post (moderated).",
       inputSchema: {
         forum: z.string().describe("Forum channel name or ID."),
         guild: guildParam,

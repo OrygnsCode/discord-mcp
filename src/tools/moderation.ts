@@ -275,11 +275,10 @@ export function registerModerationTools(
     {
       title: "Kick member",
       description:
-        "Remove a member from the server. They can rejoin with a new " +
-        "invite. Safe to call directly: the first call changes nothing and " +
-        "returns a preview plus a confirm_token; repeating the call with " +
-        "the token performs the kick. Relay the preview for the user's " +
-        "go-ahead instead of doing nothing.",
+        "Remove a member from the server. They can rejoin with a new invite. Safe " +
+        "to call directly: the first call changes nothing and returns a preview " +
+        "plus a confirm_token; repeating the call with the token performs the " +
+        "kick. Relay the preview for the user's go-ahead.",
       inputSchema: {
         member: z.string().describe("Member name or user ID."),
         guild: guildParam,
@@ -611,7 +610,10 @@ export function registerModerationTools(
     "list_bans",
     {
       title: "List bans",
-      description: "Current bans with reasons, paged.",
+      description:
+        "The server's current bans: each banned person's name and ID, and the " +
+        "reason given. It comes in pages: pass after with the last ID to " +
+        "continue. Needs Ban Members.",
       inputSchema: {
         guild: guildParam,
         limit: z.number().int().min(1).max(1000).optional()
@@ -735,7 +737,7 @@ export function registerModerationTools(
   server.registerTool(
     "set_incident_actions",
     {
-      title: "Pause invites and DMs",
+      title: "Pause or resume invites and DMs",
       description:
         "Discord's raid-defense security actions for the whole server. Pause " +
         "new invites, and pause DMs between members who are not friends, each " +

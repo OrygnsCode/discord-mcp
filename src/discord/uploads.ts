@@ -26,7 +26,7 @@ export const MAX_FILES_TOTAL_BYTES = 50 * 1024 * 1024;
 export const filesParam = z
   .array(
     z.object({
-      url: z.string().url().optional().describe("Public http or https URL of the file. Local paths are not accepted."),
+      url: z.string().url().optional().describe("Public https link to the file. Local paths are not accepted."),
       text: z.string().optional().describe("Or the file's content as text, for a text file such as notes.md or data.csv."),
       data: z.string().optional().describe("Or the file's content as base64 (a data: URL works too), up to 512 KiB."),
       filename: z.string().min(1).max(100).optional()

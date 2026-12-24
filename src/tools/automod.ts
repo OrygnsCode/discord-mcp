@@ -122,7 +122,9 @@ export function registerAutomodTools(
     "list_automod_rules",
     {
       title: "List AutoMod rules",
-      description: "Server-side automatic moderation rules and what they do.",
+      description:
+        "The server's AutoMod rules: what each one looks for, what it does about " +
+        "it, and whether it is on. Needs Manage Server.",
       inputSchema: { guild: guildParam },
       annotations: { readOnlyHint: true },
     },
@@ -144,25 +146,23 @@ export function registerAutomodTools(
       title: "Create AutoMod rule",
       description:
         "Create a server-side moderation rule that runs on Discord's own " +
-        "infrastructure: Discord-maintained preset word lists (slurs, " +
-        "profanity, sexual content), custom keyword filters (with optional " +
-        "regex), spam detection, mention-flood limits, or member_profile " +
-        "checks on usernames, nicknames, and bios (Community servers only). " +
-        "For slur or " +
-        "hate-speech filtering prefer trigger keyword_preset with the " +
-        "slurs preset: Discord maintains the word list, so none needs to " +
-        "be written. Actions: block the message, alert a channel, and/or " +
-        "time the sender out (timeout is not available on spam, " +
-        "keyword_preset, or member_profile rules). On member_profile rules " +
-        "block quarantines the member until they fix their profile.",
+        "infrastructure: Discord-maintained preset word lists (slurs, profanity, " +
+        "sexual content), custom keyword filters (with optional regex), spam " +
+        "detection, mention-flood limits, or member_profile checks on usernames, " +
+        "nicknames, and bios (Community servers only). For slurs, trigger " +
+        "keyword_preset with the slurs preset uses a word list Discord maintains, " +
+        "so none needs to be written. Actions: block the message, alert a " +
+        "channel, and/or time the sender out (timeout is not available on spam, " +
+        "keyword_preset, or member_profile rules). On member_profile rules block " +
+        "quarantines the member until they fix their profile.",
       inputSchema: {
         guild: guildParam,
         name: z.string().min(1).max(100).describe("The rule's name, shown in the server's AutoMod settings."),
         trigger: z.enum(["keyword", "keyword_preset", "spam", "mention_spam", "member_profile"]).describe("What the rule catches: keyword (your own words and patterns), keyword_preset (Discord's word lists), spam (suspected spam), mention_spam (too many mentions in one message), or member_profile (words in member names)."),
         keywords: z.array(z.string().max(60)).max(1000).optional()
-          .describe("For keyword rules. Wildcards: word* matches prefixes."),
+          .describe("For keyword and member_profile rules. Wildcards: word* matches prefixes."),
         regex_patterns: z.array(z.string().max(260)).max(10).optional()
-          .describe("For keyword rules; Rust-flavored regex."),
+          .describe("For keyword and member_profile rules; Rust-flavored regex."),
         presets: z.array(z.enum(["profanity", "sexual_content", "slurs"]))
           .min(1).max(3).optional()
           .describe("For keyword_preset rules: Discord-maintained lists."),

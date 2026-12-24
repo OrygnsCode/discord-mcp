@@ -288,21 +288,21 @@ export function registerBuilderTools(
     {
       title: "Plan server build",
       description:
-        "Validate a blueprint against the live server and return an ordered " +
-        "build plan. It changes nothing: execute_build_plan carries the plan " +
-        "out. Checks Discord limits, name collisions, role references, " +
-        "feature requirements, and the bot's permissions, and reports every " +
-        "problem at once. Use it for any multi-step structure, even a small " +
-        "one: the plan shows the user every step before anything happens. " +
-        "By default the plan reuses existing channels and roles with " +
-        "matching names as they are. With update_existing, the plan also " +
-        "changes existing items to match the blueprint: renames (items " +
-        "carrying an id from export_server_blueprint), permissions, colors, " +
-        "topics, slowmode, category moves, and who can see or post. An item " +
-        "changes only the settings it lists; list one empty to clear it. To " +
-        "plan deleting roles, categories, or channels, list them in remove; " +
-        "leaving something out of a blueprint never deletes it. Each change " +
-        "shows before and after, each deletion what it loses, with risks " +
+        "Check a blueprint against the live server and return an ordered build " +
+        "plan. Nothing changes in Discord: the plan is saved for 30 minutes, and " +
+        "execute_build_plan carries it out, once. Checks Discord limits, name " +
+        "collisions, role references, feature requirements, and the bot's " +
+        "permissions, and reports every problem at once. Use it when the user " +
+        "wants several roles, categories, or channels made or changed together: " +
+        "the plan shows every step before anything happens. By default the plan " +
+        "reuses existing channels and roles with matching names as they are. With " +
+        "update_existing, the plan also changes existing items to match the " +
+        "blueprint: renames (items carrying an id from export_server_blueprint), " +
+        "permissions, colors, topics, slowmode, category moves, and who can see " +
+        "or post. An item changes only the settings it lists; list one empty to " +
+        "clear it. To plan deleting roles, categories, or channels, list them in " +
+        "remove; leaving something out of a blueprint never deletes it. Each " +
+        "change shows before and after, each deletion what it loses, with risks " +
         "flagged. A plan that changes or deletes runs only by its plan_id, " +
         "exactly as shown, or not at all.",
       inputSchema: {
@@ -321,7 +321,8 @@ export function registerBuilderTools(
           .optional()
           .describe("Items to delete, by name or id. Deletions run last. The blueprint may be empty when only deleting."),
       },
-      annotations: { readOnlyHint: true },
+      // It keeps the plan for execute_build_plan, so it is not read-only.
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     guarded(async ({ guild, blueprint, update_existing, remove }) => {
       const { rest, guildId } = await enter(config, guild);
@@ -410,17 +411,18 @@ export function registerBuilderTools(
     {
       title: "Execute build plan",
       description:
-        "Execute a staged plan by plan_id, or pass a blueprint directly to " +
-        "build it additively. A plan that changes existing items runs " +
-        "exactly as staged or not at all: it is checked against the server " +
-        "again and refused if anything it would touch has changed since. " +
-        "Building goes in dependency order: roles, then categories, then " +
-        "channels, creating before changing. If a step fails, the run stops " +
-        "and the report says exactly what was created, changed, failed, and " +
-        "never attempted; plan again to finish. Afterwards the server is " +
-        "compared with the blueprint and anything that did not take effect " +
-        "is reported. A build that changes anything returns a change_id that " +
-        "undo_change reverses.",
+        "Execute a staged plan by plan_id, or pass a blueprint directly to build " +
+        "it additively. A plan that changes existing items runs exactly as staged " +
+        "or not at all: it is checked against the server again and refused if " +
+        "anything it would touch has changed since. Building goes in dependency " +
+        "order: roles, then categories, then channels, creating before changing. " +
+        "A plan can also delete the roles, categories, and channels listed in it, " +
+        "last of all; a deleted channel's messages are gone for good. If a step " +
+        "fails, the run stops and the report says exactly what was created, " +
+        "changed, failed, and never attempted; plan again to finish. Afterwards " +
+        "the server is compared with the blueprint and anything that did not take " +
+        "effect is reported. A build that changes anything returns a change_id " +
+        "that undo_change reverses.",
       inputSchema: {
         guild: guildParam,
         plan_id: z.string().optional()

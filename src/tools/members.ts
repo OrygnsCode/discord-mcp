@@ -289,11 +289,10 @@ export function registerMemberTools(
     {
       title: "Remove role",
       description:
-        "Take a role away from a member. Preflights the bot's role " +
-        "hierarchy so a failure is an explanation, not a 403. Usually done at " +
-        "once. A role can also hold someone back (one that hides channels " +
-        "from whoever has it, such as a quarantine role); taking that away " +
-        `lets them in, so it needs confirming: ${CONFIRM_STEPS}.`,
+        "Take a role away from a member. The bot can do this only for roles below " +
+        "its own. Usually done at once. A role can also hold someone back (one " +
+        "that hides channels from whoever has it, such as a quarantine role); " +
+        `taking that away lets them in, so it needs confirming: ${CONFIRM_STEPS}.`,
       inputSchema: {
         member: z.string().describe("Member name or user ID."),
         role: z.string().describe("Role name or ID."),

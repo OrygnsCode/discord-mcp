@@ -255,7 +255,8 @@ export function registerReactionTools(
     "get_reactions",
     {
       title: "Get reactions",
-      description: "Who reacted to a message with a given emoji.",
+      description:
+        "Who reacted to a message with a given emoji, up to 100 people.",
       inputSchema: {
         channel: z.string().describe("Channel name or ID."),
         guild: guildParam,

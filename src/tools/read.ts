@@ -80,13 +80,13 @@ export function registerReadTools(
     {
       title: "Get server overview",
       description:
-        "Structured snapshot of a server: identity, member counts, boost " +
-        "status, channel outline grouped by category, and role count. The " +
-        "natural first call when starting work on a server. The outline holds " +
-        "only channels the bot can see; hidden_from_bot says how many others " +
-        "exist when any do. A running pause on invites or DMs is reported too, " +
-        "and so are the emoji, sticker, and sound slots in use and what the " +
-        "boost level does not unlock yet (a banner, role icons, and so on).",
+        "Structured snapshot of a server: identity, member counts, boost status, " +
+        "channel outline grouped by category, and role count. Use it to see what " +
+        "a server contains. The outline holds only channels the bot can see; " +
+        "hidden_from_bot says how many others exist when any do. A running pause " +
+        "on invites or DMs is reported too, and so are the emoji, sticker, and " +
+        "sound slots in use and what the boost level does not unlock yet (a " +
+        "banner, role icons, and so on).",
       inputSchema: { guild: guildParam },
       annotations: { readOnlyHint: true },
     },
@@ -585,11 +585,11 @@ export function registerReadTools(
     {
       title: "Search members",
       description:
-        "Find specific members by a name fragment, or list those holding a " +
-        "given role. For the whole roster use list_members; for one " +
-        "member's full profile use get_member; to turn a fuzzy name into an " +
-        "id use find. Name search uses Discord's member search; role " +
-        "filtering walks the member list and reports if it hit the paging cap.",
+        "Find specific members by the start of a username or nickname, or list " +
+        "those holding a given role. For the whole roster use list_members; for " +
+        "one member's full profile use get_member; to turn a fuzzy name into an " +
+        "id use find. Name search uses Discord's member search; role filtering " +
+        "walks the member list and reports if it hit the paging cap.",
       inputSchema: {
         guild: guildParam,
         query: z.string().optional()
@@ -736,12 +736,12 @@ export function registerReadTools(
   server.registerTool(
     "find",
     {
-      title: "Find anything",
+      title: "Find channels, roles, or members",
       description:
-        "Universal name resolver. Give it a name fragment and get ranked " +
-        "candidates across channels, roles, and members with their IDs. Use " +
-        "this when unsure what an entity is called or to grab an ID once " +
-        "and reuse it.",
+        "Look up channels, roles, and members in one server by name or part of a " +
+        "name, and get the best matches with their IDs. Use it when it is not " +
+        "clear which one the user means, or to get an ID to use again. Members " +
+        "are matched by the start of their name.",
       inputSchema: {
         query: z.string().min(1).describe("Name or fragment to look up."),
         guild: guildParam,

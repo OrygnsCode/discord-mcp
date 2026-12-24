@@ -44,9 +44,10 @@ export function registerBlueprintTools(
     {
       title: "Save blueprint",
       description:
-        "Save a blueprint to the local store for reuse: apply it to other " +
-        "servers with execute_build_plan or track drift with " +
-        "diff_blueprint. Names are unique.",
+        "Save a blueprint (a layout of roles, categories, channels, and who can " +
+        "see them) to the local store for reuse. get_blueprint gives it back, to " +
+        "build it on a server with plan_server_build; diff_blueprint compares a " +
+        "server with it. Each name can be used once.",
       inputSchema: {
         name: z.string().min(1).max(100).describe("The name to save it under. Names are unique in the store."),
         description: z.string().max(300).optional().describe("A note about what the blueprint is for."),
@@ -72,7 +73,9 @@ export function registerBlueprintTools(
     "list_blueprints",
     {
       title: "List blueprints",
-      description: "Saved blueprints in the local store.",
+      description:
+        "The blueprints saved in the local store, with when each was saved and " +
+        "how much it holds. get_blueprint returns one in full.",
       annotations: { readOnlyHint: true },
     },
     async () => {
@@ -93,7 +96,9 @@ export function registerBlueprintTools(
     "get_blueprint",
     {
       title: "Get blueprint",
-      description: "One saved blueprint in full, by name or ID.",
+      description:
+        "One saved blueprint in full, by name or ID: its roles, categories, and " +
+        "channels, and who can see them.",
       inputSchema: {
         blueprint: z.string().describe("Blueprint name or ID."),
       },
@@ -242,7 +247,7 @@ export function registerBlueprintTools(
         "discord.com/template/CODE) into a blueprint: its roles, categories, " +
         "channels, and who can see and post where. Nothing is built; plan " +
         "the result with plan_server_build to build it on a server, after " +
-        "editing it if wanted. Optionally save it with save_as. The " +
+        "editing it if wanted. Optionally save it in the local store with save_as. The " +
         "template's server settings (verification level, media filter, " +
         "notifications) are listed for update_server, since blueprints do " +
         "not carry them.",
@@ -326,16 +331,15 @@ export function registerBlueprintTools(
   server.registerTool(
     "diff_blueprint",
     {
-      title: "Diff blueprint",
+      title: "Compare server with blueprint",
       description:
-        "Compare a blueprint against the live server: what the blueprint " +
-        "expects but the server lacks (missing), what exists but differs " +
-        "(changed, with the fields), and what the server has that the " +
-        "blueprint never mentioned (extra, informational). Reads the " +
-        "blueprint as the whole truth, so a setting it leaves out counts as " +
-        "its default. The drift detector for config-as-code workflows. To act " +
-        "on it, plan_server_build applies changes with update_existing and " +
-        "deletes extras listed in remove.",
+        "Compare a blueprint against the live server: what the blueprint expects " +
+        "but the server lacks (missing), what exists but differs (changed, with " +
+        "the fields), and what the server has that the blueprint never mentioned " +
+        "(extra, informational). Reads the blueprint as the whole truth, so a " +
+        "setting it leaves out counts as its default. To act on it, plan the " +
+        "changes with plan_server_build (update_existing for what differs, remove " +
+        "for extras), then run the plan with execute_build_plan.",
       inputSchema: {
         blueprint: z
           .union([z.string(), blueprintSchema])

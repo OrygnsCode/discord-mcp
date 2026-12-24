@@ -127,8 +127,9 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
 // The hints every tool carries for the apps that show or gate them, set
 // the same way for all of them (MCP's meanings):
 // - destructiveHint: true for a tool that changes something already there
-//   (overwrites, removes, reorders, ends), false for one that only adds or
-//   only reads; an explicit true in the tool's own definition always stands.
+//   (overwrites, removes, reorders, ends) or does something that cannot be
+//   called back (NOT_CALLED_BACK), false for one that only adds or only
+//   reads; an explicit true in the tool's own definition always stands.
 //   Said on read-only tools too, though MCP gives it no meaning there:
 //   OpenAI's directory asks for all three hints as booleans on every tool.
 // - openWorldHint: true for a tool that reaches Discord, false for one that
@@ -136,13 +137,36 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
 // - idempotentHint: true where calling again with the same arguments
 //   changes nothing more, false where it would add another of something.
 const OVERWRITES = /^(update_|set_|edit_|clear_|remove_|unpin_|unban_|lock_|unlock_|reorder_|sync_|disconnect_|unsubscribe_|delete_|ban_|bulk_|kick_|timeout_|prune_|undo_|cancel_|end_|leave_|archive_)/;
-const ADDS_AGAIN = /^(create_|send_|schedule_|clone_|forward_|crosspost_|reply_|import_|register_|save_|export_|start_)/;
+const ADDS_AGAIN = /^(create_|plan_|send_|schedule_|clone_|forward_|crosspost_|reply_|import_|register_|save_|export_|start_)/;
 const SAME_AGAIN = /^(update_|set_|assign_role$|remove_|lock_|unlock_|pin_|unpin_|delete_|clear_|unban_|add_reactions$|follow_|archive_)/;
 
-// Whether a tool, by its name, changes or removes something already there:
-// what destructiveHint says for every tool that does not set it true itself.
+// Tools that only add, where what they add cannot be called back: a post or
+// a notification people have seen, a rule that times people out, a role that
+// can hold someone back, an invite that hands out roles, a private thread
+// someone has read. Being able to delete the post afterwards does not change
+// that.
+const NOT_CALLED_BACK: ReadonlySet<string> = new Set([
+  "send_message",
+  "forward_message",
+  "send_dm",
+  "send_webhook_message",
+  "schedule_message",
+  "crosspost_message",
+  "create_poll",
+  "create_forum_post",
+  "reply_to_forum_post",
+  "start_stage",
+  "create_automod_rule",
+  "assign_role",
+  "create_invite",
+  "add_thread_member",
+]);
+
+// Whether a tool, by its name, changes or removes something already there or
+// cannot be called back: what destructiveHint says for every tool that does
+// not set it true itself.
 export function changesSomethingThere(name: string): boolean {
-  return OVERWRITES.test(name);
+  return OVERWRITES.test(name) || NOT_CALLED_BACK.has(name);
 }
 export const LOCAL_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "save_blueprint",
@@ -165,7 +189,7 @@ export function withAnnotations<D>(name: string, def: D): D {
   const a = { ...(d.annotations ?? {}) };
   const readOnly = a.readOnlyHint === true;
   if (!readOnly) {
-    if (a.destructiveHint !== true) a.destructiveHint = OVERWRITES.test(name);
+    if (a.destructiveHint !== true) a.destructiveHint = changesSomethingThere(name);
     if (a.idempotentHint === undefined) {
       if (SAME_AGAIN.test(name)) a.idempotentHint = true;
       else if (ADDS_AGAIN.test(name)) a.idempotentHint = false;

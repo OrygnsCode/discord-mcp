@@ -241,10 +241,11 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
       title: "List changes",
       description:
         "Recent changes made through discord-mcp on a server, newest first: " +
-        "builds, and single creates, edits, and deletes of channels and roles, " +
-        "permission edits, roles given or taken, server settings edits. Each " +
-        "says what it did and whether it has been undone. The change_id is " +
-        "what undo_change takes.",
+        "builds; channels and roles created, edited, or deleted; emoji, stickers, " +
+        "and sounds created or deleted; permission edits; roles given or taken; " +
+        "and server settings edits. The newest 50 per server are kept. Each says " +
+        "what it did and whether it has been undone. The change_id is what " +
+        "undo_change takes.",
       inputSchema: {
         guild: guildParam,
         limit: z.number().int().min(1).max(50).optional().describe("Default 10."),
@@ -272,23 +273,24 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
     {
       title: "Undo change",
       description:
-        "Undo changes made through discord-mcp, from their records: builds, " +
-        "any single create, edit, or delete of a channel or role, an emoji, " +
-        "sticker, or sound created or deleted (its file is saved first), " +
-        "permission edit, role given or taken, server settings edit. Use this " +
-        "rather than redoing things by hand: it has an exact copy of what was " +
-        "there. It deletes what a change created, puts back what it changed, " +
-        "and recreates what it deleted. A setting goes back only if it still " +
-        "holds the value the change set; anything changed since stays and is " +
-        "reported. Recreated items get new ids, and a deleted channel's " +
-        "messages cannot come back. Pass change_id for one change, since " +
-        "(a time) to undo every change made from then on, such as everything " +
-        "today, or change_ids for several; they are undone newest first. " +
-        "With none, the latest change not yet undone. The first call changes " +
-        "nothing and returns every step plus a confirm_token; repeat with the " +
-        "token to run it. If a step fails (a rate limit, say), calling it " +
-        "again finishes the rest. With change_id, only picks some of its " +
-        "items, such as one of several deleted emoji; the rest can be undone later.",
+        "Undo changes made through discord-mcp, from their records: builds, any " +
+        "single create, edit, or delete of a channel or role, an emoji, sticker, " +
+        "or sound created or deleted (its file is saved first), permission edit, " +
+        "role given or taken, server settings edit. Use it when the user wants " +
+        "one of those changes reversed. Putting roles in another order is not " +
+        "recorded, and the newest 50 changes per server are kept. It deletes what " +
+        "a change created, puts back what it changed, and recreates what it " +
+        "deleted. A setting goes back only if it still holds the value the change " +
+        "set; anything changed since stays and is reported. Recreated items get " +
+        "new ids, and a deleted channel's messages cannot come back. Pass " +
+        "change_id for one change, since (a time) to undo every change made from " +
+        "then on, such as everything today, or change_ids for several; they are " +
+        "undone newest first. With none, the latest change not yet undone. The " +
+        "first call changes nothing and returns every step plus a confirm_token; " +
+        "repeat with the token to run it. If a step fails (a rate limit, say), " +
+        "calling it again finishes the rest. With change_id, only picks some of " +
+        "its items, such as one of several deleted emoji; the rest can be undone " +
+        "later.",
       inputSchema: {
         guild: guildParam,
         change_id: z.string().optional().describe("One change, from list_changes or the tool that made it."),

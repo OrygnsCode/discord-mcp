@@ -1590,9 +1590,19 @@ check(getRestForToken("aaa") !== getRestForToken("bbb"), "different tokens retur
   const rows = Object.entries(tools).map(([n, d]) => ({ n, ...d.annotations }));
   check(rows.length >= 160 && rows.every((r) => typeof r.readOnlyHint === "boolean" && typeof r.openWorldHint === "boolean" && typeof r.destructiveHint === "boolean"), "hints: every tool says read-only, open-world and destructive, each as true or false (OpenAI's directory asks for all three on every tool)");
   check(rows.filter((r) => r.readOnlyHint).every((r) => r.destructiveHint === false), "hints: a read-only tool says it is not destructive");
-  const want = { update_role: true, set_channel_permissions: true, remove_role: true, lock_channel: true, reorder_channels: true, edit_message: true, delete_channel: true, create_channel: false, send_message: false, assign_role: false };
+  const want = { update_role: true, set_channel_permissions: true, remove_role: true, lock_channel: true, reorder_channels: true, edit_message: true, delete_channel: true, create_channel: false, create_webhook: false, plan_server_build: false, ...Object.fromEntries(["send_message", "forward_message", "send_dm", "send_webhook_message", "schedule_message", "crosspost_message", "create_poll", "create_forum_post", "reply_to_forum_post", "start_stage", "create_automod_rule", "assign_role", "create_invite", "add_thread_member"].map((n) => [n, true])) };
   const off = Object.entries(want).filter(([n, d]) => tools[n]?.annotations?.destructiveHint !== d).map(([n]) => n);
-  check(off.length === 0, `hints: overwriting, removing and reordering are destructive; creating and sending are not (${off.join(", ") || "all as expected"})`);
+  check(off.length === 0, `hints: overwriting, removing and reordering are destructive, and so is what cannot be called back; other creating is not (${off.join(", ") || "all as expected"})`);
+  check(tools.plan_server_build.annotations.readOnlyHint === false && /the plan is saved for 30 minutes/.test(tools.plan_server_build.description), "hints: the planner keeps the plan it makes, so it is not read-only, and says so");
+  // What a tool is called and says about itself: no wider than what it does,
+  // and no asking to be picked over something else.
+  const wide = Object.entries(tools).filter(([, d]) => /\b(anything|everything|all|any|universal|full)\b/i.test(d.title ?? "")).map(([n, d]) => `${n}: ${d.title}`);
+  check(wide.length === 0 && tools.find.title === "Find channels, roles, or members", `names: no tool's title promises more than it does (${wide.join(", ") || "none"})`);
+  const pushy = /prefer (this|it|using this)|over telling|telling the user to|rather than (doing|redoing)|instead of doing|\buniversal\b|always use this|best (tool|way)/i;
+  const pushing = Object.entries(tools).filter(([, d]) => pushy.test(d.description ?? "")).map(([n, d]) => `${n}: ${d.description.match(pushy)[0]}`);
+  check(pushing.length === 0, `names: no tool asks to be picked over another way of doing it (${pushing.join(", ") || "none"})`);
+  const unsaid = Object.entries(tools).filter(([, d]) => (d.description ?? "").length < 40 || !d.title).map(([n]) => n);
+  check(unsaid.length === 0, `names: every tool has a title and says what it does (${unsaid.join(", ") || "all do"})`);
   check([...LOCAL_ONLY_TOOLS].every((n) => tools[n]?.annotations?.openWorldHint === false) && tools.list_channels.annotations.openWorldHint === true && tools.send_message.annotations.openWorldHint === true, "hints: only the tools that keep to this install are closed-world");
   check(tools.set_channel_permissions.annotations.idempotentHint === true && tools.send_message.annotations.idempotentHint === false && tools.create_channel.annotations.idempotentHint === false, "hints: repeat-safe tools say so, and tools that add another do not");
 }
@@ -10850,18 +10860,18 @@ try {
   r = await t.run({ dry_run: true }, CTX);
   check(r.isError === true && seen.length === 2 && /wipe has no dry run/.test(env(r).summary), "answering: a tool with no parameters that changes something refuses a dry run too");
   {
-    // The planner changes nothing, but what it stages is what gets built.
+    // What the planner stages is what gets built.
     const ran = [];
-    const planner = (name) => answeringUnknown(name, { inputSchema: { blueprint: z.object({ channels: z.array(z.object({ name: z.string() })).optional() }), update_existing: z.boolean().optional() }, annotations: { readOnlyHint: true } }, async (...a) => { ran.push(a); return ok("Plan staged."); });
+    const planner = (name, readOnlyHint = false) => answeringUnknown(name, { inputSchema: { blueprint: z.object({ channels: z.array(z.object({ name: z.string() })).optional() }), update_existing: z.boolean().optional() }, annotations: { readOnlyHint } }, async (...a) => { ran.push(a); return ok("Plan staged."); });
     const staged = planner("plan_server_build");
     let parsed = (await staged.def.inputSchema["~standard"].validate({ blueprint: { channels: [{ name: "staff", private: true }] } })).value;
     let r = await staged.run(parsed, CTX);
-    check(r.isError === true && env(r).summary === 'plan_server_build was passed "blueprint.channels[0].private", which it does not read. Nothing was done. Its schema lists what blueprint takes.' && ran.length === 0, `answering: plan_server_build refuses a key it would otherwise plan without, read-only though it is (${env(r).summary})`);
+    check(r.isError === true && env(r).summary === 'plan_server_build was passed "blueprint.channels[0].private", which it does not read. Nothing was done. Its schema lists what blueprint takes.' && ran.length === 0, `answering: plan_server_build refuses a key it would otherwise plan without (${env(r).summary})`);
     r = await staged.run({ blueprint: {}, guild_id: "123" }, CTX);
     check(r.isError === true && /has no parameter named "guild_id"\. Nothing was done\./.test(env(r).summary) && ran.length === 0, "answering: and a parameter it does not have, such as a server under the wrong name");
     r = await staged.run({ blueprint: { channels: [{ name: "staff" }] } }, CTX);
     check(!r.isError && ran.length === 1, "answering: a clean plan is staged");
-    const pureRead = planner("diff_blueprint");
+    const pureRead = planner("diff_blueprint", true);
     parsed = (await pureRead.def.inputSchema["~standard"].validate({ blueprint: { channels: [{ name: "staff", private: true }] } })).value;
     r = await pureRead.run(parsed, CTX);
     check(!r.isError && ran.length === 2 && env(r).warnings.length === 1, "answering: a read-only tool whose answer nothing runs still answers and warns");

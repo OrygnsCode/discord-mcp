@@ -330,7 +330,9 @@ export function registerCommunityTools(
     "list_invites",
     {
       title: "List invites",
-      description: "Active invites for the server or one channel.",
+      description:
+        "Active invites for the server or one channel: who made each one, how " +
+        "often it was used, when it expires, and the roles it gives.",
       inputSchema: {
         guild: guildParam,
         channel: z.string().optional()
@@ -365,8 +367,10 @@ export function registerCommunityTools(
     {
       title: "Get invite",
       description:
-        "Inspect an invite code: where it leads, how used it is, the roles " +
-        "it gives, and whether it is limited to particular people.",
+        "Look up an invite by its code: the server and channel it leads to, about " +
+        "how many members are there, when it expires, the roles it gives, and " +
+        "whether it is limited to particular people. For how often invites were " +
+        "used, see list_invites.",
       inputSchema: {
         code: z.string().describe("The invite code, with or without discord.gg/."),
       },
@@ -535,9 +539,10 @@ export function registerCommunityTools(
     {
       title: "Create webhook",
       description:
-        "Create an incoming webhook on a channel. Webhooks post with any " +
-        "display name and avatar, which is how messages 'as someone' work " +
-        "legitimately.",
+        "Create an incoming webhook on a channel, so another app or service can " +
+        "post there under the webhook's name and avatar. Its secret address is " +
+        "not returned; it can be copied in Discord under Server Settings > " +
+        "Integrations.",
       inputSchema: {
         channel: z.string().describe("Channel name or ID."),
         guild: guildParam,
@@ -750,7 +755,9 @@ export function registerCommunityTools(
     "list_emojis",
     {
       title: "List emojis",
-      description: "Custom emojis in the server, with usage syntax.",
+      description:
+        "The server's custom emojis: each one's name, ID, and how to write it in " +
+        "a message.",
       inputSchema: { guild: guildParam },
       annotations: { readOnlyHint: true },
     },

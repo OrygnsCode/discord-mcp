@@ -48,10 +48,10 @@ selected, minus the payload of `core` alone.
 | Group | Tools | Size | What it covers |
 |---|---|---|---|
 | `core` | 15 | 12.7 KB | Always on. Diagnostics, setup check, server and channel and role listings, message and member search, `find`, `catch_up`. |
-| `messaging` | 21 | 33.1 KB | Sending (with files), editing, replies, DMs, reactions, polls, pins, scheduled messages. |
+| `messaging` | 36 | 47,107 B | ~11,800 | 79% |
 | `moderation` | 17 | 20.4 KB | Bans, kicks, timeouts, prune, the audit log, raid actions, AutoMod rules. |
 | `structure` | 29 | 40.7 KB | Channels, roles, and permission overwrites, including locking, cloning, and archiving, undoing any recorded change, and the security review with its who-can-reach views. |
-| `builder` | 11 | 33.0 KB | Planning a server from a brief or a template link, editing an existing one, executing plans, blueprints and diffs. |
+| `builder` | 26 | 47,327 B | ~11,800 | 79% |
 | `threads` | 8 | 6.7 KB | Threads and their members. |
 | `forums` | 8 | 10.3 KB | Forum posts, replies, and tags. |
 | `community` | 31 | 31.0 KB | Invites, webhooks, events, stages, emojis, stickers, soundboard. |
@@ -65,14 +65,14 @@ bytes each:
 
 | Setting | Tools | Payload | Tokens | Saved |
 |---|---|---|---|---|
-| unset (everything) | 167 | 224,285 B | ~56,100 | |
-| `core` only | 15 | 13,027 B | ~3,300 | 94% |
+| unset (everything) | 167 | 227,162 B | ~56,800 | |
+| `core` only | 15 | 13,134 B | ~3,300 | 94% |
 | `messaging` | 36 | 46,875 B | ~11,700 | 79% |
 | `builder` | 26 | 46,772 B | ~11,700 | 79% |
-| `messaging,moderation` | 53 | 67,804 B | ~17,000 | 70% |
-| `messaging,moderation,structure` | 82 | 109,509 B | ~27,400 | 51% |
-| `DISCORD_MCP_READ_ONLY=true` | 61 | 54,459 B | ~13,600 | 76% |
-| read-only with `messaging,moderation` | 24 | 19,744 B | ~4,900 | 91% |
+| `messaging,moderation` | 53 | 68,230 B | ~17,100 | 70% |
+| `messaging,moderation,structure` | 82 | 110,457 B | ~27,600 | 51% |
+| `DISCORD_MCP_READ_ONLY=true` | 60 | 47,948 B | ~12,000 | 79% |
+| read-only with `messaging,moderation` | 24 | 20,059 B | ~5,000 | 91% |
 
 ## Choosing a set
 

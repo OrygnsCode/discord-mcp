@@ -20,13 +20,6 @@ import { setting } from "./settings.js";
 // do, so they are dropped.
 const HOST_KEYS: ReadonlySet<string> = new Set(["sessionId", "action", "chatInput", "toolCallId"]);
 
-// Tools marked read-only that refuse all the same, because what they hand
-// back is run by another tool. plan_server_build changes nothing in
-// Discord, but the plan it stages is what execute_build_plan builds: a
-// plan staged without a key the caller wrote, with only a warning beside
-// it, is a server built differently from what was asked.
-const STAGES_FOR_ANOTHER: ReadonlySet<string> = new Set(["plan_server_build"]);
-
 // On unless DISCORD_MCP_STRICT_PARAMS says otherwise: the way out for a
 // host that adds keys of its own that are not on the list above.
 export function strictParams(env: Record<string, string | undefined> = process.env): boolean {
@@ -213,7 +206,7 @@ export function answeringUnknown(
   const shape = takesArguments ? rawShape(def?.inputSchema) : {};
   if (!def || !shape) return { def, run };
   const declared = Object.keys(shape);
-  const readOnly = def.annotations?.readOnlyHint === true && !STAGES_FOR_ANOTHER.has(name);
+  const readOnly = def.annotations?.readOnlyHint === true;
   return {
     def: { ...def, inputSchema: keepingUnknown(shape) },
     run: async (parsed: unknown, ...more: unknown[]) => {

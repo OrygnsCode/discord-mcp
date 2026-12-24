@@ -44,8 +44,9 @@ import {
 import { gateDestructive } from "../safety.js";
 import { plainText, quoted } from "../discord/names.js";
 import { decideMove, hiddenFromEveryone, syncPermissionsParam, type ChannelForMove } from "./categoryMove.js";
+import { MOVE_ASKS, accessFromMove, gateMove } from "./moveGate.js";
 import { gateBitsFor, patchOverwrites } from "../builder/overwrites.js";
-import { channelLabel, grantLines, grantPhrase, grantsForRoleChange, grantsKey, hasGrants, joinWords, type Scene } from "../discord/grants.js";
+import { channelLabel, grantLines, grantPhrase, grantsForRoleChange, grantsKey, hasGrants, joinWords, noGrants, type Scene } from "../discord/grants.js";
 import { CONFIRM_STEPS, POWER_EXAMPLES, hiddenNote, holdersPhrase, loadScene, roleMemberCount } from "./grantGate.js";
 import { roleHolders } from "../builder/executor.js";
 import type { RecordEntry } from "../builder/records.js";
@@ -201,17 +202,17 @@ export function registerManageTools(
     {
       title: "Update channel",
       description:
-        "Edit a channel's name, topic, slowmode, NSFW flag, or category, a " +
-        "voice channel's bitrate, user limit, region, and video quality, how " +
-        "long its threads stay open, and a forum's default reaction, sort, " +
-        "layout, post slowmode, and whether posts need a tag. Only passed " +
-        "fields change. Pass category \"none\" to move a channel out of its " +
-        "category. A channel moved into a category follows that category's " +
-        "permissions when it followed its old one, and the result says " +
-        "whether it does and when it stays visible in a hidden category; " +
-        "sync_permissions decides it either way, and sync_permissions true " +
-        "on its own makes a channel follow its current category's " +
-        "permissions again. Supports dry_run.",
+        "Edit a channel's name, topic, slowmode, NSFW flag, or category, a voice " +
+        "channel's bitrate, user limit, region, and video quality, how long its " +
+        "threads stay open, and a forum's default reaction, sort, layout, post " +
+        "slowmode, and whether posts need a tag. Only passed fields change. Pass " +
+        "category \"none\" to move a channel out of its category. A channel moved " +
+        "into a category follows that category's permissions when it followed its " +
+        "old one, and the result says whether it does and when it stays visible " +
+        "in a hidden category; sync_permissions decides it either way, and " +
+        "sync_permissions true on its own makes a channel follow its current " +
+        `category's permissions again. ${MOVE_ASKS}: ${CONFIRM_STEPS}. Supports ` +
+        "dry_run.",
       inputSchema: {
         channel: z.string().describe("Channel name or ID."),
         guild: guildParam,
@@ -224,11 +225,12 @@ export function registerManageTools(
         sync_permissions: syncPermissionsParam,
         ...channelSettingsFields,
         dry_run: dryRunParam,
+        confirm_token: confirmTokenParam,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
     guarded(async (args) => {
-      const { channel, guild, name, topic, slowmode_seconds, nsfw, category, sync_permissions, dry_run, ...settingsInput } = args;
+      const { channel, guild, name, topic, slowmode_seconds, nsfw, category, sync_permissions, dry_run, confirm_token, ...settingsInput } = args;
       const { rest, guildId } = await enter(config, guild);
       const target = await resolveChannel(rest, guildId, channel);
 
@@ -287,6 +289,8 @@ export function registerManageTools(
       // only sync_permissions was passed (the category it is in now).
       const syncTo = parentId !== undefined ? parentId : sync_permissions !== undefined ? (target.parent_id ?? null) : undefined;
       let move: ReturnType<typeof decideMove> = { sync: false };
+      let opens = noGrants();
+      let into: { channel: ChannelForMove; category: string } | undefined;
       let overwritesBefore: ChannelForMove["permission_overwrites"];
       if (syncTo !== undefined && target.type !== 4) {
         const all = (await channelsWithNow(rest, guildId, target.id, syncTo)) as unknown as ChannelForMove[];
@@ -298,6 +302,10 @@ export function registerManageTools(
         move = decideMove(current, parent, all, guildId, sync_permissions, await botPermissions(rest, guildId));
         if (move.refusal) return fail(move.refusal, { error_kind: "permission" });
         overwritesBefore = current.permission_overwrites ?? [];
+        if (move.sync && parent) {
+          into = { channel: current, category: quoted(parent.name ?? parent.id) };
+          opens = await accessFromMove(rest, guildId, all, [{ channel: current, overwrites: move.overwrites }]);
+        }
       }
 
       const changes: string[] = [];
@@ -315,6 +323,7 @@ export function registerManageTools(
       if (dry_run) {
         return ok(
           `Dry run: would change ${changes.join(", ")} on ${channelLabel(target)}. ` +
+            (hasGrants(opens) ? `That would let people who cannot now ${grantPhrase(opens)}, so it needs confirming. ` : "") +
             "Nothing was changed.",
           { executed: false, ...(syncTo !== undefined && target.type !== 4 ? { synced: move.sync } : {}) },
           moveWarnings
@@ -332,6 +341,18 @@ export function registerManageTools(
         ...(move.sync ? { permission_overwrites: move.overwrites } : {}),
         ...settings.body,
       };
+      if (into) {
+        const gate = gateMove({
+          tool: "update_channel",
+          grants: opens,
+          moved: [{ channel: into.channel, overwrites: move.overwrites }],
+          category: into.category,
+          args: { channel: target.id, change: body },
+          confirmToken: confirm_token,
+          note: `It would change ${changes.join(", ")}. With sync_permissions false the channel keeps its own permissions and stays as hidden as it is.`,
+        });
+        if (gate) return gate;
+      }
       const since = beforeChange();
       const read = await channelNow(rest, target.id);
       const before = read ?? (target as unknown as Record<string, unknown>);
@@ -381,20 +402,25 @@ export function registerManageTools(
     {
       title: "Archive channel",
       description:
-        "Put a channel away instead of deleting it. It moves into an Archive category that members cannot " +
-        "see, keeps every message, and follows that category's permissions, so it is hidden and read-only; " +
-        "admins can still read it. The category is made, hidden, the first time. The result's change_id " +
-        "lets undo_change put the channel back where it was, with its own permissions. Supports dry_run.",
+        "Put a channel away instead of deleting it. It moves into an Archive " +
+        "category that members cannot see, keeps every message, and follows that " +
+        "category's permissions, so it is hidden and read-only; admins can still " +
+        "read it. The category is made, hidden, the first time; if the server " +
+        "already has a visible one by that name, the channel is visible there " +
+        `too, and the result says so. ${MOVE_ASKS}: ${CONFIRM_STEPS}. The ` +
+        "result's change_id lets undo_change put the channel back where it was, " +
+        "with its own permissions. Supports dry_run.",
       inputSchema: {
         channel: z.string().describe("Channel name or ID. Not a category or a thread."),
         guild: guildParam,
         archive_category: z.string().min(1).max(100).optional()
           .describe('The category to archive into, by name or ID. Default "Archive", made when there is none.'),
         dry_run: dryRunParam,
+        confirm_token: confirmTokenParam,
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },
-    guarded(async ({ channel, guild, archive_category, dry_run }) => {
+    guarded(async ({ channel, guild, archive_category, dry_run, confirm_token }) => {
       const { rest, guildId } = await enter(config, guild);
       const target = await resolveChannel(rest, guildId, channel);
       const label = channelLabel(target);
@@ -477,14 +503,30 @@ export function registerManageTools(
                 : `${quoted(archive?.name ?? wanted)} is visible to members, so ${label} stays visible too, with that category's permissions.`,
             ];
 
+        const taken = [{ channel: current, overwrites: move.overwrites }];
+        const opens = archive ? await accessFromMove(rest, guildId, all, taken) : noGrants();
+
         if (dry_run) {
           return ok(
             `Dry run: would ${archive ? "" : `make the hidden category ${quoted(wanted)} and `}move ${label} into ` +
-              `${quoted(archive?.name ?? wanted)}, following its permissions. Nothing was changed.`,
+              `${quoted(archive?.name ?? wanted)}, following its permissions. ` +
+              (hasGrants(opens) ? `That would let people who cannot now ${grantPhrase(opens)}, so it needs confirming. ` : "") +
+              "Nothing was changed.",
             { executed: false, archive_category: archive ? { id: archive.id, name: archive.name } : { name: wanted, new: true }, hidden: willBeHidden },
             visibleNote
           );
         }
+
+        const gate = gateMove({
+          tool: "archive_channel",
+          grants: opens,
+          moved: taken,
+          category: quoted(archive?.name ?? wanted),
+          args: { channel: target.id, archive: archive?.id ?? null },
+          confirmToken: confirm_token,
+          note: `${quoted(archive?.name ?? wanted)} is not hidden from everyone. Another archive_category, named anew, is made hidden.`,
+        });
+        if (gate) return gate;
 
         if (!archive && !makes) return undefined;
         if (!archive) {
@@ -549,13 +591,12 @@ export function registerManageTools(
     {
       title: "Delete channel",
       description:
-        "Delete a channel or category. Safe to call directly: the first " +
-        "call deletes nothing and returns a preview plus a confirm_token, " +
-        "and the deletion only happens when the call is repeated with that " +
-        "token. When the user asks to delete a channel, call this and show " +
-        "them the preview, so they can approve the deletion in the " +
-        "conversation. Deleting a category " +
-        "leaves its channels in place, uncategorized.",
+        "Delete a channel or category. Deleting a channel permanently deletes " +
+        "every message in it; archive_channel hides it and keeps them. Safe to " +
+        "call directly: the first call deletes nothing and returns a preview plus " +
+        "a confirm_token, and the deletion only happens when the call is repeated " +
+        "with that token. Show the user the preview. Deleting a category leaves " +
+        "its channels in place, uncategorized.",
       inputSchema: {
         channel: z.string().describe("Channel or category name or ID."),
         guild: guildParam,
@@ -889,11 +930,11 @@ export function registerManageTools(
     {
       title: "Delete role",
       description:
-        "Delete a role. Members holding it simply lose it; nothing else " +
-        "changes. Safe to call directly: the first call deletes nothing " +
-        "and returns a preview plus a confirm_token, and the deletion only " +
-        "happens when the call is repeated with that token. Prefer this " +
-        "gated flow over telling the user to delete the role manually.",
+        "Delete a role. Members holding it lose it, and its permission settings " +
+        "in every channel are removed, which can change who sees or posts there. " +
+        "Safe to call directly: the first call deletes nothing and returns a " +
+        "preview plus a confirm_token, and the deletion only happens when the " +
+        "call is repeated with that token.",
       inputSchema: {
         role: z.string().describe("Role name or ID."),
         guild: guildParam,
@@ -1147,7 +1188,8 @@ export function registerManageTools(
     "unpin_message",
     {
       title: "Unpin message",
-      description: "Unpin a message. The message itself is untouched.",
+      description:
+        "Unpin a message from its channel. The message itself stays where it is.",
       inputSchema: {
         channel: z.string().describe("Channel name or ID."),
         guild: guildParam,

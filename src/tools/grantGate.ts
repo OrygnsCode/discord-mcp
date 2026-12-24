@@ -6,6 +6,11 @@ import type { Scene } from "../discord/grants.js";
 import { gatewayKeepsCacheFresh } from "../discord/gateway.js";
 import { hiddenChannelSummary } from "./common.js";
 
+// The server's roles as they are now (see loadScene).
+export function rolesNow(rest: REST, guildId: string): Promise<APIRole[]> {
+  return gatewayKeepsCacheFresh(rest) ? getRoles(rest, guildId) : (rest.get(Routes.guildRoles(guildId)) as Promise<APIRole[]>);
+}
+
 // Loading what the grant checks in ../discord/grants.ts work on, for the
 // tools that can hand out power or access.
 
@@ -23,7 +28,7 @@ export async function loadScene(
   opts: { owner?: boolean; touched?: boolean } = {}
 ): Promise<Scene> {
   const [roles, channels, guild] = await Promise.all([
-    gatewayKeepsCacheFresh(rest) ? getRoles(rest, guildId) : (rest.get(Routes.guildRoles(guildId)) as Promise<APIRole[]>),
+    rolesNow(rest, guildId),
     getChannels(rest, guildId, opts.touched || gatewayKeepsCacheFresh(rest) ? undefined : "access"),
     opts.owner ? (rest.get(Routes.guild(guildId)) as Promise<APIGuild>) : Promise.resolve(undefined),
   ]);

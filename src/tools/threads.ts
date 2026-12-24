@@ -261,7 +261,9 @@ export function registerThreadTools(
     "get_thread",
     {
       title: "Get thread",
-      description: "One thread's settings, state, and counts.",
+      description:
+        "One thread's settings and state: the channel it is in, whether it is " +
+        "archived, locked, or private, and its message and member counts.",
       inputSchema: {
         thread: z.string().describe("Thread name or ID."),
         guild: guildParam,
@@ -394,7 +396,8 @@ export function registerThreadTools(
     "list_thread_members",
     {
       title: "List thread members",
-      description: "Who is in a thread.",
+      description:
+        "The members who have joined a thread, up to 100, by name and ID.",
       inputSchema: {
         thread: z.string().describe("Thread name or ID."),
         guild: guildParam,

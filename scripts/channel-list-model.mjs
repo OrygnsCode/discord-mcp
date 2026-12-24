@@ -38,7 +38,7 @@ export function fakeDiscord({ pick = Math.random, admin = true, latency = 6 } = 
   const sam = { user: { id: SAM, username: "sam" }, roles: [] };
   const role = (name, permissions, position, extra = {}) => ({ id: id(), name, permissions: String(permissions), position, color: 0, hoist: false, managed: false, mentionable: false, ...extra });
   const everyone = { ...role("@everyone", P.ViewChannel | P.SendMessages, 0), id: G };
-  const botRole = role("Bot", admin ? P.Administrator : P.ViewChannel | P.ManageChannels | P.ManageRoles | P.SendMessages | P.ManageMessages, 5, { managed: true });
+  const botRole = role("Bot", admin ? P.Administrator : P.ViewChannel | P.ManageChannels | P.ManageRoles | P.SendMessages | P.ManageMessages, 5, { managed: true, tags: { bot_id: BOT } });
   const staff = role("Staff", 0n, 2);
   const helpers = role("Helpers", 0n, 1);
   const roles = [everyone, staff, helpers, botRole];
@@ -121,9 +121,10 @@ export function fakeDiscord({ pick = Math.random, admin = true, latency = 6 } = 
         const parent = channels.get(body.parent_id);
         return shown(add(body.name, body.type ?? 0, { ...body, permission_overwrites: (body.permission_overwrites ?? parent?.permission_overwrites ?? []).map((o) => ({ ...o, allow: String(o.allow ?? 0), deny: String(o.deny ?? 0) })) }));
       }
-      for (const { id: x, position, parent_id } of body) {
+      for (const { id: x, position, parent_id, lock_permissions } of body) {
         const c = channels.get(x);
-        if (c) touch(Object.assign(c, { ...(position !== undefined ? { position } : {}), ...(parent_id !== undefined ? { parent_id } : {}) }));
+        const taken = lock_permissions && parent_id ? { permission_overwrites: structuredClone(channels.get(parent_id)?.permission_overwrites ?? []) } : {};
+        if (c) touch(Object.assign(c, { ...(position !== undefined ? { position } : {}), ...(parent_id !== undefined ? { parent_id } : {}), ...taken }));
       }
       return undefined;
     }
@@ -965,6 +966,74 @@ export async function cases(check) {
       check(!r.isError && b.permission_overwrites.length === 2 && !r.warnings.some((w) => /do not hide it/.test(w)), "update_channel: one that keeps its own permissions is not");
       r = await call("archive_channel", { channel: c.id, archive_category: "Public" });
       check(!r.isError && r.warnings.some((w) => /was hidden from members by its permissions.*do not hide it/.test(w)), `archive_channel: a hidden channel put in a visible category is not said to stay visible (${r.warnings[0]})`);
+    }
+    {
+      // A move that opens a channel waits for a yes, in all three tools;
+      // one that opens nothing goes ahead at once.
+      const VIEW = String(P.ViewChannel);
+      const setUp = async () => {
+        const w = await fresh();
+        const closed = w.discord.add("Private", 4, { permission_overwrites: shut(w.discord) });
+        const open = w.discord.add("Public", 4);
+        const [a, b, c] = texts(w.discord, 3, { parent_id: closed.id, permission_overwrites: shut(w.discord) });
+        const free = w.discord.add("chat", 0);
+        const first = async (name, args) => { const r = await w.tools[name](args); return { ...JSON.parse(r.content[0].text), isError: r.isError === true }; };
+        return { ...w, closed, open, a, b, c, free, first };
+      };
+      const ways = {
+        update_channel: (w, ch, cat) => ({ channel: ch.id, category: cat.id }),
+        reorder_channels: (w, ch, cat) => ({ moves: [{ channel: ch.id, position: 0, category: cat.id }] }),
+        archive_channel: (w, ch, cat) => ({ channel: ch.id, archive_category: cat.id }),
+      };
+      for (const [name, args] of Object.entries(ways)) {
+        let w = await setUp();
+        const before = JSON.stringify([...w.discord.channels.values()]);
+        let r = await w.first(name, args(w, w.a, w.open));
+        const token = r.data?.confirm_token;
+        check(!r.isError && r.data.executed === false && typeof token === "string" && /would let people who cannot now see #room-0/.test(r.summary) && JSON.stringify([...w.discord.channels.values()]) === before, `${name}: a hidden channel following a public category waits for a yes, and nothing has changed (${r.summary.slice(0, 170)})`);
+        // The token is for exactly that move.
+        r = await w.first(name, { ...args(w, w.b, w.open), confirm_token: token });
+        check(w.b.parent_id === w.closed.id && (r.isError || r.data.executed === false), `${name}: the yes for one channel does not move another`);
+        r = await w.first(name, args(w, w.a, w.open));
+        r = await w.first(name, { ...args(w, w.a, w.open), confirm_token: r.data.confirm_token });
+        check(!r.isError && r.data.executed !== false && w.a.parent_id === w.open.id && w.a.permission_overwrites.length === 0, `${name}: with it, the channel moves and follows (${r.summary.slice(0, 90)})`);
+        w = await setUp();
+        r = await w.first(name, args(w, w.free, w.closed));
+        check(!r.isError && !r.data?.confirm_token && w.free.parent_id === w.closed.id, `${name}: moving into a hidden category asks nothing`);
+        // Hidden from everyone on both sides, but another role is let in.
+        w = await setUp();
+        const helpers = w.discord.add("Helpers only", 4, { permission_overwrites: [{ id: w.discord.G, type: 0, allow: "0", deny: VIEW }, { id: w.discord.helpers.id, type: 0, allow: VIEW, deny: "0" }] });
+        r = await w.first(name, args(w, w.a, helpers));
+        check(typeof r.data?.confirm_token === "string" && w.a.parent_id === w.closed.id, `${name}: from one hidden category to another that lets other people in waits too`);
+        // A member named by the category; the bot's own entry is not access given.
+        w = await setUp();
+        const mine = w.discord.add("With the bot", 4, { permission_overwrites: [...shut(w.discord), { id: w.discord.BOT, type: 1, allow: String(P.ViewChannel | P.ManageChannels), deny: "0" }] });
+        r = await w.first(name, args(w, w.a, mine));
+        check(!r.isError && !r.data?.confirm_token && w.a.parent_id === mine.id, `${name}: the bot's own access in the new category is not asked about`);
+        w = await setUp();
+        const other = { ...w.discord.staff, id: "888000000000000001", name: "Some bot", managed: true, tags: { bot_id: "888000000000000002" }, permissions: String(P.ViewChannel) };
+        w.discord.roles.push(other);
+        const botRoom = w.discord.add("With another bot", 4, { permission_overwrites: [...shut(w.discord), { id: other.id, type: 0, allow: String(P.ViewChannel | P.ManageMessages), deny: "0" }] });
+        r = await w.first(name, args(w, w.a, botRoom));
+        check(!r.isError && !r.data?.confirm_token && w.a.parent_id === botRoom.id, `${name}: nor is what it gives a bot's role, which no person holds (${r.summary.slice(0, 160)})`);
+        w = await setUp();
+        const guest = w.discord.add("Guest", 4, { permission_overwrites: [...shut(w.discord), { id: w.discord.SAM, type: 1, allow: VIEW, deny: "0" }] });
+        r = await w.first(name, args(w, w.a, guest));
+        check(typeof r.data?.confirm_token === "string" && w.a.parent_id === w.closed.id, `${name}: a member the new category lets in by name is asked about`);
+        w = await setUp();
+        const gone = w.discord.add("Gone", 4, { permission_overwrites: [...shut(w.discord), { id: "777000000000000001", type: 1, allow: VIEW, deny: "0" }] });
+        r = await w.first(name, args(w, w.a, gone));
+        check(!r.isError && !r.data?.confirm_token && w.a.parent_id === gone.id, `${name}: one who has left the server is not`);
+      }
+      const w = await setUp();
+      let r = await w.first("update_channel", { channel: w.a.id, category: w.open.id, sync_permissions: false });
+      check(!r.isError && !r.data?.confirm_token && w.a.parent_id === w.open.id && w.a.permission_overwrites.length === 2, "update_channel: keeping its own permissions opens nothing, so it asks nothing");
+      r = await w.first("update_channel", { channel: w.a.id, sync_permissions: true });
+      check(typeof r.data?.confirm_token === "string" && w.a.permission_overwrites.length === 2, "update_channel: following the category it is in already is asked about the same way");
+      r = await w.first("update_channel", { channel: w.a.id, sync_permissions: true, dry_run: true });
+      check(!r.isError && r.data.executed === false && r.data.confirm_token === undefined && /it needs confirming/.test(r.summary), `update_channel: a dry run says it would need a yes (${r.summary.slice(0, 200)})`);
+      r = await w.first("reorder_channels", { moves: [{ channel: w.b.id, position: 0, category: w.open.id }, { channel: w.free.id, position: 0, category: w.closed.id }] });
+      check(typeof r.data?.confirm_token === "string" && r.data.preview?.channels?.length === 1 && w.free.parent_id !== w.closed.id, "reorder_channels: of several moves, the one that opens is named, and none is made before the yes");
     }
     {
       // New channels take permissions from what is there now.

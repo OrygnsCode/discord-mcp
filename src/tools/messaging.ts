@@ -354,10 +354,11 @@ export function registerMessagingTools(
   server.registerTool(
     "crosspost_message",
     {
-      title: "Crosspost message",
+      title: "Publish announcement to followers",
       description:
-        "Publish a message in an announcement channel out to every server " +
-        "that follows it.",
+        "Publish a message that is already in an announcement channel to every " +
+        "server that follows that channel. It goes out at once and cannot be " +
+        "called back from here.",
       inputSchema: {
         channel: z.string().describe("Announcement channel name or ID."),
         guild: guildParam,

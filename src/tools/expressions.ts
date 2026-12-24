@@ -127,7 +127,9 @@ export function registerExpressionTools(
     "list_stickers",
     {
       title: "List stickers",
-      description: "Custom stickers in the server.",
+      description:
+        "The server's custom stickers: each one's name, ID, description, " +
+        "keywords, and file format.",
       inputSchema: { guild: guildParam },
       annotations: { readOnlyHint: true },
     },
@@ -316,7 +318,9 @@ export function registerExpressionTools(
     "list_soundboard_sounds",
     {
       title: "List soundboard sounds",
-      description: "Custom soundboard sounds in the server.",
+      description:
+        "The server's custom soundboard sounds: each one's name, ID, volume, and " +
+        "emoji.",
       inputSchema: { guild: guildParam },
       annotations: { readOnlyHint: true },
     },

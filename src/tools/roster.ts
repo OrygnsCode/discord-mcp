@@ -148,7 +148,7 @@ export function registerRosterTools(
       title: "List members",
       description:
         "A paged roster of server members. Pass after with the last id to " +
-        "continue. For finding specific people, search_members is better.",
+        "continue. To find specific people, use search_members.",
       inputSchema: {
         guild: guildParam,
         limit: z.number().int().min(1).max(1000).optional()
@@ -181,7 +181,8 @@ export function registerRosterTools(
     "get_role_members",
     {
       title: "Get role members",
-      description: "The members who currently hold a given role.",
+      description:
+        "The members who hold a given role, up to 100 by name.",
       inputSchema: {
         role: z.string().describe("Role name or ID."),
         guild: guildParam,
