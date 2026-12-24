@@ -4454,12 +4454,14 @@ try {
   // Server settings: back only where they still hold what the change set.
   const serverEdit = {
     op: "updated", kind: "server", id: G, name: "Dev",
-    fields: { afk_timeout: { before: 300, after: 900 }, name: { before: "Dev", after: "Dev Renamed" }, features: { before: ["NEWS", "COMMUNITY"], after: ["COMMUNITY"] } },
+    fields: { afk_timeout: { before: 300, after: 900 }, name: { before: "Dev", after: "Dev Renamed" }, features: { before: ["NEWS", "COMMUNITY"], after: ["SOUNDBOARD"] } },
   };
-  const s1 = planUndo(rec([serverEdit]), { ...base, guild: { afk_timeout: 900, name: "Someone else's name", features: ["COMMUNITY"] } });
+  const s1 = planUndo(rec([serverEdit]), { ...base, guild: { afk_timeout: 900, name: "Someone else's name", features: ["SOUNDBOARD", "ROLE_ICONS"] } });
   const restore = s1.find((a) => a.type === "restore");
   check(restore?.kind === "server" && restore.fields.afk_timeout === 300 && restore.fields.name === undefined, "undo: a server setting goes back; one changed since stays");
-  check(restore?.fields.features !== undefined, "undo: a list such as features compares regardless of order");
+  check(JSON.stringify(restore?.fields.features) === JSON.stringify(["SOUNDBOARD", "ROLE_ICONS", "COMMUNITY"]), `undo: Community goes back on, and the features Discord changed meanwhile stay (${JSON.stringify(restore?.fields.features)})`);
+  const mine = planUndo(rec([serverEdit]), { ...base, guild: { afk_timeout: 900, name: "Dev Renamed", features: ["COMMUNITY", "ROLE_ICONS"] } }).find((a) => a.type === "restore");
+  check(mine && !("features" in mine.fields) && mine.fields.name === "Dev", "undo: Community switched back by somebody since is left to them");
   // Found live: Discord gives a server's features in a different order each
   // read, and a confirmation is tied to the preview's words, so an undo of a
   // Community switch could never be confirmed. The preview must not change.
@@ -4469,7 +4471,7 @@ try {
   }
   const order1 = planUndo(rec([{ op: "updated", kind: "server", id: G, name: "Dev", fields: { features: { before: ["SOUNDBOARD"], after: ["SOUNDBOARD", "NEWS", "COMMUNITY"] } } }]), { ...base, guild: { features: ["COMMUNITY", "NEWS", "SOUNDBOARD"] } });
   const order2 = planUndo(rec([{ op: "updated", kind: "server", id: G, name: "Dev", fields: { features: { before: ["SOUNDBOARD"], after: ["SOUNDBOARD", "NEWS", "COMMUNITY"] } } }]), { ...base, guild: { features: ["NEWS", "SOUNDBOARD", "COMMUNITY"] } });
-  check(JSON.stringify(order1.map((a) => a.lines)) === JSON.stringify(order2.map((a) => a.lines)) && /COMMUNITY/.test(JSON.stringify(order1.map((a) => a.lines))), "undo: the preview of a features change reads the same whatever order Discord lists them in");
+  check(JSON.stringify(order1.map((a) => a.lines)) === JSON.stringify(order2.map((a) => a.lines)) && /Community: on back to off/.test(JSON.stringify(order1.map((a) => a.lines))), "undo: the preview of a features change reads the same whatever order Discord lists them in");
   calls.length = 0;
   const r2 = rec([serverEdit]);
   await executeUndo(rest, G, r2, s1, base, () => {});
@@ -13401,6 +13403,14 @@ try {
   await cases(check);
   const wrong = await runMany(60);
   check(!wrong, `channel list: 60 random runs of the tools, several at once, against a Discord that keeps state ${wrong ? `(seed ${wrong.seed}: ${wrong.problem})` : ""}`);
+}
+
+// --- backing up a server and putting it back (scripts/backup-model.mjs) ---
+{
+  const { cases, runMany } = await import("./backup-model.mjs");
+  await cases(check);
+  const [wrong] = await runMany(60);
+  check(!wrong, `backups: 60 random servers wrecked and restored, against a Discord that keeps state ${wrong ? `(seed ${wrong.seed}: ${wrong.problem})` : ""}`);
 }
 
 if (failures > 0) {

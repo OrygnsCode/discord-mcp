@@ -15,6 +15,8 @@ interface RequestScope {
   // The low-level server's view of the app, from the 2025-era initialize
   // handshake. Undefined on instances that never saw one.
   clientCapabilities?: () => ClientCapabilities | undefined;
+  // Whether the tool being called can change anything.
+  changes?: boolean;
 }
 
 const storage = new AsyncLocalStorage<RequestScope>();
@@ -25,6 +27,11 @@ export function runInRequest<T>(scope: RequestScope, fn: () => T): T {
 
 export function currentRequest(): ServerContext | undefined {
   return storage.getStore()?.ctx;
+}
+
+// Whether the call being served can change something. Not known outside one.
+export function callMayChange(): boolean {
+  return storage.getStore()?.changes === true;
 }
 
 // What the app declared it supports. A 2026-07-28 request carries the

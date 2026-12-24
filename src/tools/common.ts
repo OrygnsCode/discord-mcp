@@ -63,6 +63,8 @@ import { VERSION } from "../config.js";
 import { summarizeHidden, type HiddenSummary } from "../discord/hiddenChannels.js";
 import type { PreparedFiles } from "../discord/uploads.js";
 import { collectImages } from "../discord/messageImages.js";
+import { callMayChange } from "../requestContext.js";
+import { copiesByItself, dailyBackup, dailyDue } from "../backup/make.js";
 
 // Helpers shared by every tool module: guild entry, entity resolution,
 // message digesting, and the error guard.
@@ -450,6 +452,9 @@ export async function enter(
       setTargetServer(resolution.guildName, resolution.guildId);
       const rest = getRestForToken(bot.token);
       setServerClient({ rest, key: setupKey(bot, resolution.guildId) });
+      // With daily backups on, the first change of a day waits for that
+      // day's copy, so the copy never has the change in it already.
+      if (callMayChange() && dailyDue(resolution.guildId) && copiesByItself()) await dailyBackup(rest, resolution.guildId);
       return {
         rest,
         guildId: resolution.guildId,

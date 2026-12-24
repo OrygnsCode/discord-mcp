@@ -29,6 +29,8 @@ import {
   invalidateGuildCaches,
 } from "../discord/guildData.js";
 import { highestRole } from "../discord/preflight.js";
+import { emojiOf, soundOf, stickerOf } from "../backup/read.js";
+import { DOCUMENTS, readAutomod, readDocument, type Documents } from "../backup/write.js";
 import { gatewayKeepsCacheFresh } from "../discord/gateway.js";
 import { gateDestructive } from "../safety.js";
 import { ok, fail } from "../envelope.js";
@@ -147,7 +149,7 @@ export function overwriteEntry(
 function counts(r: BuildRecord) {
   return {
     created: r.entries.filter((e) => e.op === "created").length,
-    changed: r.entries.filter((e) => e.op === "updated" || e.op === "member_role").length,
+    changed: r.entries.filter((e) => e.op === "updated" || e.op === "member_role" || e.op === "banned").length,
     deleted: r.entries.filter((e) => e.op === "deleted").length,
   };
 }
@@ -162,6 +164,7 @@ function describeEntry(e: RecordEntry): string {
   if (e.op === "member_role") {
     return e.change === "added" ? `gave ${quoted(e.name)} to ${quoted(e.memberName)}` : `took ${quoted(e.name)} from ${quoted(e.memberName)}`;
   }
+  if (e.op === "banned") return `banned ${quoted(e.name)}`;
   if (e.kind === "server") return "changed server settings";
   return `${e.op} ${itemLabel(e.kind, e.name, entryChannelType(e))}`;
 }
@@ -175,23 +178,32 @@ async function undoLive(rest: REST, guildId: string, records: BuildRecord[]): Pr
     rest.get(Routes.guild(guildId)) as Promise<APIGuild>,
   ]);
   const member = (await rest.get(Routes.guildMember(guildId, botUser.id))) as APIGuildMember;
-  // Emoji, stickers, and sounds, each only when a change being undone has
-  // that kind in it.
-  const has = (kind: string) => records.some((r) => r.entries.some((e) => e.op !== "member_role" && e.kind === kind));
-  const emojis = has("emoji")
-    ? ((await rest.get(Routes.guildEmojis(guildId))) as Array<{ id: string | null; name: string | null }>)
-        .filter((x): x is { id: string; name: string | null } => Boolean(x.id))
-        .map((x) => ({ id: x.id, name: x.name ?? "" }))
-    : undefined;
-  const stickers = has("sticker")
-    ? ((await rest.get(Routes.guildStickers(guildId))) as Array<{ id: string; name: string }>).map((x) => ({ id: x.id, name: x.name }))
-    : undefined;
-  const sounds = has("sound")
-    ? (((await rest.get(Routes.guildSoundboardSounds(guildId))) as { items?: Array<{ sound_id: string; name: string }> }).items ?? []).map((x) => ({
-        id: x.sound_id,
-        name: x.name,
-      }))
-    : undefined;
+  // Emoji, stickers, sounds, AutoMod rules, and the settings that are one
+  // document each, only when a change being undone has that kind in it.
+  type Raw = Record<string, unknown>;
+  const has = (kind: string) => records.some((r) => r.entries.some((e) => "kind" in e && e.kind === kind));
+  const [emojis, stickers, sounds, automod] = await Promise.all([
+    has("emoji") ? (rest.get(Routes.guildEmojis(guildId)) as Promise<Raw[]>).then((l) => l.filter((x) => x.id).map(emojiOf)) : undefined,
+    has("sticker") ? (rest.get(Routes.guildStickers(guildId)) as Promise<Raw[]>).then((l) => l.map(stickerOf)) : undefined,
+    has("sound") ? (rest.get(Routes.guildSoundboardSounds(guildId)) as Promise<{ items?: Raw[] }>).then((l) => (l.items ?? []).map(soundOf)) : undefined,
+    has("automod") ? readAutomod(rest, guildId) : undefined,
+  ]);
+  const documents: Partial<Documents> = {};
+  await Promise.all(
+    DOCUMENTS.filter(has).map(async (kind) => {
+      const doc = await readDocument(rest, guildId, kind, guild.features);
+      if (doc) (documents as Record<string, unknown>)[kind] = doc;
+    })
+  );
+  const banned = new Set<string>();
+  for (const id of new Set(records.flatMap((r) => r.entries.flatMap((e) => (e.op === "banned" ? [e.member] : []))))) {
+    try {
+      await rest.get(Routes.guildBan(guildId, id));
+      banned.add(id);
+    } catch {
+      // Not banned, or the bot may not look: then it is left alone.
+    }
+  }
   let roleMemberCounts: Record<string, number> | undefined;
   try {
     roleMemberCounts = (await rest.get(Routes.guildRoleMemberCounts(guildId))) as Record<string, number>;
@@ -227,6 +239,9 @@ async function undoLive(rest: REST, guildId: string, records: BuildRecord[]): Pr
     ...(emojis ? { emojis } : {}),
     ...(stickers ? { stickers } : {}),
     ...(sounds ? { sounds } : {}),
+    ...(automod ? { automod } : {}),
+    documents,
+    banned,
     aliases: loadAliases(guildId),
     botTop: highestRole(member.roles, roles) ?? { id: "0", position: 0 },
     botRoles: member.roles,
@@ -366,7 +381,7 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
         .digest("hex")
         .slice(0, 16);
       const tally = (type: string) =>
-        previews.reduce((n, p) => n + p.actions.filter((a) => a.type === type || (type === "restore" && a.type === "member")).length, 0);
+        previews.reduce((n, p) => n + p.actions.filter((a) => a.type === type || (type === "restore" && (a.type === "member" || a.type === "unban"))).length, 0);
       const recreate = tally("recreate");
       const restore = tally("restore");
       const remove = tally("delete");
@@ -529,9 +544,7 @@ export function looseName(s: string): string {
 
 function pickEntries(record: BuildRecord, names: string[]): { ok: true; entries: Set<number> } | { ok: false; error: string } {
   const keys = (e: RecordEntry): string[] =>
-    e.op === "member_role"
-      ? [e.role, e.name, e.member, e.memberName]
-      : [e.id, e.name];
+    e.op === "member_role" ? [e.role, e.name, e.member, e.memberName] : e.op === "banned" ? [e.member, e.name] : [e.id, e.name];
   const open = record.entries
     .map((e, i) => ({ e, i }))
     .filter(({ e }) => !isFinished(e))

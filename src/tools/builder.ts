@@ -50,6 +50,11 @@ import {
 } from "../safety.js";
 import { appCanShowDialog } from "../requestContext.js";
 import { enter, guarded, guildParam } from "./common.js";
+import { backupBefore } from "../backup/make.js";
+
+// From this many changes to existing items, or any deletion, a build has a
+// backup made first.
+const BACKUP_FROM_STEPS = 5;
 
 // The problems a blueprint has, for the summary: all of them when there are
 // a few, so an AI fixes them in one go (seen with real models: told only the
@@ -562,6 +567,14 @@ export function registerBuilderTools(
         );
       }
 
+      // A big change to what is there already gets a backup first: undo
+      // reverses the build, and this has the server whatever else happens.
+      const touches = validated.steps.filter((s) => !s.exists && (s.action.startsWith("update_") || s.action.startsWith("delete_")));
+      const before =
+        touches.length >= BACKUP_FROM_STEPS || touches.some((s) => s.action.startsWith("delete_"))
+          ? await backupBefore(rest, guildId, "a build")
+          : {};
+
       // The record undo_change works from, kept after every step under one
       // id, so a run that is cut off partway can still be undone as far as
       // it got. The last save, below, is the whole run.
@@ -600,6 +613,7 @@ export function registerBuilderTools(
         }
       );
       invalidateGuildCaches(guildId);
+      if (before.warning) report.warnings.push(before.warning);
 
       // The record undo_change works from. Written even when the run
       // halted, since what did happen may need undoing most of all.
@@ -644,7 +658,13 @@ export function registerBuilderTools(
             `${report.updated} changed, and ${report.deleted} deleted before the failure; ` +
             `${remaining} step(s) were not attempted. Fix the cause and plan ` +
             "again; finished work will not be repeated.",
-          { report: report.results, check, ...(buildId ? { change_id: buildId } : {}), warnings: report.warnings }
+          {
+            report: report.results,
+            check,
+            ...(buildId ? { change_id: buildId } : {}),
+            ...(before.backup ? { backup_from_before: before.backup.id } : {}),
+            warnings: report.warnings,
+          }
         );
       }
 
@@ -657,6 +677,7 @@ export function registerBuilderTools(
           (buildId ? ` undo_change with change_id ${buildId} reverses it.` : ""),
         {
           ...(buildId ? { change_id: buildId } : {}),
+          ...(before.backup ? { backup_from_before: before.backup.id } : {}),
           report: report.results,
           created: report.created,
           updated: report.updated,

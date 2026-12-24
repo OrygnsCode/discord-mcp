@@ -88,6 +88,10 @@ export async function startBackgroundWork(config: ServerConfig): Promise<void> {
     const { startScheduler } = await import("./scheduler.js");
     startScheduler(config);
   }
+  // A copy of each server that has daily backups on, once a day. It changes
+  // nothing in Discord, so read-only mode has it too.
+  const { startDailyBackups } = await import("./backup/make.js");
+  startDailyBackups(config);
   // Usage stats: counting starts, and the daily report goes out on the
   // first call of a day that reaches Discord (see usageReport.ts).
   const { startUsageReport } = await import("./usageReport.js");

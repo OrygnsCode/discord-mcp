@@ -134,6 +134,16 @@ const OPTIONAL: Record<string, readonly string[]> = {
     "diff_blueprint",
   ],
 
+  // Copies of how a whole server is set up, and putting one back.
+  backups: [
+    "backup_server",
+    "list_backups",
+    "compare_backup",
+    "restore_backup",
+    "delete_backup",
+    "set_backup_schedule",
+  ],
+
   threads: [
     "create_thread",
     "list_threads",

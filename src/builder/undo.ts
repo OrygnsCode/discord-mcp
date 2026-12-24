@@ -2,12 +2,15 @@ import { quoted } from "../discord/names.js";
 import { Routes } from "discord-api-types/v10";
 import type { REST } from "@discordjs/rest";
 import type { GuildChannelLite } from "../discord/guildData.js";
-import { belowRole, describePermissions, type RoleLite } from "../discord/preflight.js";
+import { belowRole, compareRolesLowToHigh, describePermissions, type RoleLite } from "../discord/preflight.js";
 import { describeRateLimit } from "../discord/client.js";
 import { isImageField } from "../discord/images.js";
 import { entryChannelType, itemLabel, type BuildRecord, type ItemKind, type Overwrite, type RecordEntry } from "./records.js";
 import { holdCandidates, stuckFrom, stuckWarning, syncedWith, withSyncedHeld } from "./categorySync.js";
 import { permissionWriteOrder } from "./writeOrder.js";
+import { canonical, EDITABLE_FLAGS, type CopiedAutomodRule } from "../backup/copy.js";
+import { automodOf } from "../backup/read.js";
+import { applyRoleOrder, automodBody, isDocument, writeDocument, type Documents } from "../backup/write.js";
 
 // Whether the bot can still change a role: strictly below its highest. A
 // position alone (no id) is compared by position.
@@ -55,11 +58,16 @@ export interface UndoLive {
   // Roles of the members a change gave or took a role from; null for a
   // member who has left.
   memberRoles?: Record<string, string[] | null>;
-  // The server's custom emoji, stickers, and soundboard sounds, each read
-  // only when a change being undone has that kind in it.
-  emojis?: Array<{ id: string; name: string }>;
-  stickers?: Array<{ id: string; name: string }>;
-  sounds?: Array<{ id: string; name: string }>;
+  // The server's custom emoji, stickers, soundboard sounds, AutoMod rules,
+  // and the settings that are one document each, all read only when a
+  // change being undone has that kind in it.
+  emojis?: Array<{ id: string; name: string; roles?: string[] }>;
+  stickers?: Array<{ id: string; name: string; description?: string; tags?: string }>;
+  sounds?: Array<{ id: string; name: string; volume?: number; emoji_id?: string | null; emoji_name?: string | null }>;
+  automod?: CopiedAutomodRule[];
+  documents?: Partial<Documents>;
+  // Which of the people a change banned are banned now.
+  banned?: ReadonlySet<string>;
   // Where items recreated by earlier undos live now: old id to new id. A
   // record made before the item was deleted and recreated still names the
   // old id, and must reach the item that stands in its place.
@@ -77,6 +85,21 @@ export function resolveAlias(aliases: Record<string, string> | undefined, id: st
   return current;
 }
 
+// Every id in a value forwarded, however deep it sits: a document or a rule
+// names channels, roles, and emoji all through it.
+function forwardIn(value: unknown, fwd: (id: string) => string): unknown {
+  if (typeof value === "string") return fwd(value);
+  if (Array.isArray(value)) return value.map((v) => forwardIn(v, fwd));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, forwardIn(v, fwd)]));
+  }
+  return value;
+}
+
+// Kinds whose fields name other items inside lists and objects.
+const NAMES_OTHERS: ReadonlySet<ItemKind> = new Set<ItemKind>(["automod", "emoji", "onboarding", "welcome_screen", "rules_screening", "widget", "role_order"]);
+const FIELDS_NAMING_OTHERS: ReadonlySet<string> = new Set(["available_tags", "default_reaction_emoji"]);
+
 // The record's entries with every id they name forwarded through aliases.
 // Deleted entries keep their own id: they are recreated from their copy.
 function forwarded(record: BuildRecord, aliases: Record<string, string> | undefined): RecordEntry[] {
@@ -86,9 +109,12 @@ function forwarded(record: BuildRecord, aliases: Record<string, string> | undefi
     if (e.op === "created") return { ...e, id: fwd(e.id) };
     if (e.op === "member_role") return { ...e, role: fwd(e.role) };
     if (e.op === "updated") {
+      const deep = NAMES_OTHERS.has(e.kind);
       const fields = Object.fromEntries(
         Object.entries(e.fields).map(([k, v]) =>
-          k.endsWith("_id") || k === "parent_id"
+          deep || FIELDS_NAMING_OTHERS.has(k)
+            ? [k, { before: forwardIn(v.before, fwd), after: forwardIn(v.after, fwd) }]
+            : k.endsWith("_id") || k === "parent_id"
             ? [k, { before: typeof v.before === "string" ? fwd(v.before) : v.before, after: typeof v.after === "string" ? fwd(v.after) : v.after }]
             : [k, v]
         )
@@ -120,6 +146,7 @@ export type UndoAction =
     }
   | { type: "delete"; entry: number; kind: ItemKind; id: string; name: string; lines: string[] }
   | { type: "member"; entry: number; name: string; member: string; role: string; add: boolean; lines: string[] }
+  | { type: "unban"; entry: number; name: string; member: string; lines: string[] }
   | { type: "skip"; entry: number; name: string; lines: string[] };
 
 const SETTING_NAMES: Record<string, string> = {
@@ -138,8 +165,11 @@ function norm(v: unknown): unknown {
 }
 
 function same(a: unknown, b: unknown): boolean {
-  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+  return canonical(norm(a)) === canonical(norm(b));
 }
+
+const COMMUNITY = "COMMUNITY";
+const hasCommunity = (features: unknown): boolean => Array.isArray(features) && features.includes(COMMUNITY);
 
 function show(field: string, v: unknown): string {
   if (norm(v) === null) return field === "parent_id" ? "no category" : "none";
@@ -186,10 +216,8 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
   const recreateEmojis: UndoAction[] = [];
   const deleteEmojis: UndoAction[] = [];
   // Emoji, stickers, and sounds: what of each the server has now.
-  const listOf = (kind: "emoji" | "sticker" | "sound") =>
-    (kind === "emoji" ? live.emojis : kind === "sticker" ? live.stickers : live.sounds) ?? [];
-  const isExpression = (kind: ItemKind): kind is "emoji" | "sticker" | "sound" =>
-    kind === "emoji" || kind === "sticker" || kind === "sound";
+  const listOf = (kind: Listed): Array<{ id: string; name: string }> =>
+    (kind === "emoji" ? live.emojis : kind === "sticker" ? live.stickers : kind === "sound" ? live.sounds : live.automod) ?? [];
   const entries = forwarded(record, live.aliases);
   const createdIds = new Set(
     entries.filter((e) => e.op === "created").map((e) => e.id)
@@ -225,7 +253,16 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
         ]
       : [];
 
-    if (e.op === "created" && isExpression(e.kind)) {
+    if (e.op === "banned") {
+      if (live.banned?.has(e.member)) {
+        restores.push({ type: "unban", entry: i, name: e.name, member: e.member, lines: [`Lift the ban on ${quoted(e.name)}.`] });
+      } else {
+        restores.push({ type: "skip", entry: i, name: e.name, lines: [`${quoted(e.name)} is not banned any more.`] });
+      }
+      return;
+    }
+
+    if (e.op === "created" && isListed(e.kind)) {
       if (!listOf(e.kind).some((x) => x.id === e.id)) {
         restores.push({ type: "skip", entry: i, name: e.name, lines: [`${label(e.kind, e.name)} is already gone.`] });
         return;
@@ -294,9 +331,47 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
       return;
     }
 
+    if (e.op === "updated" && (isDocument(e.kind) || e.kind === "role_order")) {
+      const [field, change] = Object.entries(e.fields)[0]!;
+      const what = label(e.kind, e.name);
+      let now: unknown;
+      let { before, after } = change;
+      if (e.kind === "role_order") {
+        // Only the roles there were before, and are still: the ones this
+        // change made are deleted by their own entries.
+        const full = before as string[];
+        const there = (list: unknown) => (list as string[]).filter((id) => roleById.has(id));
+        const was = new Set(there(before));
+        now = [...live.roles].sort(compareRolesLowToHigh).map((r) => r.id).filter((id) => was.has(id));
+        after = there(after).filter((id) => was.has(id));
+        before = there(before);
+        // Roles this undo makes again need their places too.
+        if (full.some((id) => deletedRoleIds.has(id)) && canonical(after) === canonical(now)) {
+          restores.push({ type: "restore", entry: i, kind: e.kind, id: e.id, name: e.name, lines: [`Put ${what} back as it was.`], fields: { [field]: full }, puts: [], deletes: [] });
+          return;
+        }
+      } else now = live.documents?.[e.kind];
+      if (now === undefined) {
+        restores.push({ type: "skip", entry: i, name: e.name, lines: [`${cap(what)} could not be read, so it stays as it is.`] });
+      } else if (canonical(before) === canonical(now)) {
+        restores.push({ type: "skip", entry: i, name: e.name, lines: [`${cap(what)} is already as it was.`] });
+      } else if (canonical(after) !== canonical(now)) {
+        restores.push({ type: "skip", entry: i, name: e.name, lines: [`${cap(what)} was changed since, so it stays as it is.`] });
+      } else {
+        restores.push({ type: "restore", entry: i, kind: e.kind, id: e.id, name: e.name, lines: [`Put ${what} back as it was.`], fields: { [field]: before }, puts: [], deletes: [] });
+      }
+      return;
+    }
+
     if (e.op === "updated") {
       const now = (
-        e.kind === "server" ? live.guild : e.kind === "role" ? roleById.get(e.id) : channelById.get(e.id)
+        e.kind === "server"
+          ? live.guild
+          : e.kind === "role"
+            ? roleById.get(e.id)
+            : isListed(e.kind)
+              ? listOf(e.kind).find((x) => x.id === e.id)
+              : channelById.get(e.id)
       ) as Record<string, unknown> | undefined;
       if (!now) {
         restores.push({ type: "skip", entry: i, name: e.name, lines: [`${label(e.kind, e.name, tOf(e))} no longer exists, so its changes cannot be undone.`] });
@@ -309,6 +384,18 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
       const fields: Record<string, unknown> = {};
       const lines: string[] = [];
       for (const [field, { before, after }] of Object.entries(e.fields)) {
+        // A server's features are Discord's own list, and move by
+        // themselves; whether it is a Community server is the one a change
+        // sets.
+        if (e.kind === "server" && field === "features") {
+          const [was, then, is] = [hasCommunity(before), hasCommunity(after), hasCommunity(now[field])];
+          if (was === is) continue;
+          if (then !== is) continue;
+          const features = (now[field] as string[]).filter((f) => f !== COMMUNITY);
+          fields[field] = was ? [...features, COMMUNITY] : features;
+          lines.push(`Community: ${is ? "on" : "off"} back to ${was ? "on" : "off"}.`);
+          continue;
+        }
         if (same(now[field], after)) {
           if (!same(before, after)) {
             fields[field] = before;
@@ -362,7 +449,11 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
           lines.push(`${changedSince} permission setting(s) were changed since and stay as they are.`);
         }
         if (e.kind === "category" && (puts.length || deletes.length)) {
-          const bystanders = syncedWith(e.id, live.channels).filter((c) => !restoredHere.has(c.id));
+          // Named in one order whichever order Discord listed them in: a
+          // confirmation is tied to these words.
+          const bystanders = syncedWith(e.id, live.channels)
+            .filter((c) => !restoredHere.has(c.id))
+            .sort((x, y) => (x.id < y.id ? -1 : 1));
           if (bystanders.length > 0) {
             lines.push(
               "Channels that match its permissions now but were not part of this change keep their own: " +
@@ -399,6 +490,15 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
     // follow-up work (giving the role back, its overwrites, moving channels
     // into a category), is not such a clash: the rest still has to happen.
     const resumeId = e.undo?.status === "failed" ? e.undo.newId : undefined;
+    if (e.kind === "automod") {
+      const there = listOf("automod").find((x) => x.id === resumeId) ?? listOf("automod").find((x) => x.name === e.name);
+      recreateEmojis.push(
+        there
+          ? { type: "skip", entry: i, name: e.name, lines: [`${cap(label("automod", e.name))} exists again, so it is not made again.`] }
+          : { type: "recreate", entry: i, kind: "automod", name: e.name, lines: [`Make ${label("automod", e.name)} again.`, ...(e.notes ?? [])] }
+      );
+      return;
+    }
     if (e.kind === "emoji" || e.kind === "sticker" || e.kind === "sound") {
       const what = e.kind === "emoji" ? "picture" : e.kind === "sticker" ? "image" : "sound file";
       if (resumeId && listOf(e.kind).some((x) => x.id === resumeId)) {
@@ -514,6 +614,13 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
   ];
 }
 
+const LISTED_ROUTES: Record<Listed, (guildId: string, id: string) => `/${string}`> = {
+  emoji: Routes.guildEmoji,
+  sticker: Routes.guildSticker,
+  sound: Routes.guildSoundboardSound,
+  automod: Routes.guildAutoModerationRule,
+};
+
 export interface UndoResult {
   entry: number;
   name: string;
@@ -541,6 +648,14 @@ const CHANNEL_FIELDS = [
   "default_thread_rate_limit_per_user",
   "position",
 ];
+
+// The kinds a server has a plain list of.
+type Listed = "emoji" | "sticker" | "sound" | "automod";
+const isListed = (kind: ItemKind): kind is Listed => kind === "emoji" || kind === "sticker" || kind === "sound" || kind === "automod";
+
+function cap(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 
 export async function executeUndo(
   rest: REST,
@@ -765,15 +880,25 @@ export async function executeUndo(
         setAlias(e.id, created.sound_id);
         live.sounds = [...(live.sounds ?? []), { id: created.sound_id, name: created.name ?? e.name }];
         finish(action.entry, "done", e.name, [`Recreated ${label("sound", e.name)} (${created.sound_id}).`], created.sound_id);
+      } else if (action.type === "recreate" && e.op === "deleted" && e.kind === "automod") {
+        const rule = forwardIn(e.snapshot, mapId) as unknown as CopiedAutomodRule;
+        const made = automodOf((await rest.post(Routes.guildAutoModerationRules(guildId), { body: automodBody(rule, true), reason })) as Record<string, unknown>);
+        setAlias(e.id, made.id);
+        live.automod = [...(live.automod ?? []), { ...rule, id: made.id }];
+        finish(action.entry, "done", e.name, [`Made ${label("automod", e.name)} again (${made.id}).`], made.id);
       } else if (action.type === "recreate" && e.op === "deleted" && (e.kind === "channel" || e.kind === "category")) {
         const s = e.snapshot;
         const body: Record<string, unknown> = {};
         for (const k of CHANNEL_FIELDS) if (s[k] !== undefined && s[k] !== null) body[k] = s[k];
         if (Array.isArray(s.available_tags)) {
           body.available_tags = (s.available_tags as Array<Record<string, unknown>>).map(
-            ({ name, moderated, emoji_id, emoji_name }) => ({ name, moderated, emoji_id, emoji_name })
+            ({ name, moderated, emoji_id, emoji_name }) => ({ name, moderated, emoji_id: typeof emoji_id === "string" ? mapId(emoji_id) : emoji_id, emoji_name })
           );
         }
+        // Whether posts need a tag, and the like. Discord's own marks in the
+        // same number are not for sending.
+        const flags = Number(s.flags ?? 0) & EDITABLE_FLAGS;
+        if (flags !== 0) body.flags = flags;
         const notes: string[] = [];
         const parent = s.parent_id as string | null | undefined;
         if (parent) {
@@ -820,12 +945,42 @@ export async function executeUndo(
           }
         }
         finish(action.entry, "done", e.name, [`${resumed ? "Finished restoring" : "Recreated"} ${label(e.kind, e.name, entryChannelType(e))} (${created.id}).`, ...notes], created.id);
+      } else if (action.type === "restore" && action.kind === "role_order") {
+        const put = await applyRoleOrder(rest, guildId, live.roles, live.botRoles ?? [], (action.fields.order as string[]).map(mapId), reason);
+        if (put?.roles) live.roles = put.roles;
+        finish(action.entry, "done", action.name, action.lines);
+      } else if (action.type === "restore" && isDocument(action.kind)) {
+        const kind = action.kind;
+        const doc = forwardIn(action.fields.document, mapId) as Documents[typeof kind];
+        const saved = await writeDocument(rest, guildId, kind, doc, live.documents![kind]!, reason);
+        live.documents = { ...live.documents, [kind]: saved };
+        finish(action.entry, "done", action.name, action.lines);
+      } else if (action.type === "restore" && isListed(action.kind)) {
+        const body = forwardIn(action.fields, mapId) as Record<string, unknown>;
+        await rest.patch(LISTED_ROUTES[action.kind](guildId, action.id), { body, reason });
+        const changed = <T extends { id: string }>(list: T[] | undefined) => (list ?? []).map((x) => (x.id === action.id ? { ...x, ...body } : x));
+        if (action.kind === "emoji") live.emojis = changed(live.emojis);
+        else if (action.kind === "sticker") live.stickers = changed(live.stickers);
+        else if (action.kind === "sound") live.sounds = changed(live.sounds);
+        else live.automod = changed(live.automod);
+        finish(action.entry, "done", action.name, action.lines.slice(1));
+      } else if (action.type === "unban") {
+        try {
+          await rest.delete(Routes.guildBan(guildId, action.member), { reason });
+        } catch (err) {
+          // Not banned any more is what was wanted.
+          if ((err as { status?: number }).status !== 404) throw err;
+        }
+        if (live.banned) live.banned = new Set([...live.banned].filter((id) => id !== action.member));
+        finish(action.entry, "done", action.name, action.lines);
       } else if (action.type === "restore") {
         const fields = { ...action.fields };
         // Lines planned for something that turns out not to be possible
         // are taken out, and what happened instead is said.
         let lines = action.lines.slice(1);
         const instead: string[] = [];
+        // Why a channel's name or topic has to wait, when it does.
+        let held: unknown;
         if (typeof fields.parent_id === "string") {
           const mapped = mapId(fields.parent_id);
           if (existingChannels.has(mapped)) fields.parent_id = mapped;
@@ -865,7 +1020,18 @@ export async function executeUndo(
               await rest.patch(Routes.guildChannels(guildId), { body: [{ id: action.id, ...place }], reason });
             }
             if (Object.keys(settings).length > 0) {
-              await rest.patch(Routes.channel(action.id), { body: settings, reason });
+              try {
+                await rest.patch(Routes.channel(action.id), { body: settings, reason });
+              } catch (err) {
+                // Discord takes about two new names or topics per channel
+                // every ten minutes. Everything else, who can see it above
+                // all, does not wait for that.
+                const slow = ["name", "topic"].filter((f) => f in settings);
+                if (!describeRateLimit(err) || slow.length === 0) throw err;
+                held = err;
+                for (const f of slow) delete (settings as Record<string, unknown>)[f];
+                if (Object.keys(settings).length > 0) await rest.patch(Routes.channel(action.id), { body: settings, reason });
+              }
             }
             const c = existingChannels.get(action.id);
             if (c) putChannel({ ...c, ...settings, ...place } as GuildChannelLite);
@@ -912,6 +1078,7 @@ export async function executeUndo(
         if (rolesGone > 0) {
           instead.push(`${rolesGone} of those permission setting(s) belong to roles that no longer exist and were left out.`);
         }
+        if (held !== undefined) throw held;
         finish(action.entry, "done", action.name, [...lines, ...instead, ...notes]);
       } else if (action.type === "member") {
         const role = mapId(action.role);
@@ -934,24 +1101,21 @@ export async function executeUndo(
           await rest.delete(
             action.kind === "role"
               ? Routes.guildRole(guildId, action.id)
-              : action.kind === "emoji"
-                ? Routes.guildEmoji(guildId, action.id)
-                : action.kind === "sticker"
-                  ? Routes.guildSticker(guildId, action.id)
-                  : action.kind === "sound"
-                    ? Routes.guildSoundboardSound(guildId, action.id)
-                    : Routes.channel(action.id),
+              : isListed(action.kind)
+                ? LISTED_ROUTES[action.kind](guildId, action.id)
+                : Routes.channel(action.id),
             { reason }
           );
         } catch (err) {
           // Already gone: unknown channel, role, emoji, sticker, or sound.
-          const code = (err as { code?: number }).code;
-          if (code !== 10003 && code !== 10011 && code !== 10014 && code !== 10060 && code !== 10097) throw err;
+          const { code, status } = err as { code?: number; status?: number };
+          if (code !== 10003 && code !== 10011 && code !== 10014 && code !== 10060 && code !== 10097 && !(action.kind === "automod" && status === 404)) throw err;
         }
         if (action.kind === "role") dropRole(action.id);
         else if (action.kind === "emoji") live.emojis = (live.emojis ?? []).filter((x) => x.id !== action.id);
         else if (action.kind === "sticker") live.stickers = (live.stickers ?? []).filter((x) => x.id !== action.id);
         else if (action.kind === "sound") live.sounds = (live.sounds ?? []).filter((x) => x.id !== action.id);
+        else if (action.kind === "automod") live.automod = (live.automod ?? []).filter((x) => x.id !== action.id);
         else dropChannel(action.id);
         finish(action.entry, "done", action.name, [`Deleted ${label(action.kind, action.name, deletedType)}.`]);
       }

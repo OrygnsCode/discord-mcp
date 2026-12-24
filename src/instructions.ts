@@ -32,6 +32,7 @@ const GROUP_WORDS: ReadonlyArray<readonly [string, string]> = [
   ["community", "invites, webhooks, events, stages, emoji, stickers, and sounds"],
   ["server", "server settings, onboarding, the welcome screen, templates, and slash commands"],
   ["builder", "planning and building a whole server from a description"],
+  ["backups", "backing up a whole server and restoring it"],
   ["realtime", "watching for new activity"],
 ];
 

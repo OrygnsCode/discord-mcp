@@ -32,6 +32,7 @@ import { registerAppCommandTools } from "./tools/appCommands.js";
 import { registerBotProfileTools } from "./tools/botProfile.js";
 import { registerAuditTools } from "./tools/audit.js";
 import { registerCatchUpTools } from "./tools/catchUp.js";
+import { registerBackupTools } from "./tools/backups.js";
 import { noteClient, noteToolCall } from "./usageStats.js";
 import { whileRunning } from "./lifecycle.js";
 
@@ -63,9 +64,9 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
   // as the callback's last argument.
   const clientCapabilities = () => server.server.getClientCapabilities();
   const inRequest =
-    (callback: (...a: unknown[]) => unknown) =>
+    (callback: (...a: unknown[]) => unknown, changes: boolean) =>
     (...a: unknown[]) =>
-      runInRequest({ ctx: a[a.length - 1] as ServerContext, clientCapabilities }, () => callback(...a));
+      runInRequest({ ctx: a[a.length - 1] as ServerContext, clientCapabilities, changes }, () => callback(...a));
 
   // Each call is counted for the usage stats under the tool's name, with
   // the class of error when it failed (see usageStats.ts). Nothing from
@@ -97,7 +98,7 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
           if (!allowed.has(name)) return stub;
           const last = rest.length - 1;
           if (typeof rest[last] === "function") {
-            const run = inRequest(rest[last] as (...a: unknown[]) => unknown);
+            const run = inRequest(rest[last] as (...a: unknown[]) => unknown, !readsOnly(last > 0 ? rest[0] : undefined));
             // The definition comes first and the callback last. With both
             // there, a parameter the tool does not have gets an answer
             // (see unknownArguments.ts); the tool itself is untouched.
@@ -137,8 +138,8 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
 // - idempotentHint: true where calling again with the same arguments
 //   changes nothing more, false where it would add another of something.
 const OVERWRITES = /^(update_|set_|edit_|clear_|remove_|unpin_|unban_|lock_|unlock_|reorder_|sync_|disconnect_|unsubscribe_|delete_|ban_|bulk_|kick_|timeout_|prune_|undo_|cancel_|end_|leave_|archive_)/;
-const ADDS_AGAIN = /^(create_|plan_|send_|schedule_|clone_|forward_|crosspost_|reply_|import_|register_|save_|export_|start_)/;
-const SAME_AGAIN = /^(update_|set_|assign_role$|remove_|lock_|unlock_|pin_|unpin_|delete_|clear_|unban_|add_reactions$|follow_|archive_)/;
+const ADDS_AGAIN = /^(create_|backup_|plan_|send_|schedule_|clone_|forward_|crosspost_|reply_|import_|register_|save_|export_|start_)/;
+const SAME_AGAIN = /^(update_|set_|assign_role$|remove_|lock_|unlock_|pin_|unpin_|delete_|clear_|unban_|add_reactions$|follow_|archive_|restore_)/;
 
 // Tools that only add, where what they add cannot be called back: a post or
 // a notification people have seen, a rule that times people out, a role that
@@ -162,6 +163,8 @@ const NOT_CALLED_BACK: ReadonlySet<string> = new Set([
   "add_thread_member",
 ]);
 
+const readsOnly = (def: unknown): boolean => (def as { annotations?: { readOnlyHint?: boolean } } | undefined)?.annotations?.readOnlyHint === true;
+
 // Whether a tool, by its name, changes or removes something already there or
 // cannot be called back: what destructiveHint says for every tool that does
 // not set it true itself.
@@ -176,6 +179,8 @@ export const LOCAL_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "list_reference_layouts",
   "get_reference_layout",
   "list_changes",
+  "list_backups",
+  "delete_backup",
   "list_scheduled_messages",
   "cancel_scheduled_message",
   "get_rate_limit_status",
@@ -269,6 +274,7 @@ const REGISTRARS: ReadonlyArray<(server: McpServer, config: ServerConfig) => voi
   registerBotProfileTools,
   registerAuditTools,
   registerCatchUpTools,
+  registerBackupTools,
 ];
 
 // The tools that declare readOnlyHint: true, learned by letting every module

@@ -31,12 +31,33 @@ const SNOWFLAKE = /^\d{17,20}$/;
 // An undo that has held its lock this long is assumed dead.
 const LOCK_STALE_MS = 10 * 60_000;
 
-export type ItemKind = "role" | "category" | "channel" | "server" | "emoji" | "sticker" | "sound";
+export type ItemKind =
+  | "role"
+  | "category"
+  | "channel"
+  | "server"
+  | "emoji"
+  | "sticker"
+  | "sound"
+  | "automod"
+  // Settings that are one document each, and the order of all the roles.
+  // Only ever changed, under the server's own id.
+  | "onboarding"
+  | "welcome_screen"
+  | "rules_screening"
+  | "widget"
+  | "role_order";
 
 // How a recorded item is named in a sentence: "#general", "the voice
 // channel Lobby", "the category Staff", "the role Mod".
 export function itemLabel(kind: ItemKind, name: string, channelType?: number): string {
   if (kind === "server") return "the server settings";
+  if (kind === "onboarding") return "onboarding";
+  if (kind === "welcome_screen") return "the welcome screen";
+  if (kind === "rules_screening") return "rules screening";
+  if (kind === "widget") return "the server widget";
+  if (kind === "role_order") return "the order of the roles";
+  if (kind === "automod") return `the AutoMod rule ${quoted(name)}`;
   if (kind === "role") return `the role ${quoted(name)}`;
   if (kind === "emoji") return `the emoji :${plainText(name)}:`;
   if (kind === "sticker") return `the sticker ${quoted(name)}`;
@@ -81,6 +102,23 @@ export type RecordEntry =
       memberName: string;
       role: string;
       name: string;
+      undo?: EntryUndo;
+    }
+  | {
+      // Somebody banned.
+      op: "banned";
+      member: string;
+      name: string;
+      undo?: EntryUndo;
+    }
+  | {
+      op: "deleted";
+      kind: "automod";
+      id: string;
+      name: string;
+      // The rule as it was, for making it again.
+      snapshot: Record<string, unknown>;
+      notes?: string[];
       undo?: EntryUndo;
     }
   | {
