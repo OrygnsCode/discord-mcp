@@ -5,7 +5,7 @@ The format follows Keep a Changelog, and the project follows semantic
 versioning. Version 1.0.0 marked the public launch; releases since follow
 semver.
 
-## 2.5.0 (unreleased)
+## 2.5.0 (2026-12-24)
 
 ### Added
 
@@ -38,6 +38,7 @@ semver.
 - Working on many channels in a row is faster: the channel list stays up to
   date by itself instead of being read again.
 - When Discord's limits made a call slow, the answer says so.
+- Moving a hidden channel to where more people would see it asks first.
 
 ## 2.4.1 (2026-12-18)
 
