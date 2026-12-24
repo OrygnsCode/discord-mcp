@@ -5,6 +5,7 @@ import type {
   APIUser,
   RESTGetAPICurrentUserGuildsResult,
 } from "discord-api-types/v10";
+import { isObfuscated } from "./hiddenChannels.js";
 
 // Guild structure fetchers with a short TTL cache. Channels and roles get
 // read constantly for name resolution but change rarely; thirty seconds of
@@ -93,14 +94,26 @@ function fresh<T>(entry: CacheEntry<T> | undefined): T | undefined {
 // held for the rest of the minute: "access" for a question about who gets in
 // somewhere, which has more of that room, and "recent" for anything else.
 export type Currency = "fresh" | "access" | "recent";
+//
+// A bot with a live gateway connection hears of every change as it happens,
+// each with the whole channel, usually before Discord's own answer to the
+// one who made it (measured 2026-12-23). Its kept list is brought up to date
+// from those events (hearChannel), so it stays good for minutes, not
+// seconds, whoever changes the server.
+let heardBy: (rest: REST) => boolean = () => false;
+export function keptCurrentBy(connected: (rest: REST) => boolean): void {
+  heardBy = connected;
+}
+const HEARD_TTL_MS = 5 * 60_000;
 const MOMENT_MS = 1_500;
 const RECENT_MS = 10_000;
 // Up to how many reads in the last minute a list has to be from this moment,
 // and up to how many from the last ten seconds.
 const ROOM = { access: [7, 9], recent: [3, 8] } as const;
 const channelReads = new Map<string, number[]>();
-function goodEnough(entry: ChannelEntry | undefined, guildId: string, want: Currency | undefined): GuildChannelLite[] | undefined {
+function goodEnough(entry: ChannelEntry | undefined, rest: REST, guildId: string, want: Currency | undefined): GuildChannelLite[] | undefined {
   if (!entry || entry.behind > 0 || want === "fresh") return undefined;
+  if (heardBy(rest)) return Date.now() - entry.at < HEARD_TTL_MS ? entry.value : undefined;
   if (want === undefined) return fresh(entry);
   const now = Date.now();
   const reads = (channelReads.get(guildId) ?? []).filter((at) => now - at < 60_000).length;
@@ -125,7 +138,7 @@ export async function getChannels(
   guildId: string,
   want?: Currency
 ): Promise<GuildChannelLite[]> {
-  const cached = goodEnough(channelCache.get(guildId)?.get(rest), guildId, want);
+  const cached = goodEnough(channelCache.get(guildId)?.get(rest), rest, guildId, want);
   if (cached) return cached;
   return shared("channels", rest, guildId, async (began) => {
     const now = Date.now();
@@ -429,6 +442,9 @@ export function forgetLists(): void {
 // reading it fresh on every plan would run into that limit. A full
 // GUILD_CREATE, sent again after a reconnect, clears it too, since events
 // may have been missed in between.
+//
+// An event about a channel says all there is to say about it, so the list
+// of the bot whose connection it came over takes it in instead.
 const STRUCTURE_EVENTS = new Set([
   "CHANNEL_CREATE",
   "CHANNEL_UPDATE",
@@ -445,8 +461,9 @@ const STRUCTURE_EVENTS = new Set([
 // channels it can see, and Discord dispatches nothing for a channel that
 // went out of sight that way: the list has to be read again to find out.
 // selfId is the bot's user id; other members' updates change nothing here.
-export function handleCacheDispatch(type: string | undefined, data: unknown, selfId?: string): void {
+export function handleCacheDispatch(type: string | undefined, data: unknown, selfId?: string, rest?: REST): void {
   if (!type) return;
+  if (rest && hearChannel(type, data, rest)) return;
   if (type === "GUILD_MEMBER_UPDATE") {
     const m = data as { guild_id?: string; user?: { id?: string } } | null;
     if (selfId && m?.guild_id && m.user?.id === selfId) invalidateGuildCaches(m.guild_id);
@@ -455,7 +472,40 @@ export function handleCacheDispatch(type: string | undefined, data: unknown, sel
   if (!STRUCTURE_EVENTS.has(type)) return;
   const d = data as { guild_id?: string; id?: string } | null;
   const guildId = type.startsWith("GUILD_") && !type.startsWith("GUILD_ROLE_") ? d?.id : d?.guild_id;
-  if (guildId) invalidateGuildCaches(guildId);
+  if (!guildId) return;
+  // Nothing about a role nobody has yet shows in any channel.
+  if (type === "GUILD_ROLE_CREATE") invalidateRoles(guildId);
+  else invalidateGuildCaches(guildId);
+}
+
+// Forums and media channels: their events leave out a setting the list has.
+const HALF_SAID = new Set([15, 16]);
+
+// Takes an event about one channel into the kept list of the bot that heard
+// it. False when the event cannot be taken as it is, and the list has to go.
+function hearChannel(type: string, data: unknown, rest: REST): boolean {
+  if (type !== "CHANNEL_CREATE" && type !== "CHANNEL_UPDATE" && type !== "CHANNEL_DELETE") return false;
+  const d = data as (GuildChannelLite & { guild_id?: string; flags?: number; version?: unknown }) | null;
+  if (!d || typeof d.guild_id !== "string" || typeof d.id !== "string" || typeof d.type !== "number") return false;
+  const guildId = d.guild_id;
+  const entry = channelCache.get(guildId)?.get(rest);
+  // Out of the bot's sight, which the list leaves out like a deleted one.
+  const gone = type === "CHANNEL_DELETE" || isObfuscated(d);
+  const { version: _version, ...plain } = d;
+  const now = gone ? undefined : asListed(plain, guildId);
+  if (!gone && (now === undefined || HALF_SAID.has(d.type))) return false;
+  const kept = entry?.value.find((c) => c.id === d.id);
+  // Its own change come back, or a category told again because a channel
+  // was made in it.
+  if (entry && (gone ? kept === undefined : sameChannel(now!, kept))) return true;
+  changedAt.channels.set(guildId, (order += 1));
+  // Another bot in the server sees what it sees; nobody tells it.
+  if (entry) {
+    channelCache.set(guildId, new Map([[rest, entry]]));
+    entry.value = gone ? entry.value.filter((c) => c.id !== d.id) : withChannels(entry.value, [now!]);
+    entry.changed.set(d.id, order);
+  } else channelCache.delete(guildId);
+  return true;
 }
 
 // Whether a cached entry for this guild exists, for tests.

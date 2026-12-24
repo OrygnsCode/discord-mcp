@@ -13,7 +13,7 @@ import { readIntents, type IntentStatus } from "./intents.js";
 import { gatewayIntentBits, normalizeDispatch, eventBus } from "./gatewayEvents.js";
 import { handleVoiceDispatch } from "./voiceState.js";
 import { handleHiddenChannelDispatch } from "./hiddenChannels.js";
-import { handleCacheDispatch } from "./guildData.js";
+import { handleCacheDispatch, keptCurrentBy } from "./guildData.js";
 import { setting, settingSource } from "../settings.js";
 
 // The live gateway connection: one per process, shared by every transport
@@ -51,6 +51,8 @@ export function isGatewayBot(rest: REST): boolean {
 export function gatewayKeepsCacheFresh(rest: REST): boolean {
   return isGatewayBot(rest) && state.status === "connected";
 }
+
+keptCurrentBy(gatewayKeepsCacheFresh);
 
 export function getGatewayState(): GatewayState {
   return state;
@@ -138,7 +140,7 @@ export async function startGateway(config: ServerConfig): Promise<void> {
     manager.on(WebSocketShardEvents.Dispatch, (payload) => {
       handleVoiceDispatch(payload.t, payload.d);
       handleHiddenChannelDispatch(payload.t, payload.d);
-      handleCacheDispatch(payload.t, payload.d, selfId);
+      handleCacheDispatch(payload.t, payload.d, selfId, rest);
       const draft = normalizeDispatch(payload.t, payload.d);
       if (draft) eventBus.record(draft);
     });

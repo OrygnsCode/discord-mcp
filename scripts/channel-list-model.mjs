@@ -165,6 +165,35 @@ export function fakeDiscord({ pick = Math.random, admin = true, latency = 6 } = 
     throw new Error(`fake Discord: no route for ${method} ${path}`);
   }
 
+  // What Discord tells a live connection: every channel that changed, whole,
+  // in the order it happened, before or after it answers whoever changed it.
+  let listeners = [];
+  const waiting = [];
+  const snapshot = () => new Map([...channels.values()].map((c) => [c.id, { seen: sees(c), text: JSON.stringify(c), c: shown(c) }]));
+  let known = snapshot();
+  const tell = () => {
+    if (listeners.length === 0) return;
+    const now = snapshot();
+    for (const [x, was] of known) if (!now.has(x) && was.seen) waiting.push(["CHANNEL_DELETE", was.c]);
+    for (const [x, is] of now) {
+      const was = known.get(x);
+      if (was && was.text === is.text && was.seen === is.seen) continue;
+      // Out of the bot's sight only the bare bones are told, and nothing at
+      // all when it went because the bot's own role changed.
+      const bare = { id: x, guild_id: G, type: is.c.type, position: is.c.position, parent_id: is.c.parent_id, name: "___hidden___", flags: 1 << 17 };
+      if (is.seen) waiting.push([was ? "CHANNEL_UPDATE" : "CHANNEL_CREATE", { ...is.c, version: ++rev }]);
+      else if (was && was.text === is.text) continue;
+      else waiting.push([was ? "CHANNEL_UPDATE" : "CHANNEL_CREATE", bare]);
+    }
+    known = now;
+    // A category is told again when something is made in it, though nothing
+    // about it changed.
+    const made = waiting.at(-1);
+    if (made?.[0] === "CHANNEL_CREATE" && made[1].parent_id && channels.has(made[1].parent_id) && sees(channels.get(made[1].parent_id))) waiting.push(["CHANNEL_UPDATE", { ...shown(channels.get(made[1].parent_id)), version: 1 }]);
+  };
+  const deliver = () => { for (const [type, d] of waiting.splice(0)) for (const l of listeners) l(type, d); };
+  const listen = (l) => { known = snapshot(); listeners.push(l); };
+
   const travel = async () => { for (let i = Math.floor(pick() * latency); i > 0; i -= 1) await new Promise((r) => setImmediate(r)); };
   // What a test makes go wrong on the way: "lost" after Discord did it.
   const trouble = { next: undefined };
@@ -174,10 +203,18 @@ export function fakeDiscord({ pick = Math.random, admin = true, latency = 6 } = 
     await travel();
     asked = true;
     let result;
+    const rolesWere = JSON.stringify(roles);
     try {
       result = answer(method, path, options.body);
     } finally {
       asked = false;
+    }
+    if (listeners.length > 0 && method !== "GET") {
+      tell();
+      if (JSON.stringify(roles) !== rolesWere) waiting.push([method === "POST" ? "GUILD_ROLE_CREATE" : method === "DELETE" ? "GUILD_ROLE_DELETE" : "GUILD_ROLE_UPDATE", { guild_id: G }]);
+      // Mostly before the answer, now and then a little after it.
+      if (pick() < 0.85) deliver();
+      else setTimeout(deliver, 0);
     }
     const lost = trouble.next?.(method, path);
     await travel();
@@ -185,7 +222,7 @@ export function fakeDiscord({ pick = Math.random, admin = true, latency = 6 } = 
     return result;
   };
   const watch = (onOpen, onLock) => { opened = onOpen; lockedOut = onLock; };
-  return { G, BOT, SAM, sam, threads, botRole, staff, helpers, watch, holds, roles, channels, counts, trouble, own, add, touch, visible, request, admin };
+  return { listen, tell, deliver, G, BOT, SAM, sam, threads, botRole, staff, helpers, watch, holds, roles, channels, counts, trouble, own, add, touch, visible, request, admin };
 }
 
 // What a call was allowed to do: the preview a person agreed to.
@@ -237,6 +274,11 @@ export async function run(seed) {
   const { getChannels, getRoles, invalidateGuildCaches } = await import("../dist/discord/guildData.js");
   const discord = fakeDiscord({ pick, admin: pick() < 0.6 });
   const { rest, call } = await toolsOver(discord);
+  const { handleCacheDispatch } = await import("../dist/discord/guildData.js");
+  const gateway = (await import("../dist/discord/gateway.js")).__testing;
+  // Half the time the bot has its live connection.
+  const online = pick() < 0.5;
+  gateway.assume(online ? rest : undefined, online ? { status: "connected", since: "", intents: {} } : { status: "off", reason: "test" });
   const { G, channels } = discord;
   // How this run goes: alone; with others changing the server at the same
   // moment; with others changing it between the calls, where everything a
@@ -265,6 +307,7 @@ export async function run(seed) {
   for (const name of ["general", "random"]) discord.add(name, 0);
   discord.add("talk", 2);
   discord.add("ideas", 15);
+  if (online) discord.listen((type, d) => handleCacheDispatch(type, d, discord.BOT, rest));
 
   const problems = [];
   const log = [];
@@ -311,6 +354,13 @@ export async function run(seed) {
     undo_change: () => ({}),
   };
   const elsewhere = async () => {
+    const admin = discord.botRole.permissions;
+    somethingElse();
+    discord.tell();
+    discord.deliver();
+    if (online && discord.botRole.permissions !== admin) handleCacheDispatch("GUILD_ROLE_UPDATE", { guild_id: G }, discord.BOT, rest);
+  };
+  const somethingElse = () => {
     const c = live();
     const parent = live(4);
     const what = pick();
@@ -384,9 +434,11 @@ export async function run(seed) {
     await Promise.all([...Array.from({ length: together }, act), ...(mode === "during" && pick() < 0.7 ? [elsewhere()] : []), ...(pick() < 0.3 ? [look("a list on its own")] : [])]);
     // An undo may bring back an Archive category deleted earlier.
     if (archives().filter((x) => !had.has(x)).length > 1 && !log.slice(from).some((l) => l.startsWith("undo_change"))) problems.push(`step ${step}: two Archive categories made at once`);
-    if (others) continue;
-    // Nobody else changes this server, so once everything is answered the
-    // kept list is the server's.
+    await new Promise((r) => setTimeout(r, 1));
+    // With a live connection the kept list has everybody's changes at once.
+    // Without one, nobody else changes this server where that is checked, so
+    // once everything is answered the kept list is the server's.
+    if (others && !online) continue;
     const wrong = difference(await getChannels(rest, G), discord.visible());
     if (wrong) problems.push(`step ${step}: ${wrong}`);
     const plain = (list) => JSON.stringify([...list].sort((a, b) => (a.id < b.id ? -1 : 1)));
@@ -400,7 +452,8 @@ export async function run(seed) {
   }
   Date.now = clock;
   invalidateGuildCaches(G);
-  return problems.length ? { seed, admin: discord.admin, others: mode, problem: problems[0], log } : undefined;
+  gateway.assume(undefined, { status: "off", reason: "test" });
+  return problems.length ? { seed, admin: discord.admin, others: `${mode}${online ? ", live" : ""}`, problem: problems[0], log } : undefined;
 }
 
 // Many runs, a few at a time. The first that goes wrong is returned.
@@ -530,6 +583,90 @@ export async function cases(check) {
       discord.counts.list = 4;
       await getChannels(rest, discord.G, "fresh");
       check(discord.counts.list === 5, "channel list: asked for fresh, it is read");
+    }
+
+    // --- with a live connection
+    {
+      const gateway = (await import("../dist/discord/gateway.js")).__testing;
+      const { discord, rest, call } = await fresh();
+      const hear = (type, d) => data.handleCacheDispatch(type, d, discord.BOT, rest);
+      gateway.assume(rest, { status: "connected", since: "", intents: {} });
+      try {
+        const cat = discord.add("Rooms", 4);
+        const rooms = texts(discord, 12);
+        discord.listen(hear);
+        const bad = await inOrder(rooms, async (c) => { ahead += 20_000; return call("update_channel", { channel: c.name, topic: `about ${c.name}`, category: cat.name }); });
+        await inOrder([1, 2, 3], async (i) => { ahead += 15_000; return call("create_role", { name: `r${i}` }); });
+        check(bad.length === 0 && discord.counts.list === 1, `live: 12 edits and 3 new roles over almost five minutes read the list once (${discord.counts.list}) ${bad[0] ?? ""}`);
+        // Somebody else renames one, makes one, deletes one.
+        rooms[0].name = "theirs"; discord.touch(rooms[0]);
+        discord.add("brand-new", 0);
+        discord.channels.delete(rooms[1].id);
+        discord.tell(); discord.deliver();
+        const was = discord.counts.list;
+        const wrong = await held(discord, rest);
+        check(!wrong && discord.counts.list === was, `live: what somebody else changed is in the kept list at once, without a read ${wrong ?? ""}`);
+        const named = await call("get_channel", { channel: "brand-new" });
+        check(!named.isError && discord.counts.list === was, "live: and is found by name");
+        // A forum's event leaves out one of its settings, so the list is read.
+        const forum = discord.add("ideas", 15);
+        discord.tell(); discord.deliver();
+        await getChannels(rest, discord.G);
+        const mid = discord.counts.list;
+        forum.default_forum_layout = 2; discord.touch(forum);
+        discord.tell(); discord.deliver();
+        const forums = await getChannels(rest, discord.G);
+        check(discord.counts.list === mid + 1 && forums.find((c) => c.id === forum.id).default_forum_layout === 2, "live: a changed forum is read from Discord");
+        // Hidden from the bot is out of the list.
+        hear("CHANNEL_UPDATE", { id: rooms[2].id, guild_id: discord.G, type: 0, position: 0, parent_id: null, name: "x", flags: 1 << 17 });
+        check(!keptChannels(rest, discord.G).some((c) => c.id === rooms[2].id), "live: a channel hidden from the bot leaves the list");
+        const now = discord.counts.list;
+        await getChannels(rest, discord.G, "fresh");
+        check(discord.counts.list === now + 1, "live: asked for fresh, it is still read");
+        ahead += 301_000;
+        await getChannels(rest, discord.G);
+        check(discord.counts.list === now + 2, "live: and after five minutes it is read again anyway");
+        gateway.assume(rest, { status: "connecting" });
+        ahead += 31_000;
+        await getChannels(rest, discord.G);
+        check(discord.counts.list === now + 3, "live: with the connection down it is good for half a minute, as without one");
+        gateway.assume(rest, { status: "connected", since: "", intents: {} });
+        {
+          // Somebody else's change to a channel, told between Discord's
+          // answer to ours and our taking that answer in.
+          await getChannels(rest, discord.G, "fresh");
+          const room = rooms[4], since = beforeChange();
+          const ours = structuredClone(Object.assign(room, { topic: "ours" }));
+          const change = changeMade(rest, discord.G, since);
+          hear("CHANNEL_UPDATE", { ...structuredClone(room), topic: "theirs, after ours" });
+          room.topic = "theirs, after ours";
+          change.landed([ours]);
+          check((await getChannels(rest, discord.G)).find((c) => c.id === room.id).topic === "theirs, after ours", "live: somebody's change right after ours is not covered by the answer to ours");
+          // A list on its way while a change is told.
+          const real = rest.get;
+          let arrive;
+          const old = discord.visible().map((c) => structuredClone(c));
+          rest.get = () => new Promise((r) => { arrive = () => r(old); });
+          const reading = getChannels(rest, discord.G, "fresh");
+          await new Promise((r) => setTimeout(r, 1));
+          room.topic = "while it was read";
+          hear("CHANNEL_UPDATE", structuredClone(room));
+          arrive();
+          await reading;
+          rest.get = real;
+          check((await getChannels(rest, discord.G)).find((c) => c.id === room.id).topic === "while it was read", "live: a list that was on its way when a change was told does not take its place");
+        }
+        // A second bot hears nothing, so what it has goes.
+        const other = (await toolsOver(discord)).rest;
+        gateway.assume(rest, { status: "connected", since: "", intents: {} });
+        await getChannels(other, discord.G);
+        await getChannels(rest, discord.G);
+        rooms[3].topic = "again"; discord.touch(rooms[3]);
+        discord.tell(); discord.deliver();
+        check(!keptChannels(other, discord.G) && (await getChannels(other, discord.G)).find((c) => c.id === rooms[3].id).topic === "again", "live: another bot's list is not left behind");
+      } finally {
+        gateway.assume(undefined, { status: "off", reason: "test" });
+      }
     }
 
     // --- sharing
