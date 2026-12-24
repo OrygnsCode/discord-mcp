@@ -20,7 +20,7 @@ import { gateDestructive } from "../safety.js";
 import { quoted } from "../discord/names.js";
 import { channelLabel, grantLines, grantPhrase, grantsBetween, grantsKey, hasGrants, permissionsIn } from "../discord/grants.js";
 import { CONFIRM_STEPS, hiddenNote, loadScene } from "./grantGate.js";
-import { changeData, recordChange, undoNote } from "./changes.js";
+import { changeData, ownRolesChanged, recordChange, undoNote } from "./changes.js";
 import {
   enter,
   guarded,
@@ -382,6 +382,7 @@ export function registerMemberTools(
         Routes.guildMemberRole(guildId, target.user.id, targetRole.id),
         { reason: reason ?? "Removed via discord-mcp" }
       );
+      await ownRolesChanged(rest, guildId, [target.user.id]);
       const recorded = hadIt
         ? await recordChange(rest, guildId, "remove_role", [
             {

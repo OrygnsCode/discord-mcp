@@ -14,7 +14,7 @@ import type {
 } from "discord-api-types/v10";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { ServerConfig } from "../config.js";
-import { getRoles, getBotUser } from "../discord/guildData.js";
+import { getRoles, getBotUser, invalidateGuildCaches } from "../discord/guildData.js";
 import {
   computeGuildPermissions,
   highestRole,
@@ -319,6 +319,8 @@ export function registerModerationTools(
       await rest.delete(Routes.guildMember(guildId, target.user!.id), {
         reason: reason ?? "Kicked via discord-mcp",
       });
+      // A bot's own role goes with it.
+      if (target.user!.bot) invalidateGuildCaches(guildId);
       return ok(`Kicked ${quoted(memberDisplayName(target))} from the server.`, {
         kicked: true,
         member: { id: target.user!.id, name: memberDisplayName(target) },
@@ -391,6 +393,7 @@ export function registerModerationTools(
       requirePermissions(botPerms, [[P.BanMembers, "Ban Members"]], "in this server");
 
       let targetId: string;
+      let targetIsBot = false;
       let targetLabel: string;
       let inServer = true;
       if (member?.user) {
@@ -407,6 +410,7 @@ export function registerModerationTools(
         });
         if (!verdict.ok) return fail(verdict.reason ?? "Ban not allowed.");
         targetId = member.user.id;
+        targetIsBot = member.user.bot === true;
         targetLabel = memberDisplayName(member);
       } else {
         // Even in absentia, never the owner.
@@ -444,6 +448,7 @@ export function registerModerationTools(
           : {},
         reason: reason ?? "Banned via discord-mcp",
       });
+      if (targetIsBot) invalidateGuildCaches(guildId);
       return ok(`Banned ${inServer ? quoted(targetLabel) : targetLabel}.`, { banned: true, user_id: targetId });
     })
   );

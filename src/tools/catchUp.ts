@@ -198,7 +198,7 @@ export function registerCatchUpTools(server: McpServer, config: ServerConfig): v
       // Which channels were active is told by each one's last message, so
       // the list has to be this moment's: one cached half a minute ago
       // would call a channel quiet that has had a message since.
-      const all = await getChannels(rest, guildId, { fresh: true });
+      const all = await getChannels(rest, guildId, "fresh");
       const names = new Map(all.map((c) => [c.id, c.name ?? c.id]));
 
       let pool: GuildChannelLite[] = all;

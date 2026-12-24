@@ -15,7 +15,9 @@ import {
   getRoles,
   getBotUser,
   getChannels,
-  invalidateGuildCaches,
+  beforeChange,
+  compareKept,
+  invalidateRoles,
   type GuildChannelLite,
 } from "../discord/guildData.js";
 import {
@@ -24,7 +26,7 @@ import {
   COMPONENTS_V2_FLAG,
   type ComponentBlock,
 } from "../discord/components.js";
-import { changeData, recordChange, undoNote } from "./changes.js";
+import { changeData, channelNow, keepChannel, ownRolesChanged, recordChange, undoNote } from "./changes.js";
 import {
   EveryoneRoleError,
   gateBitsFor,
@@ -552,6 +554,12 @@ export function registerWriteTools(
       let parent: GuildChannelLite | undefined;
       if (category) {
         parent = await resolveChannel(rest, guildId, category, [4]);
+        // As it is this moment: one made private since it was listed must
+        // not get a public channel, and the result says whether the new
+        // channel follows it.
+        const now = (await channelNow(rest, parent.id)) as GuildChannelLite | undefined;
+        compareKept(rest, guildId, [now]);
+        parent = now ?? parent;
         if (inServer.filter((c) => c.parent_id === parent!.id).length >= 50) {
           return fail(`${quoted(parent.name ?? parent.id)} already holds 50 channels, Discord's limit for a category. Use another category.`, { error_kind: "server_limit" });
         }
@@ -671,11 +679,12 @@ export function registerWriteTools(
         ...(settings.body as Partial<RESTPostAPIGuildChannelJSONBody>),
       };
 
+      const since = beforeChange();
       const created = (await rest.post(Routes.guildChannels(guildId), {
         body,
         reason: "Created via discord-mcp",
       })) as GuildChannelLite;
-      invalidateGuildCaches(guildId);
+      await keepChannel(rest, guildId, since, created, overwrites.length > 0);
 
       const recorded = await recordChange(rest, guildId, "create_channel", [
         { op: "created", kind: created.type === 4 ? "category" : "channel", id: created.id, name: created.name ?? name, channelType: created.type },
@@ -820,7 +829,7 @@ export function registerWriteTools(
         body,
         reason: "Created via discord-mcp",
       })) as APIRole;
-      invalidateGuildCaches(guildId);
+      invalidateRoles(guildId);
 
       const recorded = await recordChange(rest, guildId, "create_role", [
         { op: "created", kind: "role", id: created.id, name: created.name },
@@ -961,6 +970,7 @@ export function registerWriteTools(
         Routes.guildMemberRole(guildId, target.user.id, targetRole.id),
         { reason: reason ?? "Assigned via discord-mcp" }
       );
+      await ownRolesChanged(rest, guildId, [target.user.id]);
 
       // Giving a role someone already has changes nothing worth undoing.
       const recorded = hadIt

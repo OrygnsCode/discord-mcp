@@ -1,6 +1,7 @@
 import { DiscordAPIError, HTTPError, REST, RateLimitError, type RateLimitData } from "@discordjs/rest";
 import type { ServerConfig } from "../config.js";
 import { assertRouteMatchesLinks } from "./messageLinks.js";
+import { forgetLists } from "./guildData.js";
 import { attachRateLimitObserver } from "./rateLimit.js";
 import { noteDiscordReached } from "../usageStats.js";
 import { BUNDLE_SETTINGS, packagedAs } from "../packaging.js";
@@ -202,6 +203,11 @@ export function getRestForToken(token: string, wait: (ms: number) => Promise<voi
             await wait(500 * attempt);
             continue;
           }
+          // A change Discord did not refuse may have been made, its answer
+          // lost on the way, so the kept channel and role lists are read
+          // again.
+          const refused = (err instanceof DiscordAPIError || err instanceof HTTPError) && err.status < 500;
+          if (!reads && !refused && !(err instanceof RateLimitError)) forgetLists();
           noteMethod(err, method);
           throw err;
         }

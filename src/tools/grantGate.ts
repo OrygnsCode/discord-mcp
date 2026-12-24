@@ -13,16 +13,18 @@ import { hiddenChannelSummary } from "./common.js";
 // member (the owner holds every permission whatever their roles say). The
 // cached roles are as current as the gateway keeps them; for a bot without
 // it they can be half a minute old, so they are read fresh, since a role
-// given a power moments ago must count. The channels a change touches are
-// read fresh by the tools themselves.
+// given a power moments ago must count. Likewise the channels, as far as
+// Discord lets the list be read: one made moments ago for the role being
+// given is what is being given. A tool that changes channels has read the
+// ones it touches itself (`touched`), and the kept list does for the rest.
 export async function loadScene(
   rest: REST,
   guildId: string,
-  opts: { owner?: boolean } = {}
+  opts: { owner?: boolean; touched?: boolean } = {}
 ): Promise<Scene> {
   const [roles, channels, guild] = await Promise.all([
     gatewayKeepsCacheFresh(rest) ? getRoles(rest, guildId) : (rest.get(Routes.guildRoles(guildId)) as Promise<APIRole[]>),
-    getChannels(rest, guildId),
+    getChannels(rest, guildId, opts.touched || gatewayKeepsCacheFresh(rest) ? undefined : "access"),
     opts.owner ? (rest.get(Routes.guild(guildId)) as Promise<APIGuild>) : Promise.resolve(undefined),
   ]);
   return { guildId, ownerId: guild?.owner_id, roles, channels };

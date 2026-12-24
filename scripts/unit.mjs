@@ -13385,6 +13385,14 @@ try {
   check(digestMessage({ ...m, poll: { question: { text: "Best snack?" }, answers: [] } }).poll === "Best snack?" && !("poll" in digestMessage({ ...m, content: "hi" })), "messages: a poll reads as its question, not as an empty message");
 }
 
+// --- the kept channel list (scripts/channel-list-model.mjs) ---
+{
+  const { cases, runMany } = await import("./channel-list-model.mjs");
+  await cases(check);
+  const wrong = await runMany(60);
+  check(!wrong, `channel list: 60 random runs of the tools, several at once, against a Discord that keeps state ${wrong ? `(seed ${wrong.seed}: ${wrong.problem})` : ""}`);
+}
+
 if (failures > 0) {
   console.error(`\nunit: ${failures} failure(s)`);
   process.exit(1);

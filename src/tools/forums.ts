@@ -7,7 +7,7 @@ import type {
 import type { REST } from "@discordjs/rest";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { ServerConfig } from "../config.js";
-import { getChannels, invalidateGuildCaches, type GuildChannelLite } from "../discord/guildData.js";
+import { beforeChange, channelsChanged, getChannels, type GuildChannelLite } from "../discord/guildData.js";
 import { resolveOne } from "../discord/resolve.js";
 import { gateDestructive } from "../safety.js";
 import { plainText, quoted } from "../discord/names.js";
@@ -409,6 +409,7 @@ export function registerForumTools(
         return fail(`A tag named "${name}" already exists on this forum.`);
       }
 
+      const since = beforeChange();
       const updated = (await rest.patch(Routes.channel(target.id), {
         body: {
           available_tags: [
@@ -418,7 +419,7 @@ export function registerForumTools(
         },
         reason: "Tag added via discord-mcp",
       })) as ForumChannel;
-      invalidateGuildCaches(guildId);
+      channelsChanged(rest, guildId, since, [updated]);
 
       const created = (updated.available_tags ?? []).find(
         (t) => t.name === name
@@ -466,11 +467,12 @@ export function registerForumTools(
           : t
       );
 
-      await rest.patch(Routes.channel(target.id), {
+      const since = beforeChange();
+      const updated = await rest.patch(Routes.channel(target.id), {
         body: { available_tags: updatedTags },
         reason: "Tag updated via discord-mcp",
       });
-      invalidateGuildCaches(guildId);
+      channelsChanged(rest, guildId, since, [updated]);
 
       return ok(
         `Updated the tag ${quoted(current.name)}` +
@@ -519,7 +521,8 @@ export function registerForumTools(
       });
       if (gate) return gate;
 
-      await rest.patch(Routes.channel(target.id), {
+      const since = beforeChange();
+      const updated = await rest.patch(Routes.channel(target.id), {
         body: {
           available_tags: (target.available_tags ?? []).filter(
             (t) => t.id !== current.id
@@ -527,7 +530,7 @@ export function registerForumTools(
         },
         reason: "Tag removed via discord-mcp",
       });
-      invalidateGuildCaches(guildId);
+      channelsChanged(rest, guildId, since, [updated]);
 
       return ok(`Removed the tag ${quoted(current.name)} from ${channelLabel(target)}.`, {
         deleted: true,

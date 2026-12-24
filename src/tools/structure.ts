@@ -12,7 +12,10 @@ import {
   getRoles,
   getChannels,
   getBotUser,
+  beforeChange,
+  compareKept,
   invalidateGuildCaches,
+  invalidateRoles,
   CHANNEL_TYPE_LABELS,
   type GuildChannelLite,
 } from "../discord/guildData.js";
@@ -56,7 +59,7 @@ import {
   type ReorderMove,
 } from "./categoryMove.js";
 import type { RecordEntry } from "../builder/records.js";
-import { changeData, recordChange, undoNote } from "./changes.js";
+import { changeData, channelNow, keepChannel, ownRolesChanged, recordChange, undoNote } from "./changes.js";
 import { ok, fail } from "../envelope.js";
 import {
   enter,
@@ -65,6 +68,7 @@ import {
   resolveChannel,
   botPermissions,
   requirePermissions,
+  THREAD_TYPES,
   confirmTokenParam,
   dryRunParam,
   problemResult,
@@ -151,8 +155,13 @@ export function registerStructureTools(
     },
     guarded(async ({ channel, guild, new_name }) => {
       const { rest, guildId } = await enter(config, guild);
-      const src = await resolveChannel(rest, guildId, channel);
-      if (src.type === 4) return fail("Clone categories with create_channel instead.");
+      const found = await resolveChannel(rest, guildId, channel);
+      if (found.type === 4) return fail("Clone categories with create_channel instead.");
+      // As it is this moment: one made private since it was listed must not
+      // get a public copy.
+      const read = (await channelNow(rest, found.id)) as GuildChannelLite | undefined;
+      const src = read ?? found;
+      if (!THREAD_TYPES.includes(src.type)) compareKept(rest, guildId, [read]);
 
       const perms = await botPermissions(rest, guildId);
       requirePermissions(perms, [[P.ManageChannels, "Manage Channels"]], "in this server");
@@ -182,6 +191,7 @@ export function registerStructureTools(
       // override added, no longer matches it, so later changes to the
       // category's permissions do not reach the copy. Said.
       const leftCategory = missing !== 0n && !!src.parent_id && followsCategory(src, await getChannels(rest, guildId));
+      const since = beforeChange();
       const created = (await rest.post(Routes.guildChannels(guildId), {
         body: {
           name: new_name ?? `${src.name}-copy`,
@@ -198,7 +208,7 @@ export function registerStructureTools(
         },
         reason: "Cloned via discord-mcp",
       })) as APIGuildChannel;
-      invalidateGuildCaches(guildId);
+      await keepChannel(rest, guildId, since, created, overwrites.length > 0);
       const recorded = await recordChange(rest, guildId, "clone_channel", [
         { op: "created", kind: created.type === 4 ? "category" : "channel", id: created.id, name: created.name ?? "", channelType: created.type },
       ]);
@@ -259,7 +269,7 @@ export function registerStructureTools(
         },
         reason: "Cloned via discord-mcp",
       })) as APIRole;
-      invalidateGuildCaches(guildId);
+      invalidateRoles(guildId);
       const recorded = await recordChange(rest, guildId, "clone_role", [
         { op: "created", kind: "role", id: created.id, name: created.name },
       ]);
@@ -308,7 +318,7 @@ export function registerStructureTools(
       const perms = await botPermissions(rest, guildId);
       requirePermissions(perms, [[P.ManageChannels, "Manage Channels"]], "in this server");
 
-      const all = (await getChannels(rest, guildId, { fresh: true })) as unknown as OrderChannel[];
+      const all = (await getChannels(rest, guildId, "fresh")) as unknown as OrderChannel[];
       const planned: ReorderMove[] = [];
       const syncs = new Map<string, ReturnType<typeof decideMove>>();
       const warnings: string[] = [];
@@ -580,7 +590,7 @@ export function registerStructureTools(
         body,
         reason: "Reordered via discord-mcp",
       });
-      invalidateGuildCaches(guildId);
+      invalidateRoles(guildId);
 
       // Said if Discord placed the roles differently than predicted and a
       // role with such powers passed one it was not shown passing.
@@ -846,6 +856,7 @@ export function registerStructureTools(
         }
       }
 
+      await ownRolesChanged(rest, guildId, changedMembers.flatMap((m) => ("member" in m ? [m.member] : [])));
       const recorded = await recordChange(rest, guildId, "bulk_update_roles", changedMembers, changeId);
       const notDone = matched.length - done;
       const summary =

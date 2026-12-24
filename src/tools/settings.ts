@@ -20,6 +20,7 @@ import { ok, fail } from "../envelope.js";
 import { settingSource } from "../settings.js";
 import { IMAGE_TYPES, loadAsset, savedImageBefore, toDataUri } from "../discord/images.js";
 import { templateCode } from "../builder/template.js";
+import { invalidateGuildCaches } from "../discord/guildData.js";
 import { computeChannelPermissions } from "../discord/preflight.js";
 
 // Discord does not document a size cap for server images; this server holds
@@ -1424,6 +1425,8 @@ export function registerSettingsTools(
       await rest.delete(Routes.guildIntegration(guildId, target.id), {
         reason: reason ?? "Removed via discord-mcp",
       });
+      // Discord takes the role it made for the integration along.
+      invalidateGuildCaches(guildId);
       return ok(`Removed the integration ${quoted(target.name)}.`, {
         deleted: true,
         id: target.id,

@@ -25,6 +25,7 @@ import {
   getBotUser,
   getChannels,
   getRoles,
+  changeMade,
   invalidateGuildCaches,
 } from "../discord/guildData.js";
 import { highestRole } from "../discord/preflight.js";
@@ -56,6 +57,29 @@ export async function channelNow(
   } catch {
     return undefined;
   }
+}
+
+// Puts a channel this bot just made or changed into the kept channel list,
+// so the next call need not read the whole list again. `permissions` says
+// the change set the channel's permissions: that can take it out of the
+// bot's own sight, and Discord answers as if it had not, so the channel is
+// read back to find out.
+export async function keepChannel(
+  rest: REST,
+  guildId: string,
+  since: number,
+  answer: { id?: unknown } | undefined,
+  permissions: boolean
+): Promise<void> {
+  const change = changeMade(rest, guildId, since);
+  change.landed([permissions ? await channelNow(rest, String(answer?.id)) : answer]);
+}
+
+// The bot's own roles decide which channels it sees.
+export async function ownRolesChanged(rest: REST, guildId: string, members: readonly string[]): Promise<void> {
+  // The change is made; not knowing the bot must not fail it.
+  const own = await getBotUser(rest).then((u) => u.id, () => undefined);
+  if (own === undefined || members.includes(own)) invalidateGuildCaches(guildId);
 }
 
 // Saves one change. Never fails the tool that made it: the change already
@@ -90,18 +114,21 @@ export function changeData(recorded: { changeId?: string }): { change_id?: strin
 }
 
 // The overwrites of a channel before and after a permission edit, as an
-// update entry. Null when nothing changed.
+// update entry. Null when nothing changed. `only` names the roles and
+// members the edit was for: what else changed on the channel meanwhile was
+// somebody else, or another call, and is not this change's to undo.
 export function overwriteEntry(
   before: Record<string, unknown> | undefined,
-  after: Record<string, unknown> | undefined
+  after: Record<string, unknown> | undefined,
+  only?: readonly string[]
 ): RecordEntry | null {
   if (!before || !after) return null;
   const list = (c: Record<string, unknown>) =>
     ((c.permission_overwrites as Array<{ id: string; type: number; allow: string; deny: string }>) ?? []).map(
       (o) => ({ id: o.id, type: Number(o.type), allow: String(o.allow), deny: String(o.deny) })
     );
-  const b = list(before);
   const a = list(after);
+  const b = only ? [...a.filter((o) => !only.includes(o.id)), ...list(before).filter((o) => only.includes(o.id))] : list(before);
   const key = (x: typeof b) => JSON.stringify([...x].sort((p, q) => p.id.localeCompare(q.id)));
   if (key(b) === key(a)) return null;
   return {

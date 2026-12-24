@@ -13,8 +13,15 @@ import {
   getRoles,
   getBotUser,
   getChannels,
+  beforeChange,
+  channelsChanged,
+  channelsWithNow,
+  compareKept,
   invalidateGuildCaches,
+  invalidateRoles,
   CHANNEL_TYPE_LABELS,
+  inTurn,
+  type GuildChannelLite,
 } from "../discord/guildData.js";
 import {
   computeGuildPermissions,
@@ -42,7 +49,7 @@ import { channelLabel, grantLines, grantPhrase, grantsForRoleChange, grantsKey, 
 import { CONFIRM_STEPS, POWER_EXAMPLES, hiddenNote, holdersPhrase, loadScene, roleMemberCount } from "./grantGate.js";
 import { roleHolders } from "../builder/executor.js";
 import type { RecordEntry } from "../builder/records.js";
-import { channelNow, changeData, recordChange, undoNote } from "./changes.js";
+import { channelNow, changeData, keepChannel, recordChange, undoNote } from "./changes.js";
 import { channelSettingsBody, channelSettingsContext, channelSettingsFields, hasChannelSettings } from "./channelSettings.js";
 import { hasRoleAppearance, roleAppearanceBody, roleAppearanceFields } from "./roleAppearance.js";
 import { savedImageBefore } from "../discord/images.js";
@@ -282,7 +289,7 @@ export function registerManageTools(
       let move: ReturnType<typeof decideMove> = { sync: false };
       let overwritesBefore: ChannelForMove["permission_overwrites"];
       if (syncTo !== undefined && target.type !== 4) {
-        const all = (await getChannels(rest, guildId, { fresh: true })) as unknown as ChannelForMove[];
+        const all = (await channelsWithNow(rest, guildId, target.id, syncTo)) as unknown as ChannelForMove[];
         const current = all.find((c) => c.id === target.id) ?? (target as unknown as ChannelForMove);
         const parent = syncTo === null ? null : (all.find((c) => c.id === syncTo) ?? null);
         if (sync_permissions === true && parent === null) {
@@ -325,12 +332,15 @@ export function registerManageTools(
         ...(move.sync ? { permission_overwrites: move.overwrites } : {}),
         ...settings.body,
       };
-      const before = (await channelNow(rest, target.id)) ?? (target as unknown as Record<string, unknown>);
+      const since = beforeChange();
+      const read = await channelNow(rest, target.id);
+      const before = read ?? (target as unknown as Record<string, unknown>);
+      if (!THREAD_TYPES.includes(target.type)) compareKept(rest, guildId, [read]);
       const after = (await rest.patch(Routes.channel(target.id), {
         body,
         reason: "Updated via discord-mcp",
       })) as Record<string, unknown> | undefined;
-      invalidateGuildCaches(guildId);
+      await keepChannel(rest, guildId, since, after, "permission_overwrites" in body);
 
       const fieldKeys = Object.keys(body).filter((k) => k !== "permission_overwrites");
       const recorded = await recordChange(rest, guildId, "update_channel", [
@@ -400,114 +410,137 @@ export function registerManageTools(
       const perms = await botPermissions(rest, guildId);
       requirePermissions(perms, [[P.ManageChannels, "Manage Channels"], [P.ManageRoles, "Manage Roles"]], "in this server");
 
-      const all = (await getChannels(rest, guildId, { fresh: true })) as unknown as Array<ChannelForMove & { position?: number }>;
-      const inServer = all.filter((c) => !THREAD_TYPES.includes(c.type));
       const wanted = (archive_category ?? "Archive").trim();
-      const categories = inServer.filter((c) => c.type === 4);
-      const named = categories.filter((c) => (c.name ?? "").toLowerCase() === wanted.toLowerCase());
-      if (named.length > 1 && !categories.some((c) => c.id === wanted)) {
-        return fail(
-          `${named.length} categories are named ${quoted(wanted)}. Pass archive_category with the ID of the one to use: ` +
-            `${named.map((c) => c.id).join(", ")}.`,
-          { error_kind: "ambiguous", candidates: named.map((c) => ({ id: c.id, name: c.name })) }
-        );
-      }
-      let archive = categories.find((c) => c.id === wanted) ?? named[0];
-      if (archive && target.parent_id === archive.id) {
-        return ok(`${label} is already in ${quoted(archive.name)}. Nothing was changed.`, { id: target.id, archived: true, changed: false });
-      }
-      if (archive && inServer.filter((c) => c.parent_id === archive!.id).length >= 50) {
-        return fail(
-          `${quoted(archive.name)} already holds 50 channels, Discord's limit for a category. Pass archive_category with another name, and it is made.`,
-          { error_kind: "server_limit" }
-        );
-      }
-      if (!archive) {
-        if (inServer.length >= 500) {
-          return fail("This server already has 500 channels, Discord's limit (categories included), so no Archive category can be made.", { error_kind: "server_limit" });
+      const archivesIn = (list: GuildChannelLite[]) =>
+        list.filter((c) => c.type === 4 && (c.id === wanted || (c.name ?? "").toLowerCase() === wanted.toLowerCase()));
+      // The channel and the category are read this moment. Only when the kept
+      // list has no such category is the whole list, so a second one is not
+      // made beside one somebody just made. Calls that would make it take
+      // turns: several channels archived at once share the one made first.
+      const archiveIt = async (makes: boolean) => {
+        const kept = archivesIn(await getChannels(rest, guildId));
+        if (kept.length === 0 && !makes) return undefined;
+        const all = (kept.length > 0
+          ? await channelsWithNow(rest, guildId, target.id, kept.find((c) => c.id === wanted)?.id ?? kept[0].id)
+          : await getChannels(rest, guildId, "fresh")) as unknown as Array<ChannelForMove & { position?: number }>;
+        const inServer = all.filter((c) => !THREAD_TYPES.includes(c.type));
+        const categories = inServer.filter((c) => c.type === 4);
+        const named = categories.filter((c) => (c.name ?? "").toLowerCase() === wanted.toLowerCase());
+        if (named.length > 1 && !categories.some((c) => c.id === wanted)) {
+          return fail(
+            `${named.length} categories are named ${quoted(wanted)}. Pass archive_category with the ID of the one to use: ` +
+              `${named.map((c) => c.id).join(", ")}.`,
+            { error_kind: "ambiguous", candidates: named.map((c) => ({ id: c.id, name: c.name })) }
+          );
         }
-        if (categories.length >= 50) {
-          return fail("This server already has 50 categories, Discord's limit, so no Archive category can be made. Pass archive_category with an existing one.", { error_kind: "server_limit" });
+        let archive = categories.find((c) => c.id === wanted) ?? named[0];
+        if (archive && target.parent_id === archive.id) {
+          return ok(`${label} is already in ${quoted(archive.name)}. Nothing was changed.`, { id: target.id, archived: true, changed: false });
         }
-      }
+        if (archive && inServer.filter((c) => c.parent_id === archive!.id).length >= 50) {
+          return fail(
+            `${quoted(archive.name)} already holds 50 channels, Discord's limit for a category. Pass archive_category with another name, and it is made.`,
+            { error_kind: "server_limit" }
+          );
+        }
+        if (!archive) {
+          if (inServer.length >= 500) {
+            return fail("This server already has 500 channels, Discord's limit (categories included), so no Archive category can be made.", { error_kind: "server_limit" });
+          }
+          if (categories.length >= 50) {
+            return fail("This server already has 50 categories, Discord's limit, so no Archive category can be made. Pass archive_category with an existing one.", { error_kind: "server_limit" });
+          }
+        }
 
-      const botUser = await getBotUser(rest);
-      // A new Archive category: hidden from @everyone and read-only, with the
-      // bot keeping its own access so it can bring a channel back later.
-      const archiveOverwrites = archive
-        ? undefined
-        : patchOverwrites([], { privacy: { private: true, roles: [] }, send: { readOnly: true, postingRoles: [] } }, {
-            guildId,
-            botUserId: botUser.id,
-            gateBits: gateBitsFor("category"),
-            settable: perms,
-          }).overwrites;
-      const parentForDecision: ChannelForMove =
-        archive ?? { id: "new", name: wanted, type: 4, permission_overwrites: archiveOverwrites };
-      const current = all.find((c) => c.id === target.id) ?? (target as unknown as ChannelForMove);
-      const move = decideMove(current, parentForDecision, all, guildId, true, perms);
-      if (move.refusal) return fail(move.refusal.replace("Nothing was moved.", "Nothing was archived."), { error_kind: "permission" });
-      const willBeHidden = hiddenFromEveryone(parentForDecision.permission_overwrites, guildId);
-      const visibleNote = willBeHidden
-        ? []
-        : [`${quoted(archive?.name ?? wanted)} is visible to members, so ${label} stays visible too, with that category's permissions.`];
+        const botUser = await getBotUser(rest);
+        // A new Archive category: hidden from @everyone and read-only, with the
+        // bot keeping its own access so it can bring a channel back later.
+        const archiveOverwrites = archive
+          ? undefined
+          : patchOverwrites([], { privacy: { private: true, roles: [] }, send: { readOnly: true, postingRoles: [] } }, {
+              guildId,
+              botUserId: botUser.id,
+              gateBits: gateBitsFor("category"),
+              settable: perms,
+            }).overwrites;
+        const parentForDecision: ChannelForMove =
+          archive ?? { id: "new", name: wanted, type: 4, permission_overwrites: archiveOverwrites };
+        const current = all.find((c) => c.id === target.id) ?? (target as unknown as ChannelForMove);
+        const move = decideMove(current, parentForDecision, all, guildId, true, perms);
+        if (move.refusal) return fail(move.refusal.replace("Nothing was moved.", "Nothing was archived."), { error_kind: "permission" });
+        const willBeHidden = hiddenFromEveryone(parentForDecision.permission_overwrites, guildId);
+        const visibleNote = willBeHidden
+          ? []
+          : [
+              hiddenFromEveryone(current.permission_overwrites, guildId)
+                ? `Until now ${label} was hidden from members by its permissions. Those of ${quoted(archive?.name ?? wanted)}, which it follows there, do not hide it.`
+                : `${quoted(archive?.name ?? wanted)} is visible to members, so ${label} stays visible too, with that category's permissions.`,
+            ];
 
-      if (dry_run) {
+        if (dry_run) {
+          return ok(
+            `Dry run: would ${archive ? "" : `make the hidden category ${quoted(wanted)} and `}move ${label} into ` +
+              `${quoted(archive?.name ?? wanted)}, following its permissions. Nothing was changed.`,
+            { executed: false, archive_category: archive ? { id: archive.id, name: archive.name } : { name: wanted, new: true }, hidden: willBeHidden },
+            visibleNote
+          );
+        }
+
+        if (!archive && !makes) return undefined;
+        if (!archive) {
+          const since = beforeChange();
+          const made = (await rest.post(Routes.guildChannels(guildId), {
+            body: { name: wanted, type: 4, permission_overwrites: archiveOverwrites },
+            reason: "Archive category made via discord-mcp",
+          })) as ChannelForMove;
+          await keepChannel(rest, guildId, since, made, true);
+          archive = { ...made, permission_overwrites: made.permission_overwrites ?? archiveOverwrites };
+        }
+        const overwrites = (archive.permission_overwrites ?? []).map(({ id, type, allow, deny }) => ({ id, type, allow, deny }));
+        const since = beforeChange();
+        const read = await channelNow(rest, target.id);
+        const before = read ?? (target as unknown as Record<string, unknown>);
+        compareKept(rest, guildId, [read]);
+        const after = (await rest.patch(Routes.channel(target.id), {
+          body: { parent_id: archive.id, permission_overwrites: overwrites },
+          reason: "Archived via discord-mcp",
+        })) as Record<string, unknown> | undefined;
+        await keepChannel(rest, guildId, since, after, true);
+
+        // Undo puts the channel back: its category, place, and permissions.
+        // A category made here stays, for the next channel archived.
+        const recorded = await recordChange(rest, guildId, "archive_channel", [
+          {
+            op: "updated",
+            kind: "channel",
+            id: target.id,
+            name: target.name ?? target.id,
+            channelType: target.type,
+            fields: {
+              parent_id: { before: before.parent_id ?? null, after: archive.id },
+              position: { before: before.position ?? null, after: after?.position ?? before.position ?? null },
+            },
+            overwrites: {
+              before: ((before.permission_overwrites as ChannelForMove["permission_overwrites"]) ?? []).map((o) => ({ ...o, type: Number(o.type) })),
+              after: overwrites.map((o) => ({ ...o, type: Number(o.type) })),
+            },
+          } as RecordEntry,
+        ]);
+        const hiddenNow = hiddenFromEveryone(overwrites, guildId);
         return ok(
-          `Dry run: would ${archive ? "" : `make the hidden category ${quoted(wanted)} and `}move ${label} into ` +
-            `${quoted(archive?.name ?? wanted)}, following its permissions. Nothing was changed.`,
-          { executed: false, archive_category: archive ? { id: archive.id, name: archive.name } : { name: wanted, new: true }, hidden: willBeHidden },
-          visibleNote
+          `Archived ${label} in ${quoted(archive.name ?? wanted)}${hiddenNow ? ": members no longer see it, and its messages are kept" : ""}.` +
+            undoNote(recorded),
+          {
+            id: target.id,
+            archived: true,
+            archive_category: { id: archive.id, name: archive.name ?? wanted, ...(archiveOverwrites ? { new: true } : {}) },
+            hidden: hiddenNow,
+            ...changeData(recorded),
+          },
+          [...(hiddenNow ? [] : visibleNote), ...(recorded.warning ? [recorded.warning] : [])]
         );
-      }
-
-      if (!archive) {
-        const made = (await rest.post(Routes.guildChannels(guildId), {
-          body: { name: wanted, type: 4, permission_overwrites: archiveOverwrites },
-          reason: "Archive category made via discord-mcp",
-        })) as ChannelForMove;
-        archive = { ...made, permission_overwrites: made.permission_overwrites ?? archiveOverwrites };
-      }
-      const overwrites = (archive.permission_overwrites ?? []).map(({ id, type, allow, deny }) => ({ id, type, allow, deny }));
-      const before = (await channelNow(rest, target.id)) ?? (target as unknown as Record<string, unknown>);
-      const after = (await rest.patch(Routes.channel(target.id), {
-        body: { parent_id: archive.id, permission_overwrites: overwrites },
-        reason: "Archived via discord-mcp",
-      })) as Record<string, unknown> | undefined;
-      invalidateGuildCaches(guildId);
-
-      // Undo puts the channel back: its category, place, and permissions.
-      // A category made here stays, for the next channel archived.
-      const recorded = await recordChange(rest, guildId, "archive_channel", [
-        {
-          op: "updated",
-          kind: "channel",
-          id: target.id,
-          name: target.name ?? target.id,
-          channelType: target.type,
-          fields: {
-            parent_id: { before: before.parent_id ?? null, after: archive.id },
-            position: { before: before.position ?? null, after: after?.position ?? before.position ?? null },
-          },
-          overwrites: {
-            before: ((before.permission_overwrites as ChannelForMove["permission_overwrites"]) ?? []).map((o) => ({ ...o, type: Number(o.type) })),
-            after: overwrites.map((o) => ({ ...o, type: Number(o.type) })),
-          },
-        } as RecordEntry,
-      ]);
-      const hiddenNow = hiddenFromEveryone(overwrites, guildId);
-      return ok(
-        `Archived ${label} in ${quoted(archive.name ?? wanted)}${hiddenNow ? ": members no longer see it, and its messages are kept" : ""}.` +
-          undoNote(recorded),
-        {
-          id: target.id,
-          archived: true,
-          archive_category: { id: archive.id, name: archive.name ?? wanted, ...(archiveOverwrites ? { new: true } : {}) },
-          hidden: hiddenNow,
-          ...changeData(recorded),
-        },
-        [...(hiddenNow ? [] : visibleNote), ...(recorded.warning ? [recorded.warning] : [])]
-      );
+      };
+      return (await archiveIt(dry_run === true)) ?? (await inTurn(`archive:${guildId}`, () => archiveIt(true)))!;
     })
   );
 
@@ -589,10 +622,13 @@ export function registerManageTools(
         settings = [];
       }
 
+      const since = beforeChange();
       await rest.delete(Routes.channel(target.id), {
         reason: reason ?? "Deleted via discord-mcp",
       });
-      invalidateGuildCaches(guildId);
+      // Discord takes the channels of a deleted category out of it.
+      if (target.type === 4) invalidateGuildCaches(guildId);
+      else channelsChanged(rest, guildId, since, [], [target.id]);
 
       const entry: RecordEntry = {
         op: "deleted",
@@ -825,7 +861,9 @@ export function registerManageTools(
         body: roleBody,
         reason: "Updated via discord-mcp",
       })) as Record<string, unknown> | undefined;
-      invalidateGuildCaches(guildId);
+      // A role's permissions decide which channels the bot sees.
+      if (bits !== undefined) invalidateGuildCaches(guildId);
+      else invalidateRoles(guildId);
 
       const recorded = await recordChange(rest, guildId, "update_role", [
         {

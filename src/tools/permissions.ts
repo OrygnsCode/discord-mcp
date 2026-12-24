@@ -4,7 +4,7 @@ import type { APIGuildMember } from "discord-api-types/v10";
 import type { REST } from "@discordjs/rest";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { ServerConfig } from "../config.js";
-import { getChannels, getRoles, getBotUser, invalidateGuildCaches } from "../discord/guildData.js";
+import { beforeChange, changeMade, compareKept, inTurn, keptChannels, getChannels, getRoles, getBotUser, invalidateGuildCaches } from "../discord/guildData.js";
 import { gatewayKeepsCacheFresh } from "../discord/gateway.js";
 import { sameOverwriteList, type OverwriteLike } from "../builder/categorySync.js";
 import { SEND_FAMILY } from "../builder/overwrites.js";
@@ -22,6 +22,7 @@ import {
 } from "../discord/preflight.js";
 import { resolveOne } from "../discord/resolve.js";
 import {
+  CHANNEL_POWERS,
   grantsBetween,
   grantsForRoleChange,
   grantsKey,
@@ -96,6 +97,10 @@ const CATEGORY_NOTE =
 
 type ChannelRef = { id: string; type: number; name?: string | null; parent_id?: string | null };
 
+function asRecord(c: ChannelRef): Record<string, unknown> {
+  return c as unknown as Record<string, unknown>;
+}
+
 // The one way a channel is named in a sentence (see channelLabel).
 function channelWord(c: { type?: unknown; name?: unknown }): string {
   return channelLabel({ name: c.name === undefined || c.name === null ? "" : String(c.name), type: Number(c.type ?? 0) });
@@ -110,26 +115,76 @@ const overwritesOf = (c: Record<string, unknown> | undefined) =>
 // that behavior, and record and name the channels that followed, so undo can
 // put each one back. A synced channel edited on its own stops matching its
 // category, which later changes to the category then skip; that is said too.
+// What is asked of one overwrite: what it is to be, or undefined to clear it.
+interface OverwriteAsk {
+  id: string;
+  next?: OverwriteLike;
+}
+
 interface Followers {
+  // From just before the rest was read (beforeChange).
+  since: number;
   before: Record<string, unknown> | undefined;
   followers: Array<Record<string, unknown>>;
   parentBefore?: Record<string, unknown>;
 }
 
-// The channel as it is now and, for a category, the channels synced with it,
-// read fresh: these are the ones a change to one of its overwrites reaches.
-async function findFollowers(rest: REST, guildId: string, ch: ChannelRef): Promise<Followers> {
-  const before = await channelNow(rest, ch.id);
+// The channel as it is now and, for a category, the channels synced with it:
+// these are the ones a change to one of its overwrites reaches. Each is read
+// this moment. Which channels are in the category is read this moment too
+// when the change could let someone in, shut them out, or give them powers:
+// one that somebody put there seconds ago must be in the question asked
+// first, and in what undo puts back.
+// Changes to one channel's overwrites take turns, from what they start from
+// to what came of them: two at once would each go by the overwrites from
+// before the other.
+const overwritesTurn = <T>(ch: ChannelRef, act: () => Promise<T>) => inTurn(`overwrites:${ch.id}`, act);
+async function findFollowers(rest: REST, guildId: string, ch: ChannelRef, ask: OverwriteAsk): Promise<Followers> {
   if (ch.type === 4) {
-    if (!gatewayKeepsCacheFresh(rest)) invalidateGuildCaches(guildId);
-    const children = (await getChannels(rest, guildId)).filter((c) => c.parent_id === ch.id && c.type !== 4);
-    const now = await Promise.all(children.map((c) => channelNow(rest, c.id)));
-    const followers = now.filter(
-      (c): c is Record<string, unknown> => c !== undefined && sameOverwriteList(overwritesOf(c), overwritesOf(before))
-    );
-    return { before, followers };
+    for (let tries = 1; ; tries += 1) {
+      const first = await channelNow(rest, ch.id);
+      const list = await getChannels(
+        rest,
+        guildId,
+        gatewayKeepsCacheFresh(rest) ? undefined : decidesWho(first, ask) ? "fresh" : "recent"
+      );
+      const since = beforeChange();
+      const children = list.filter((c) => c.parent_id === ch.id && c.type !== 4);
+      const now = await Promise.all(children.map((c) => channelNow(rest, c.id)));
+      const before = await channelNow(rest, ch.id);
+      // Changed while its channels were read, some of them were read before
+      // that and some after, and which follow it cannot be told: once more.
+      if (tries < 3 && !sameOverwriteList(overwritesOf(first), overwritesOf(before))) continue;
+      compareKept(rest, guildId, [before, ...now]);
+      // One that could not be read just now counts as it was listed.
+      const followers = now
+        .map((c, i) => c ?? asRecord(children[i]))
+        .filter((c) => sameOverwriteList(overwritesOf(c), overwritesOf(before)));
+      return { since, before, followers };
+    }
   }
-  return { before, followers: [], ...(ch.parent_id ? { parentBefore: await channelNow(rest, ch.parent_id) } : {}) };
+  const since = beforeChange();
+  const [before, parentBefore] = await Promise.all([
+    channelNow(rest, ch.id),
+    ch.parent_id ? channelNow(rest, ch.parent_id) : undefined,
+  ]);
+  // A category the bot cannot see is not in the kept list either.
+  const listed = parentBefore !== undefined || keptChannels(rest, guildId)?.some((c) => c.id === ch.parent_id);
+  compareKept(rest, guildId, listed ? [before, parentBefore] : [before]);
+  return { since, before, followers: [], ...(parentBefore ? { parentBefore } : {}) };
+}
+
+// Whether the change allows something that is asked about first and is not
+// allowed now, or lifts a denial of it, or takes away seeing or joining.
+// Without the channel to go by, it might.
+const ASKED_ABOUT = P.ViewChannel | P.Connect | P.ReadMessageHistory | CHANNEL_POWERS;
+function decidesWho(channel: Record<string, unknown> | undefined, ask: OverwriteAsk): boolean {
+  if (!channel) return true;
+  const now = overwritesOf(channel).find((o) => o.id === ask.id);
+  const bits = (v: string | undefined) => BigInt(v ?? 0);
+  const given = (bits(ask.next?.allow) & ~bits(now?.allow)) | (bits(now?.deny) & ~bits(ask.next?.deny));
+  const taken = (bits(ask.next?.deny) & ~bits(now?.deny)) | (bits(now?.allow) & ~bits(ask.next?.allow));
+  return (given & ASKED_ABOUT) !== 0n || (taken & (P.ViewChannel | P.Connect)) !== 0n;
 }
 
 // What keeps the bot in a channel through a change to its overrides. A
@@ -151,7 +206,9 @@ async function keepBotIn(
 ): Promise<{ put?: OverwriteLite; previous?: OverwriteLite; refusal?: string }> {
   const botUser = await getBotUser(rest);
   const member = (await rest.get(Routes.guildMember(guildId, botUser.id))) as APIGuildMember;
-  const roles = await getRoles(rest, guildId);
+  // Without the gateway a kept role can be half a minute old, and the bot may
+  // have lost Administrator since.
+  const roles = await getRoles(rest, guildId, { fresh: !gatewayKeepsCacheFresh(rest) });
   const list = ((current?.permission_overwrites as OverwriteLite[] | undefined) ?? []).map((o) => ({ ...o, type: Number(o.type) }));
   const has = (l: OverwriteLite[]) => computeChannelPermissions(botUser.id, member.roles, guildId, roles, l) & BOT_NEEDS;
   if (has(list) !== BOT_NEEDS) return {};
@@ -218,25 +275,42 @@ async function editOverwrites(
   ch: ChannelRef,
   tool: string,
   write: () => Promise<void>,
-  found?: Followers
+  found: Followers,
+  // Whose overwrites the change is for, as opposed to what another call or
+  // person changed there at the same time.
+  only: readonly string[]
 ): Promise<{ recorded: { changeId?: string }; followed: Array<{ id: string; name: string }>; notes: string[] }> {
-  const { before, followers, parentBefore } = found ?? (await findFollowers(rest, guildId, ch));
+  const { since, before, followers, parentBefore } = found;
 
-  await write();
-  invalidateGuildCaches(guildId);
+  try {
+    await write();
+  } catch (err) {
+    // Part of it may have gone through.
+    invalidateGuildCaches(guildId);
+    throw err;
+  }
 
-  const after = await channelNow(rest, ch.id);
+  const change = changeMade(rest, guildId, since);
+
+  const [after, ...followersAfter] = await Promise.all([ch, ...followers].map((c) => channelNow(rest, String(c.id))));
   const entries: RecordEntry[] = [];
-  const own = overwriteEntry(before, after);
+  const own = overwriteEntry(before, after, only);
   if (own) entries.push(own);
   const followed: Array<{ id: string; name: string }> = [];
-  for (const f of followers) {
-    const fAfter = await channelNow(rest, String(f.id));
-    const entry = overwriteEntry(f, fAfter);
+  for (const [i, f] of followers.entries()) {
+    const entry = overwriteEntry(f, followersAfter[i], only);
     if (!entry) continue;
     entries.push(entry);
     followed.push({ id: String(f.id), name: String(f.name ?? f.id) });
   }
+  // A channel that came into the category while this ran was changed with it
+  // if it follows the category, and was not read back.
+  const missed =
+    ch.type === 4 &&
+    keptChannels(rest, guildId)?.some(
+      (c) => c.parent_id === ch.id && !followers.some((f) => f.id === c.id) && sameOverwriteList(c.permission_overwrites, overwritesOf(before))
+    );
+  change.landed(missed ? [undefined] : [after, ...followersAfter]);
   const notes: string[] = [];
   if (followed.length > 0) {
     notes.push(
@@ -355,10 +429,10 @@ async function overwriteGrants(
   next: OverwriteLike | undefined,
   found: Followers
 ) {
-  const scene = await loadScene(rest, guildId, { owner: target.type === 1 });
+  const scene = await loadScene(rest, guildId, { owner: target.type === 1, touched: true });
   // The channel as read just now, or as resolved if that read failed: the
   // check must never come out empty for want of it.
-  const self = found.before ?? (ch as unknown as Record<string, unknown>);
+  const self = found.before ?? asRecord(ch);
   const touched = [self, ...found.followers];
   const fresh = new Map(touched.map((c) => [String(c.id), c]));
   const lite = (list: OverwriteLike[]): OverwriteLite[] =>
@@ -366,10 +440,16 @@ async function overwriteGrants(
   const replace = (list: OverwriteLite[]) => [...list.filter((o) => o.id !== target.id), ...(next ? lite([next]) : [])];
   const now: Scene = {
     ...scene,
-    channels: scene.channels.map((c) => {
-      const f = fresh.get(c.id);
-      return f ? { ...c, permission_overwrites: lite(overwritesOf(f)) } : c;
-    }),
+    channels: [
+      ...scene.channels.map((c) => {
+        const f = fresh.get(c.id);
+        return f ? { ...c, permission_overwrites: lite(overwritesOf(f)) } : c;
+      }),
+      // One made moments ago can be missing from the list. It counts too.
+      ...touched
+        .filter((c) => !scene.channels.some((x) => x.id === c.id))
+        .map((c) => ({ ...(c as unknown as Scene["channels"][number]), permission_overwrites: lite(overwritesOf(c)) })),
+    ],
   };
   const changed: Scene = {
     ...now,
@@ -527,69 +607,71 @@ export function registerPermissionTools(
       }
 
       const resolved = await resolveOverwriteTarget(rest, guildId, target);
-      // The overwrite is replaced whole, so anything it had that the new one
-      // does not list is gone. Said, since models tend to list only the change.
-      const previous = (ch.permission_overwrites ?? []).find((o) => o.id === resolved.id);
-      const droppedAllow = BigInt(previous?.allow ?? 0) & ~allowParsed.bits & ~denyParsed.bits;
-      const droppedDeny = BigInt(previous?.deny ?? 0) & ~denyParsed.bits & ~allowParsed.bits;
-      const dropped = [
-        droppedAllow ? `no longer allows ${describePermissions(droppedAllow).join(", ")}` : "",
-        droppedDeny ? `no longer denies ${describePermissions(droppedDeny).join(", ")}` : "",
-      ].filter(Boolean);
-      const found = await findFollowers(rest, guildId, ch);
       const next = {
         id: resolved.id,
         type: resolved.type,
         allow: allowParsed.bits.toString(),
         deny: denyParsed.bits.toString(),
       };
-      const keep = await keepBotIn(rest, guildId, ch, found.before, (list) => [...list.filter((o) => o.id !== next.id), next], resolved);
-      if (keep.refusal) return fail(keep.refusal, { error_kind: "validation" });
-      const gate = await gateOverwrite(
-        rest,
-        guildId,
-        ch,
-        "set_channel_permissions",
-        resolved,
-        next,
-        found,
-        confirm_token,
-        `It sets the overwrite for ${resolved.label} on ${channelWord(ch)}` +
-          (dropped.length ? `, which ${dropped.join(" and ")} for them.` : ".")
-      );
-      if (gate) return gate;
-      const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "set_channel_permissions", () =>
-        withBotKept(rest, ch.id, keep, async () => {
-          await rest.put(Routes.channelPermission(ch.id, resolved.id), {
-            body: {
-              type: resolved.type,
-              allow: allowParsed.bits.toString(),
-              deny: denyParsed.bits.toString(),
-            },
-            reason: "Overwrite set via discord-mcp",
-          });
-        }), found);
-      return ok(
-        `Set the overwrite for ${resolved.label} on ${channelWord(ch)}.` +
-          (dropped.length
-            ? ` It replaced the whole overwrite, so it ${dropped.join(" and ")} for ${resolved.label}; ` +
-              "set it again listing those too if that was not intended."
-            : "") +
-          (notes.length ? ` ${notes.join(" ")}` : "") +
-          (keep.put ? ` ${KEPT_IN}` : "") +
-          undoNote(recorded),
-        {
-          channel: { id: ch.id, name: ch.name },
-          target: resolved.label,
-          allow: describePermissions(allowParsed.bits),
-          deny: describePermissions(denyParsed.bits),
-          ...(dropped.length
-            ? { removed: { allow: describePermissions(droppedAllow), deny: describePermissions(droppedDeny) } }
-            : {}),
-          ...(followed.length ? { followed_by_synced_channels: followed } : {}),
-          ...changeData(recorded),
-        }
-      );
+      return overwritesTurn(ch, async () => {
+        const found = await findFollowers(rest, guildId, ch, { id: resolved.id, next });
+        // The overwrite is replaced whole, so anything it had that the new one
+        // does not list is gone. Said, since models tend to list only the change.
+        const previous = overwritesOf(found.before ?? asRecord(ch)).find((o) => o.id === resolved.id);
+        const droppedAllow = BigInt(previous?.allow ?? 0) & ~allowParsed.bits & ~denyParsed.bits;
+        const droppedDeny = BigInt(previous?.deny ?? 0) & ~denyParsed.bits & ~allowParsed.bits;
+        const dropped = [
+          droppedAllow ? `no longer allows ${describePermissions(droppedAllow).join(", ")}` : "",
+          droppedDeny ? `no longer denies ${describePermissions(droppedDeny).join(", ")}` : "",
+        ].filter(Boolean);
+        const keep = await keepBotIn(rest, guildId, ch, found.before, (list) => [...list.filter((o) => o.id !== next.id), next], resolved);
+        if (keep.refusal) return fail(keep.refusal, { error_kind: "validation" });
+        const gate = await gateOverwrite(
+          rest,
+          guildId,
+          ch,
+          "set_channel_permissions",
+          resolved,
+          next,
+          found,
+          confirm_token,
+          `It sets the overwrite for ${resolved.label} on ${channelWord(ch)}` +
+            (dropped.length ? `, which ${dropped.join(" and ")} for them.` : ".")
+        );
+        if (gate) return gate;
+        const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "set_channel_permissions", () =>
+          withBotKept(rest, ch.id, keep, async () => {
+            await rest.put(Routes.channelPermission(ch.id, resolved.id), {
+              body: {
+                type: resolved.type,
+                allow: allowParsed.bits.toString(),
+                deny: denyParsed.bits.toString(),
+              },
+              reason: "Overwrite set via discord-mcp",
+            });
+          }), found, [resolved.id, ...(keep.put ? [keep.put.id] : [])]);
+        return ok(
+          `Set the overwrite for ${resolved.label} on ${channelWord(ch)}.` +
+            (dropped.length
+              ? ` It replaced the whole overwrite, so it ${dropped.join(" and ")} for ${resolved.label}; ` +
+                "set it again listing those too if that was not intended."
+              : "") +
+            (notes.length ? ` ${notes.join(" ")}` : "") +
+            (keep.put ? ` ${KEPT_IN}` : "") +
+            undoNote(recorded),
+          {
+            channel: { id: ch.id, name: ch.name },
+            target: resolved.label,
+            allow: describePermissions(allowParsed.bits),
+            deny: describePermissions(denyParsed.bits),
+            ...(dropped.length
+              ? { removed: { allow: describePermissions(droppedAllow), deny: describePermissions(droppedDeny) } }
+              : {}),
+            ...(followed.length ? { followed_by_synced_channels: followed } : {}),
+            ...changeData(recorded),
+          }
+        );
+      });
     })
   );
 
@@ -618,38 +700,40 @@ export function registerPermissionTools(
       requirePermissions(perms, [[P.ManageRoles, "Manage Roles"]], `on ${channelWord(ch)}`);
 
       const resolved = await resolveOverwriteTarget(rest, guildId, target);
-      const found = await findFollowers(rest, guildId, ch);
-      const keep = await keepBotIn(rest, guildId, ch, found.before, (list) => list.filter((o) => o.id !== resolved.id), resolved);
-      if (keep.refusal) return fail(keep.refusal, { error_kind: "validation" });
-      const gate = await gateOverwrite(
-        rest,
-        guildId,
-        ch,
-        "clear_channel_permissions",
-        resolved,
-        undefined,
-        found,
-        confirm_token,
-        `It removes the overwrite for ${resolved.label} on ${channelWord(ch)}.`
-      );
-      if (gate) return gate;
-      const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "clear_channel_permissions", () =>
-        withBotKept(rest, ch.id, keep, async () => {
-          await rest.delete(Routes.channelPermission(ch.id, resolved.id), {
-            reason: "Overwrite cleared via discord-mcp",
-          });
-        }), found);
-      return ok(
-        `Cleared the overwrite for ${resolved.label} on ${channelWord(ch)}.` +
-          (notes.length ? ` ${notes.join(" ")}` : "") +
-          (keep.put ? ` ${KEPT_IN}` : "") +
-          undoNote(recorded),
-        {
-          cleared: true,
-          ...(followed.length ? { followed_by_synced_channels: followed } : {}),
-          ...changeData(recorded),
-        }
-      );
+      return overwritesTurn(ch, async () => {
+        const found = await findFollowers(rest, guildId, ch, { id: resolved.id });
+        const keep = await keepBotIn(rest, guildId, ch, found.before, (list) => list.filter((o) => o.id !== resolved.id), resolved);
+        if (keep.refusal) return fail(keep.refusal, { error_kind: "validation" });
+        const gate = await gateOverwrite(
+          rest,
+          guildId,
+          ch,
+          "clear_channel_permissions",
+          resolved,
+          undefined,
+          found,
+          confirm_token,
+          `It removes the overwrite for ${resolved.label} on ${channelWord(ch)}.`
+        );
+        if (gate) return gate;
+        const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "clear_channel_permissions", () =>
+          withBotKept(rest, ch.id, keep, async () => {
+            await rest.delete(Routes.channelPermission(ch.id, resolved.id), {
+              reason: "Overwrite cleared via discord-mcp",
+            });
+          }), found, [resolved.id, ...(keep.put ? [keep.put.id] : [])]);
+        return ok(
+          `Cleared the overwrite for ${resolved.label} on ${channelWord(ch)}.` +
+            (notes.length ? ` ${notes.join(" ")}` : "") +
+            (keep.put ? ` ${KEPT_IN}` : "") +
+            undoNote(recorded),
+          {
+            cleared: true,
+            ...(followed.length ? { followed_by_synced_channels: followed } : {}),
+            ...changeData(recorded),
+          }
+        );
+      });
     })
   );
 
@@ -684,59 +768,62 @@ export function registerPermissionTools(
           `The bot does not have Send Messages in this server, and Discord lets a bot deny only permissions it holds, so it cannot lock ${channelLabel(ch)}.`
         );
       }
-      const overwrites = ch.permission_overwrites ?? [];
-      const everyone = overwrites.find((o) => o.type === 0 && o.id === guildId);
-      const allowNow = BigInt(everyone?.allow ?? 0);
-      const denyNow = BigInt(everyone?.deny ?? 0);
-      // An allow beats a deny inside one overwrite, so an allowance left in
-      // place would leave the channel open however much is denied.
-      const unallowed = allowNow & lockable;
-      const denied = lockable & ~denyNow;
-      const others = stillPosting(overwrites, guildId, await getRoles(rest, guildId));
-      const left = LOCK_BITS & ~lockable;
-      const leftNote =
-        left !== 0n
-          ? ` The bot lacks ${describePermissions(left).join(", ")} itself, so it could not deny that.`
-          : "";
+      return overwritesTurn(ch, async () => {
+        const found = await findFollowers(rest, guildId, ch, { id: guildId });
+        const overwrites = overwritesOf(found.before ?? asRecord(ch)).map((o) => ({ ...o, type: Number(o.type) }));
+        const everyone = overwrites.find((o) => o.type === 0 && o.id === guildId);
+        const allowNow = BigInt(everyone?.allow ?? 0);
+        const denyNow = BigInt(everyone?.deny ?? 0);
+        // An allow beats a deny inside one overwrite, so an allowance left in
+        // place would leave the channel open however much is denied.
+        const unallowed = allowNow & lockable;
+        const denied = lockable & ~denyNow;
+        const others = stillPosting(overwrites, guildId, await getRoles(rest, guildId));
+        const left = LOCK_BITS & ~lockable;
+        const leftNote =
+          left !== 0n
+            ? ` The bot lacks ${describePermissions(left).join(", ")} itself, so it could not deny that.`
+            : "";
 
-      if (unallowed === 0n && denied === 0n) {
-        // Closed already. Remembered as a lock that changed nothing, so a
-        // later unlock leaves it closed instead of opening a channel that
-        // was read-only on purpose. An earlier lock's record is kept:
-        // saveLock adds to it.
-        saveLock(guildId, ch.id, { denied: 0n, unallowed: 0n });
-        return ok(
-          `${channelLabel(ch)} was already closed to posting, so nothing was changed, and unlock_channel will leave it closed.` + others + leftNote,
-          { locked: true, changed: false, channel: { id: ch.id, name: ch.name } }
-        );
-      }
-
-      const { recorded, notes } = await editOverwrites(rest, guildId, ch, "lock_channel", async () => {
-        await rest.put(Routes.channelPermission(ch.id, guildId), {
-          body: { type: 0, allow: (allowNow & ~lockable).toString(), deny: (denyNow | lockable).toString() },
-          reason: reason ?? "Locked via discord-mcp",
-        });
-        // Remembered the moment Discord accepts it. The bookkeeping after
-        // this can fail on its own, and a lock nobody remembers cannot be
-        // undone exactly.
-        saveLock(guildId, ch.id, { denied, unallowed });
-      });
-      return ok(
-        `Locked ${channelLabel(ch)}; everyone is denied sending messages and starting threads.` +
-          (unallowed !== 0n
-            ? " Everyone had been allowed to post here by the channel's own permissions; that is off while it is locked, and unlock_channel puts it back."
-            : "") +
-          others +
-          leftNote +
-          (notes.length ? ` ${notes.join(" ")}` : "") +
-          undoNote(recorded),
-        {
-          locked: true,
-          changed: true,
-          channel: { id: ch.id, name: ch.name },
-          ...changeData(recorded),
+        if (unallowed === 0n && denied === 0n) {
+          // Closed already. Remembered as a lock that changed nothing, so a
+          // later unlock leaves it closed instead of opening a channel that
+          // was read-only on purpose. An earlier lock's record is kept:
+          // saveLock adds to it.
+          saveLock(guildId, ch.id, { denied: 0n, unallowed: 0n });
+          return ok(
+            `${channelLabel(ch)} was already closed to posting, so nothing was changed, and unlock_channel will leave it closed.` + others + leftNote,
+            { locked: true, changed: false, channel: { id: ch.id, name: ch.name } }
+          );
         }
-      );
+
+        const { recorded, notes } = await editOverwrites(rest, guildId, ch, "lock_channel", async () => {
+          await rest.put(Routes.channelPermission(ch.id, guildId), {
+            body: { type: 0, allow: (allowNow & ~lockable).toString(), deny: (denyNow | lockable).toString() },
+            reason: reason ?? "Locked via discord-mcp",
+          });
+          // Remembered the moment Discord accepts it. The bookkeeping after
+          // this can fail on its own, and a lock nobody remembers cannot be
+          // undone exactly.
+          saveLock(guildId, ch.id, { denied, unallowed });
+        }, found, [guildId]);
+        return ok(
+          `Locked ${channelLabel(ch)}; everyone is denied sending messages and starting threads.` +
+            (unallowed !== 0n
+              ? " Everyone had been allowed to post here by the channel's own permissions; that is off while it is locked, and unlock_channel puts it back."
+              : "") +
+            others +
+            leftNote +
+            (notes.length ? ` ${notes.join(" ")}` : "") +
+            undoNote(recorded),
+          {
+            locked: true,
+            changed: true,
+            channel: { id: ch.id, name: ch.name },
+            ...changeData(recorded),
+          }
+        );
+      });
     })
   );
 
@@ -765,79 +852,80 @@ export function registerPermissionTools(
       const perms = await botPermissions(rest, guildId, ch);
       requirePermissions(perms, [[P.ManageRoles, "Manage Roles"]], `on ${channelWord(ch)}`);
 
-      const everyone = (ch.permission_overwrites ?? []).find(
-        (o) => o.type === 0 && o.id === guildId
-      );
-      const allowNow = BigInt(everyone?.allow ?? 0);
-      const denyNow = BigInt(everyone?.deny ?? 0);
-      const lock = getLock(guildId, ch.id);
+      return overwritesTurn(ch, async () => {
+        const found = await findFollowers(rest, guildId, ch, { id: guildId });
+        const everyone = overwritesOf(found.before ?? asRecord(ch)).find((o) => Number(o.type) === 0 && o.id === guildId);
+        const allowNow = BigInt(everyone?.allow ?? 0);
+        const denyNow = BigInt(everyone?.deny ?? 0);
+        const lock = getLock(guildId, ch.id);
 
-      // What to lift and what to give back. With a lock on record, exactly
-      // what that lock changed, where it is still in place. Without one,
-      // the denials every earlier version's lock added.
-      let lift: bigint;
-      let giveBack = 0n;
-      if (lock) {
-        lift = lock.denied & denyNow;
-        // The allowance goes back only if the lock's denial is still whole:
-        // if someone lifted part of it by hand, the channel is theirs now.
-        if (lift === lock.denied) giveBack = lock.unallowed & ~allowNow;
-      } else {
-        lift = OLD_LOCK_BITS & denyNow;
-      }
-
-      if (lift === 0n && giveBack === 0n) {
-        if (lock) clearLock(guildId, ch.id);
-        const closed = (denyNow & P.SendMessages) !== 0n && (allowNow & P.SendMessages) === 0n;
-        return ok(
-          lock && closed
-            ? `${channelLabel(ch)} was closed to posting before it was locked, so it stays closed. To open it to everyone, use set_channel_permissions.`
-            : `${channelLabel(ch)} is not locked, so nothing was changed.`,
-          { locked: closed, changed: false, channel: { id: ch.id, name: ch.name } }
-        );
-      }
-
-      // With no lock on record, nothing says this denial came from a lock: a
-      // rules or announcements channel is closed the same way, on purpose.
-      // Lifting it opens the channel to everyone, so the user is asked.
-      if (!lock) {
-        const gate = gateDestructive({
-          tool: "unlock_channel",
-          args: { channel: ch.id, lift: lift.toString() },
-          confirmToken: confirm_token,
-          previewSummary:
-            `No lock made here is on record for ${channelLabel(ch)}, so the denial on sending that everyone has there ` +
-            "may be on purpose, as on a rules or announcements channel. Would remove it: everyone it holds " +
-            `back could post in ${channelLabel(ch)}.`,
-          previewDetails: { channel: { id: ch.id, name: ch.name }, lock_on_record: false },
-        });
-        if (gate) return gate;
-      }
-
-      const { recorded, notes } = await editOverwrites(rest, guildId, ch, "unlock_channel", async () => {
-        await rest.put(Routes.channelPermission(ch.id, guildId), {
-          body: { type: 0, allow: (allowNow | giveBack).toString(), deny: (denyNow & ~lift).toString() },
-          reason: reason ?? "Unlocked via discord-mcp",
-        });
-        if (lock) clearLock(guildId, ch.id);
-      });
-      const stillDenied = ((denyNow & ~lift) & P.SendMessages) !== 0n && ((allowNow | giveBack) & P.SendMessages) === 0n;
-      return ok(
-        `Unlocked ${channelLabel(ch)}.` +
-          (giveBack !== 0n ? " Everyone's own permission to post here, which the lock had taken off, is back." : "") +
-          (stillDenied ? " Everyone is still denied sending there by a denial from before the lock." : "") +
-          (!lock
-            ? " No lock was on record for it here, so the denial may have been there on purpose; everyone it held back can post there now."
-            : "") +
-          (notes.length ? ` ${notes.join(" ")}` : "") +
-          undoNote(recorded),
-        {
-          locked: stillDenied,
-          changed: true,
-          channel: { id: ch.id, name: ch.name },
-          ...changeData(recorded),
+        // What to lift and what to give back. With a lock on record, exactly
+        // what that lock changed, where it is still in place. Without one,
+        // the denials every earlier version's lock added.
+        let lift: bigint;
+        let giveBack = 0n;
+        if (lock) {
+          lift = lock.denied & denyNow;
+          // The allowance goes back only if the lock's denial is still whole:
+          // if someone lifted part of it by hand, the channel is theirs now.
+          if (lift === lock.denied) giveBack = lock.unallowed & ~allowNow;
+        } else {
+          lift = OLD_LOCK_BITS & denyNow;
         }
-      );
+
+        if (lift === 0n && giveBack === 0n) {
+          if (lock) clearLock(guildId, ch.id);
+          const closed = (denyNow & P.SendMessages) !== 0n && (allowNow & P.SendMessages) === 0n;
+          return ok(
+            lock && closed
+              ? `${channelLabel(ch)} was closed to posting before it was locked, so it stays closed. To open it to everyone, use set_channel_permissions.`
+              : `${channelLabel(ch)} is not locked, so nothing was changed.`,
+            { locked: closed, changed: false, channel: { id: ch.id, name: ch.name } }
+          );
+        }
+
+        // With no lock on record, nothing says this denial came from a lock: a
+        // rules or announcements channel is closed the same way, on purpose.
+        // Lifting it opens the channel to everyone, so the user is asked.
+        if (!lock) {
+          const gate = gateDestructive({
+            tool: "unlock_channel",
+            args: { channel: ch.id, lift: lift.toString() },
+            confirmToken: confirm_token,
+            previewSummary:
+              `No lock made here is on record for ${channelLabel(ch)}, so the denial on sending that everyone has there ` +
+              "may be on purpose, as on a rules or announcements channel. Would remove it: everyone it holds " +
+              `back could post in ${channelLabel(ch)}.`,
+            previewDetails: { channel: { id: ch.id, name: ch.name }, lock_on_record: false },
+          });
+          if (gate) return gate;
+        }
+
+        const { recorded, notes } = await editOverwrites(rest, guildId, ch, "unlock_channel", async () => {
+          await rest.put(Routes.channelPermission(ch.id, guildId), {
+            body: { type: 0, allow: (allowNow | giveBack).toString(), deny: (denyNow & ~lift).toString() },
+            reason: reason ?? "Unlocked via discord-mcp",
+          });
+          if (lock) clearLock(guildId, ch.id);
+        }, found, [guildId]);
+        const stillDenied = ((denyNow & ~lift) & P.SendMessages) !== 0n && ((allowNow | giveBack) & P.SendMessages) === 0n;
+        return ok(
+          `Unlocked ${channelLabel(ch)}.` +
+            (giveBack !== 0n ? " Everyone's own permission to post here, which the lock had taken off, is back." : "") +
+            (stillDenied ? " Everyone is still denied sending there by a denial from before the lock." : "") +
+            (!lock
+              ? " No lock was on record for it here, so the denial may have been there on purpose; everyone it held back can post there now."
+              : "") +
+            (notes.length ? ` ${notes.join(" ")}` : "") +
+            undoNote(recorded),
+          {
+            locked: stillDenied,
+            changed: true,
+            channel: { id: ch.id, name: ch.name },
+            ...changeData(recorded),
+          }
+        );
+      });
     })
   );
 

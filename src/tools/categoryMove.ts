@@ -228,7 +228,20 @@ export function decideMove(
     const admin = (botPermissions & P.Administrator) !== 0n;
     const needed = overwrites.reduce((bits, o) => bits | BigInt(o.allow) | BigInt(o.deny), 0n);
     const canSet = admin || ((botPermissions & P.ManageRoles) !== 0n && (needed & ~botPermissions) === 0n);
-    if (canSet) return { sync: true, overwrites };
+    if (canSet) {
+      const opens = hiddenFromEveryone(channel.permission_overwrites, guildId) && !hiddenFromEveryone(parent.permission_overwrites, guildId);
+      return {
+        sync: true,
+        overwrites,
+        ...(opens
+          ? {
+              warning:
+                `Until now ${label} was hidden from everyone by its permissions. Those of ${category}, which it follows there, do not hide it. ` +
+                "With sync_permissions false a channel keeps its own.",
+            }
+          : {}),
+      };
+    }
     const why =
       (botPermissions & P.ManageRoles) === 0n
         ? "the bot is missing the Manage Roles permission"

@@ -15,6 +15,7 @@ import { gateDestructive } from "../safety.js";
 import { quoted } from "../discord/names.js";
 import { ok, fail } from "../envelope.js";
 import { enter, enterBot, guarded, guildParam, hiddenChannelSummary, confirmTokenParam, dryRunParam } from "./common.js";
+import { gatewayKeepsCacheFresh } from "../discord/gateway.js";
 import { hiddenKnownOnlyThrough } from "../discord/hiddenChannels.js";
 import { Routes } from "discord-api-types/v10";
 import { DiscordAPIError } from "@discordjs/rest";
@@ -172,9 +173,11 @@ export function registerBlueprintTools(
     },
     guarded(async ({ guild, save_as, include_ids }) => {
       const { rest, guildId } = await enter(config, guild);
+      // What is saved stays, so it is the server as it is this moment.
+      const fresh = !gatewayKeepsCacheFresh(rest);
       const [channels, roles, botUser] = await Promise.all([
-        getChannels(rest, guildId),
-        getRoles(rest, guildId),
+        getChannels(rest, guildId, fresh ? "fresh" : undefined),
+        getRoles(rest, guildId, { fresh }),
         getBotUser(rest),
       ]);
 

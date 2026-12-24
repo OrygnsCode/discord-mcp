@@ -614,34 +614,46 @@ export function enterBot(
   return { rest: getRestForToken(selected.token), bot: selected };
 }
 
+// From here up a match in resolve.ts is the whole name, not a part of it.
+const SAME_NAME = 80;
+function bareName(name: string): string {
+  return name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+}
+
 export async function resolveChannel(
   rest: REST,
   guildId: string,
   query: string,
   allowedTypes?: number[]
 ): Promise<GuildChannelLite> {
-  const channels = await getChannels(rest, guildId);
-  const pool = channels.filter(
-    (c) => !allowedTypes || allowedTypes.includes(c.type)
-  );
-  const resolution = resolveOne(
-    query,
-    pool.map((c) => ({
-      id: c.id,
-      name: c.name ?? "",
-      type: CHANNEL_TYPE_LABELS[c.type] ?? `type ${c.type}`,
-    }))
-  );
-  if ("match" in resolution) {
-    const found = pool.find((c) => c.id === resolution.match.id);
-    if (found) return found;
-  }
+  let channels = await getChannels(rest, guildId);
+  const lookIn = (list: GuildChannelLite[]) => {
+    const pool = list.filter((c) => !allowedTypes || allowedTypes.includes(c.type));
+    const resolution = resolveOne(
+      query,
+      pool.map((c) => ({
+        id: c.id,
+        name: c.name ?? "",
+        type: CHANNEL_TYPE_LABELS[c.type] ?? `type ${c.type}`,
+      }))
+    );
+    const match = "match" in resolution ? resolution.match : undefined;
+    return {
+      candidates: "candidates" in resolution ? resolution.candidates : [],
+      found: match && pool.find((c) => c.id === match.id),
+      // The name itself, or the name but for the emoji and signs around it.
+      sure: match !== undefined && (match.score >= SAME_NAME || (bareName(query) !== "" && bareName(match.name) === bareName(query))),
+    };
+  };
+  let seen = lookIn(channels);
+  if (seen.found && seen.sure) return seen.found;
 
   // Thread fallback: threads never appear in the guild channel list, so
   // a raw ID that did not match gets one direct lookup. Anything in this
   // guild that passes the type filter is accepted, which also covers
   // channels created moments ago that a stale cache missed.
-  if (/^\d{17,20}$/.test(query.trim())) {
+  const isId = /^\d{17,20}$/.test(query.trim());
+  if (isId) {
     try {
       const direct = (await rest.get(
         Routes.channel(query.trim())
@@ -657,19 +669,12 @@ export async function resolveChannel(
     }
   }
 
-  const candidates = "candidates" in resolution ? resolution.candidates : [];
-  if (candidates.length > 0) {
-    throw new ToolProblem(
-      fail(`Multiple channels match "${query}". Pick one by ID.`, { candidates })
-    );
-  }
-
   // A thread or forum post by its name: threads are not in the channel
   // list, so the server's active ones are asked for. An archived one is
   // found by its ID or link only.
   const threadTypes = [10, 11, 12];
   const wantsThreads = !allowedTypes || allowedTypes.some((t) => threadTypes.includes(t));
-  if (wantsThreads && !/^\d{17,20}$/.test(query.trim())) {
+  const lookInThreads = async () => {
     let active: GuildChannelLite[] = [];
     try {
       const listed = (await rest.get(Routes.guildActiveThreads(guildId))) as { threads?: GuildChannelLite[] };
@@ -677,19 +682,32 @@ export async function resolveChannel(
     } catch {
       // Not readable here; fall through to the normal answer.
     }
-    if (active.length > 0) {
-      const inThreads = resolveOne(
-        query,
-        active.map((t) => ({ id: t.id, name: t.name ?? "", type: CHANNEL_TYPE_LABELS[t.type] ?? `type ${t.type}` }))
-      );
-      if ("match" in inThreads) {
-        const found = active.find((t) => t.id === inThreads.match.id);
-        if (found) return found;
-      }
-      const threadCandidates = "candidates" in inThreads ? inThreads.candidates : [];
-      if (threadCandidates.length > 0) {
-        throw new ToolProblem(fail(`Multiple threads match "${query}". Pick one by ID.`, { candidates: threadCandidates }));
-      }
+    return lookIn(active);
+  };
+  let threads: Awaited<ReturnType<typeof lookInThreads>> | undefined;
+  if (wantsThreads && !isId && !seen.found && seen.candidates.length === 0) {
+    threads = await lookInThreads();
+    if (threads.found && threads.sure) return threads.found;
+  }
+
+  // Before going by part of a name, or saying that several could be meant or
+  // none is there, the list is looked at again: somebody may have just made
+  // or renamed the one meant. (An ID was asked for directly above.)
+  if (!isId && !gatewayKeepsCacheFresh(rest)) {
+    channels = await getChannels(rest, guildId, "recent");
+    seen = lookIn(channels);
+  }
+  if (seen.found) return seen.found;
+  if (seen.candidates.length > 0) {
+    throw new ToolProblem(
+      fail(`Multiple channels match "${query}". Pick one by ID.`, { candidates: seen.candidates })
+    );
+  }
+  if (wantsThreads && !isId) {
+    threads ??= await lookInThreads();
+    if (threads.found) return threads.found;
+    if (threads.candidates.length > 0) {
+      throw new ToolProblem(fail(`Multiple threads match "${query}". Pick one by ID.`, { candidates: threads.candidates }));
     }
   }
   // Discord leaves channels the bot cannot view out of the channel list, so
