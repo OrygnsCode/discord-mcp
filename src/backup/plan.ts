@@ -818,7 +818,7 @@ export function planRestore(input: PlanInput): Plan {
         key: "rules_screening",
         seen: seenAs(now.rules_screening),
         label: "rules screening",
-        differs: [today.enabled === then.enabled ? { what: "its rules" } : { what: "it", now: onOff(today.enabled), copy: onOff(then.enabled) }],
+        differs: [today.enabled === then.enabled ? { what: "its rules", about: "it" } : { what: "it", now: onOff(today.enabled), copy: onOff(then.enabled) }],
       });
       if (today.enabled && !then.enabled) risk("Rules screening goes off: new members could talk without accepting the rules.");
     }
@@ -856,7 +856,7 @@ export function planRestore(input: PlanInput): Plan {
     const [then, today] = [copy.widget!, now.widget!];
     const channel = then.channel_id ? (ids.channel(then.channel_id) ?? (listed.channel(then.channel_id) ? null : today.channel_id)) : null;
     if (then.enabled !== today.enabled || channel !== today.channel_id) {
-      late.push({ part: "widget", do: "change", key: "widget", label: "the server widget", seen: seenAs(now.widget), differs: [today.enabled === then.enabled ? { what: "its channel" } : { what: "it", now: onOff(today.enabled), copy: onOff(then.enabled) }] });
+      late.push({ part: "widget", do: "change", key: "widget", label: "the server widget", seen: seenAs(now.widget), differs: [today.enabled === then.enabled ? { what: "its channel", about: "it" } : { what: "it", now: onOff(today.enabled), copy: onOff(then.enabled) }] });
     }
   }
 
@@ -1453,6 +1453,9 @@ export function agreedTo(steps: readonly Step[]): Agreed {
 // Whether a step of a later plan does no more than what was agreed to.
 export function covers(agreed: Agreed, s: Step, remade: ReadonlySet<string>): boolean {
   const yes = agreed[s.key];
+  // What was made again takes its place in the list, whether or not that
+  // was a step of its own then: it depends on what else was there.
+  if (yes === undefined && s.do === "order") return Object.entries(agreed).some(([key, was]) => was === true && key.startsWith(s.part === "roles" ? "role:" : "channel:"));
   if (yes === undefined) return false;
   if (yes !== true) {
     if (s.do === "give") return s.roles!.every((r) => yes.includes(r));

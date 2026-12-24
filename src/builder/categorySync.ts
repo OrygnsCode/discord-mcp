@@ -10,6 +10,11 @@ import type { REST } from "@discordjs/rest";
 // category's whole list with a PATCH does not do this. Both were checked
 // against Discord in November 2026.
 //
+// A moment before is meant word for word: where several overwrites change
+// one after another, a channel that is like the category only in between is
+// changed along from then on (checked in December 2026). A channel closed to
+// more people than its category would be opened that way.
+//
 // A build or an undo changes only what its plan or preview shows, so while
 // it changes a category's overwrites the channels synced with it are held:
 // each gets an empty overwrite (allow nothing, deny nothing), which changes
@@ -88,6 +93,38 @@ export function syncedWith(categoryId: string, channels: Iterable<ChannelLike>):
   );
 }
 
+// One write to a category's overwrites: a new entry, or one taken away.
+export interface OverwriteWrite {
+  put?: OverwriteLike;
+  remove?: string;
+}
+
+// The channels in a category that would be like it at some moment while
+// these are written one at a time, and are not now: each of their entries is
+// what the category has before or after, whatever the order.
+export function alikeOnTheWay(categoryId: string, channels: Iterable<ChannelLike>, writes: readonly OverwriteWrite[]): ChannelLike[] {
+  const all = [...channels];
+  const category = all.find((c) => c.id === categoryId);
+  // One change alone has no in-between.
+  if (!category || category.type !== 4 || writes.length < 2) return [];
+  const say = (o: OverwriteLike | undefined) => (o ? `${Number(o.type)}:${o.allow}:${o.deny}` : "none");
+  const by = (list: OverwriteLike[] | undefined) => new Map((list ?? []).map((o) => [o.id, say(o)]));
+  const before = by(category.permission_overwrites);
+  const after = new Map(before);
+  for (const w of writes) {
+    if (w.put) after.set(w.put.id, say(w.put));
+    else after.delete(w.remove!);
+  }
+  return all.filter((c) => {
+    if (c.type === 4 || c.parent_id !== categoryId || sameOverwriteList(c.permission_overwrites, category.permission_overwrites)) return false;
+    const own = by(c.permission_overwrites);
+    return [...new Set([...own.keys(), ...before.keys(), ...after.keys()])].every((id) => {
+      const has = own.get(id) ?? "none";
+      return has === (before.get(id) ?? "none") || has === (after.get(id) ?? "none");
+    });
+  });
+}
+
 // Something to hold a channel with: the first candidate that has no
 // overwrite on it yet. Candidates come in order of preference (the bot as a
 // member, then @everyone, then any role).
@@ -121,11 +158,13 @@ export async function holdSynced(
   rest: REST,
   categoryId: string,
   channels: Iterable<ChannelLike>,
-  candidates: HoldTarget[]
+  candidates: HoldTarget[],
+  writes: readonly OverwriteWrite[] = []
 ): Promise<Held[]> {
   const held: Held[] = [];
+  const all = [...channels];
   try {
-    for (const child of syncedWith(categoryId, channels)) {
+    for (const child of syncedWith(categoryId, all)) {
       const target = holdTarget(child, candidates);
       const name = child.name ?? child.id;
       if (!target) {
@@ -139,6 +178,19 @@ export async function holdSynced(
         reason: HOLD_REASON,
       });
       held.push({ channelId: child.id, name, target });
+    }
+    for (const child of alikeOnTheWay(categoryId, all, writes)) {
+      const target = holdTarget(child, candidates);
+      if (!target) continue;
+      try {
+        await rest.put(Routes.channelPermission(child.id, target.id), { body: { type: target.type, allow: "0", deny: "0" }, reason: HOLD_REASON });
+        held.push({ channelId: child.id, name: child.name ?? child.id, target });
+      } catch (err) {
+        // The bot may not change this one, which has permissions of its own.
+        // The category is not to wait for that; whatever happens to the
+        // channel shows when the result is checked.
+        if ((err as { status?: number }).status !== 403) throw err;
+      }
     }
   } catch (err) {
     carryStuck(err, await release(rest, held));
@@ -167,9 +219,11 @@ export async function withSyncedHeld<T>(
   categoryId: string,
   channels: Iterable<ChannelLike>,
   candidates: HoldTarget[],
-  run: () => Promise<T>
+  run: () => Promise<T>,
+  // What the change writes.
+  writes: readonly OverwriteWrite[] = []
 ): Promise<{ value: T; stuck: Held[] }> {
-  const held = await holdSynced(rest, categoryId, channels, candidates);
+  const held = await holdSynced(rest, categoryId, channels, candidates, writes);
   let value: T;
   try {
     value = await run();

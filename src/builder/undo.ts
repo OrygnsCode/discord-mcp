@@ -14,7 +14,7 @@ import {
 import { describeRateLimit } from "../discord/client.js";
 import { isImageField } from "../discord/images.js";
 import { entryChannelType, itemLabel, type BuildRecord, type ItemKind, type Overwrite, type RecordEntry } from "./records.js";
-import { holdCandidates, stuckFrom, stuckWarning, syncedWith, withSyncedHeld } from "./categorySync.js";
+import { holdCandidates, stuckFrom, stuckWarning, syncedWith, withSyncedHeld, type OverwriteWrite } from "./categorySync.js";
 import { permissionWriteOrder } from "./writeOrder.js";
 import { KEPT_ITS_CATEGORYS, makeChannel } from "./makeChannel.js";
 import { canonical, EDITABLE_FLAGS, type CopiedAutomodRule } from "../backup/copy.js";
@@ -744,7 +744,7 @@ export async function executeUndo(
   };
   // Writes overwrites on a channel; on a category, with the channels synced
   // with it held, so they do not change along with it.
-  const onChannel = async (channelId: string, write: () => Promise<void>): Promise<string[]> => {
+  const onChannel = async (channelId: string, write: () => Promise<void>, planned: OverwriteWrite[] = []): Promise<string[]> => {
     if (existingChannels.get(channelId)?.type !== 4) {
       await write();
       return [];
@@ -754,7 +754,8 @@ export async function executeUndo(
       channelId,
       existingChannels.values(),
       holdCandidates(guildId, record.botUserId, live.roles),
-      write
+      write,
+      planned
     );
     return stuckWarning(stuck);
   };
@@ -1123,7 +1124,7 @@ export async function executeUndo(
           }
         };
         const notes =
-          action.puts.length || action.deletes.length ? await onChannel(action.id, writes) : [];
+          action.puts.length || action.deletes.length ? await onChannel(action.id, writes, [...action.puts.map((o) => ({ put: Number(o.type) === 0 ? { ...o, id: mapId(o.id) } : o })), ...action.deletes.map((id) => ({ remove: id }))]) : [];
         if (rolesGone > 0) {
           instead.push(`${rolesGone} of those permission setting(s) belong to roles that no longer exist and were left out.`);
         }

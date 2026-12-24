@@ -28,7 +28,7 @@ import {
 } from "./overwrites.js";
 import { permissionWriteOrder } from "./writeOrder.js";
 import { KEPT_ITS_CATEGORYS, makeChannel } from "./makeChannel.js";
-import { holdCandidates, stuckFrom, stuckWarning, withSyncedHeld, type ChannelLike, type Held } from "./categorySync.js";
+import { holdCandidates, stuckFrom, stuckWarning, withSyncedHeld, type ChannelLike, type Held, type OverwriteWrite } from "./categorySync.js";
 
 // The executor walks a validated plan in dependency order: roles, then
 // categories, then channels, creating first and editing after. If a step
@@ -231,6 +231,12 @@ export async function executePlan(
   const categoryPrivacy = new Map<string, string[] | null>();
   for (const cat of blueprint.categories ?? []) {
     if (cat.private_to !== undefined) categoryPrivacy.set(cat.name.toLowerCase(), cat.private_to);
+  }
+
+  // What applyOverwrites would write.
+  function overwritesToWrite(base: Overwrite[], change: SugarChange, gateBits: bigint): OverwriteWrite[] {
+    const patch = patchOverwrites(base, change, { guildId, botUserId, gateBits, settable });
+    return [...patch.puts.map((o) => ({ put: o })), ...patch.deletes.map((id) => ({ remove: id }))];
   }
 
   // One overwrite at a time, keeping the known state current after each, so
@@ -569,7 +575,8 @@ export async function executePlan(
               id,
               channelView(),
               holdCandidates(guildId, botUserId, [...liveRoles, ...createdRoleNames]),
-              applyChange
+              applyChange,
+              overwritesToWrite(before, change, gateBits)
             );
             noteStuck(stuck);
           } else {

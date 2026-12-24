@@ -6,7 +6,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import type { ServerConfig } from "../config.js";
 import { beforeChange, changeMade, compareKept, inTurn, keptChannels, getChannels, getRoles, getBotUser, invalidateGuildCaches } from "../discord/guildData.js";
 import { gatewayKeepsCacheFresh } from "../discord/gateway.js";
-import { sameOverwriteList, type OverwriteLike } from "../builder/categorySync.js";
+import { HOLD_REASON, holdCandidates, holdTarget, release, sameOverwriteList, stuckWarning, type ChannelLike, type Held, type OverwriteLike } from "../builder/categorySync.js";
 import { SEND_FAMILY } from "../builder/overwrites.js";
 import { clearLock, getLock, saveLock } from "../discord/locks.js";
 import type { RecordEntry } from "../builder/records.js";
@@ -37,6 +37,7 @@ import {
 import { gateDestructive } from "../safety.js";
 import { quoted } from "../discord/names.js";
 import { CONFIRM_STEPS, POWER_EXAMPLES, loadScene, holdersPhrase, roleMemberCount } from "./grantGate.js";
+import { addResultNote } from "../discord/actingContext.js";
 import { ok, fail } from "../envelope.js";
 import {
   enter,
@@ -127,6 +128,8 @@ interface Followers {
   since: number;
   before: Record<string, unknown> | undefined;
   followers: Array<Record<string, unknown>>;
+  // The other channels of a category, which do not follow it.
+  others?: Array<Record<string, unknown>>;
   parentBefore?: Record<string, unknown>;
 }
 
@@ -158,10 +161,9 @@ async function findFollowers(rest: REST, guildId: string, ch: ChannelRef, ask: O
       if (tries < 3 && !sameOverwriteList(overwritesOf(first), overwritesOf(before))) continue;
       compareKept(rest, guildId, [before, ...now]);
       // One that could not be read just now counts as it was listed.
-      const followers = now
-        .map((c, i) => c ?? asRecord(children[i]))
-        .filter((c) => sameOverwriteList(overwritesOf(c), overwritesOf(before)));
-      return { since, before, followers };
+      const all = now.map((c, i) => c ?? asRecord(children[i]));
+      const follows = (c: Record<string, unknown>) => sameOverwriteList(overwritesOf(c), overwritesOf(before));
+      return { since, before, followers: all.filter(follows), others: all.filter((c) => !follows(c)) };
     }
   }
   const since = beforeChange();
@@ -243,7 +245,32 @@ async function keepBotIn(
 // Writes the bot's own override, then the change. When the change is then
 // refused, the override goes back to what it was: left in place, it would
 // be a change nobody asked for and nothing recorded.
-async function withBotKept(rest: REST, channelId: string, keep: { put?: OverwriteLite; previous?: OverwriteLite }, change: () => Promise<void>): Promise<void> {
+//
+// A channel that is like the category once that override is there would be
+// changed along with it from then on, though it does not follow it. Those
+// are held meanwhile (see categorySync.ts).
+async function withBotKept(rest: REST, guildId: string, channelId: string, keep: { put?: OverwriteLite; previous?: OverwriteLite }, found: Followers, change: () => Promise<void>): Promise<void> {
+  if (!keep.put) return change();
+  const own = keep.put;
+  const between = [...overwritesOf(found.before).filter((o) => o.id !== own.id), own];
+  const alike = (found.others ?? []).filter((c) => sameOverwriteList(overwritesOf(c), between)) as unknown as ChannelLike[];
+  if (alike.length === 0) return keepThenChange(rest, channelId, keep, change);
+  const candidates = holdCandidates(guildId, own.id, await getRoles(rest, guildId));
+  const held: Held[] = [];
+  try {
+    for (const c of alike) {
+      const target = holdTarget(c, candidates);
+      if (!target) continue;
+      await rest.put(Routes.channelPermission(c.id, target.id), { body: { type: target.type, allow: "0", deny: "0" }, reason: HOLD_REASON });
+      held.push({ channelId: c.id, name: c.name ?? c.id, target });
+    }
+    await keepThenChange(rest, channelId, keep, change);
+  } finally {
+    for (const line of stuckWarning(await release(rest, held))) addResultNote(line);
+  }
+}
+
+async function keepThenChange(rest: REST, channelId: string, keep: { put?: OverwriteLite; previous?: OverwriteLite }, change: () => Promise<void>): Promise<void> {
   if (!keep.put) return change();
   await rest.put(Routes.channelPermission(channelId, keep.put.id), {
     body: { type: 1, allow: keep.put.allow, deny: keep.put.deny },
@@ -656,7 +683,7 @@ export function registerPermissionTools(
         );
         if (gate) return gate;
         const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "set_channel_permissions", () =>
-          withBotKept(rest, ch.id, keep, async () => {
+          withBotKept(rest, guildId, ch.id, keep, found, async () => {
             await rest.put(Routes.channelPermission(ch.id, resolved.id), {
               body: {
                 type: resolved.type,
@@ -735,7 +762,7 @@ export function registerPermissionTools(
         );
         if (gate) return gate;
         const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "clear_channel_permissions", () =>
-          withBotKept(rest, ch.id, keep, async () => {
+          withBotKept(rest, guildId, ch.id, keep, found, async () => {
             await rest.delete(Routes.channelPermission(ch.id, resolved.id), {
               reason: "Overwrite cleared via discord-mcp",
             });

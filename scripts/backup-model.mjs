@@ -627,6 +627,7 @@ export async function toolsOver(server) {
   (await import("../dist/tools/expressions.js")).registerExpressionTools(registry, config);
   (await import("../dist/tools/structure.js")).registerStructureTools(registry, config);
   (await import("../dist/tools/manage.js")).registerManageTools(registry, config);
+  (await import("../dist/tools/permissions.js")).registerPermissionTools(registry, config);
   const read = (r) => ({ ...JSON.parse(r.content[0].text), isError: r.isError === true });
   const raw = async (name, args = {}) => read(await tools[name](args));
   // As a person agrees to it: the preview's token goes back with the call.
@@ -898,6 +899,7 @@ async function scenario(seed, pick, verbose) {
   const { done, made: raid } = wreck(s, pick, made);
   story.push(`wrecked: ${done.join(", ")}`);
   const bad = portrait(s);
+  const raidNames = new Set([...s.channels.values()].filter((c) => [...raid].includes(c.id)).map((c) => c.name));
   moveTime(60_000);
   const compared = await call("compare_backup", { backup: "good" });
   if (compared.isError) wrong(`compare failed: ${compared.summary}`);
@@ -1017,7 +1019,7 @@ async function scenario(seed, pick, verbose) {
         const was = structuredClone(bad);
         if (!was.server.community) for (const x of [back, was]) for (const k of ["onboarding", "welcome", "screening"]) delete x[k];
     // What was newer and is made again comes behind others at its place.
-    const raided = (n) => !remove_newer || !n.startsWith("raid-");
+    const raided = (n) => !remove_newer || !raidNames.has(n);
     for (const x of [back, was]) x.channel_order = Object.fromEntries(Object.entries(x.channel_order).map(([k, l]) => [k, l.filter(raided)]));
     if (admin) for (const d of differences(was, back)) wrong(`after undoing, ${d}`);
     if (verbose) story.push(JSON.stringify(undone, null, 1).slice(0, 6000));

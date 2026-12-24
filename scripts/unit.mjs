@@ -3560,6 +3560,45 @@ try {
     check(fine.value === "done" && fine.stuck.length === 1 && stuckFrom(new Error("x")).length === 0 && stuckFrom(undefined).length === 0 && stuckFrom("text").length === 0, "hold: a change that went through still reports them the usual way");
   }
 
+  // A channel that is like its category only between two writes, on a Discord
+  // that changes along what is alike just then.
+  {
+    const { withSyncedHeld, alikeOnTheWay, holdCandidates } = await import("../dist/builder/categorySync.js");
+    const on = (id, allow, deny) => ({ id, type: 0, allow, deny });
+    const say = (l) => l.map((o) => `${o.id}+${o.allow}-${o.deny}`).sort().join(" ");
+    const world = () => {
+      const all = new Map([
+        ["c", { id: "c", type: 4, permission_overwrites: [on("old", "1", "0")] }],
+        ["vault", { id: "vault", type: 0, name: "vault", parent_id: "c", permission_overwrites: [on("old", "1", "0"), on("g", "0", "1024")] }],
+        ["own", { id: "own", type: 0, name: "own", parent_id: "c", permission_overwrites: [on("g", "0", "2048")] }],
+      ]);
+      const asked = [];
+      const write = (route, change) => {
+        const [, channel, target] = route.match(/^\/channels\/([^/]+)\/permissions\/([^/]+)$/);
+        asked.push(channel);
+        const c = all.get(channel);
+        const was = say(c.permission_overwrites);
+        const along = c.type === 4 ? [...all.values()].filter((x) => x.parent_id === channel && say(x.permission_overwrites) === was) : [];
+        for (const x of [c, ...along]) x.permission_overwrites = [...x.permission_overwrites.filter((o) => o.id !== target), ...change(target)];
+      };
+      return { all, asked, rest: { put: async (r, { body }) => write(r, (id) => [{ id, ...body }]), delete: async (r) => write(r, () => []) } };
+    };
+    const writes = [{ put: on("g", "0", "1024") }, { put: on("staff", "1024", "0") }, { remove: "old" }];
+    const change = (w) => async () => { for (const x of writes) await (x.put ? w.rest.put(`/channels/c/permissions/${x.put.id}`, { body: x.put }) : w.rest.delete(`/channels/c/permissions/${x.remove}`)); };
+    const bare = world();
+    await change(bare)();
+    check(say(bare.all.get("vault").permission_overwrites).includes("staff+1024"), "hold: (without one, a closed channel is opened halfway)");
+    const w = world();
+    const done = await withSyncedHeld(w.rest, "c", w.all.values(), holdCandidates("g", "bot", []), change(w), writes);
+    check(done.stuck.length === 0 && say(w.all.get("vault").permission_overwrites) === "g+0-1024 old+1-0" && say(w.all.get("c").permission_overwrites) === "g+0-1024 staff+1024-0", `hold: a channel like its category only in between keeps its own (${say(w.all.get("vault").permission_overwrites)})`);
+    check(!w.asked.includes("own"), "hold: one that is never like it is not touched");
+    check(alikeOnTheWay("c", w.all.values(), writes.slice(0, 1)).length === 0, "hold: a single write has no in-between");
+    const shy = world();
+    const refusing = { ...shy.rest, put: async (r, o) => { if (r.includes("/vault/")) throw Object.assign(new Error("Missing Permissions"), { status: 403 }); return shy.rest.put(r, o); } };
+    await withSyncedHeld(refusing, "c", shy.all.values(), holdCandidates("g", "bot", []), change(shy), writes);
+    check(say(shy.all.get("c").permission_overwrites) === "g+0-1024 staff+1024-0", "hold: one the bot may not change does not stop the category");
+  }
+
   // A failure stops the run and says what already went through.
   const failing = fakeRest();
   failing.put = async () => { throw new Error("Missing Permissions"); };

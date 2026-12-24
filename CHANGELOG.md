@@ -23,6 +23,9 @@ semver.
 
 ### Fixed
 
+- When a build or an undo changed who can see a category, a channel inside
+  that was open to fewer people could be opened to the category's roles too.
+  It now keeps its own permissions.
 - Undoing the deletion of several roles puts each one back in its old
   place.
 - A forum brought back by undo still needs a tag on posts if it did before.

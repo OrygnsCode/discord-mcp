@@ -66,6 +66,17 @@ export async function trouble(check) {
   };
 
   try {
+    // --- a channel that is like its category for a moment (see below) -------
+    // First, since a plan does not outlast the time that passes in here.
+    {
+      const w = smallServer(); const { s, info, member } = w;
+      const { call, raw } = await toolsOver(s);
+      s.addChannel({ at: Date.now() - DAY, name: "vault", parent_id: info.id, permission_overwrites: [{ id: s.G, type: 0, allow: "0", deny: String(P.ViewChannel | P.Connect) }] });
+      const plan = await raw("plan_server_build", { update_existing: true, blueprint: { roles: [], channels: [], categories: [{ name: "Info", private_to: ["Member"], channels: [] }] } });
+      const r = await call("execute_build_plan", { plan_id: plan.data.plan_id });
+      check(!r.isError && info.permission_overwrites.some((o) => o.id === member.id) && !named(s, "vault")[0].permission_overwrites.some((o) => o.id === member.id), `build: a category made private to a role does not let that role into a closed channel of it (${perms(s, info)}; ${perms(s, named(s, "vault")[0])}; ${r.summary})`);
+    }
+
     // --- going on after a step that failed ---------------------------------
     {
       const { s, mods, staff, general, raw, call, good } = await world();
@@ -343,6 +354,37 @@ export async function trouble(check) {
       vault.permission_overwrites = [];
       const r = await call("restore_backup", { backup: "ok" });
       check(!r.data.not_done && perms(s, vault).includes("@everyone +0 -1024") && s.sees(vault), `restore: the bot does not shut itself out while it loses Administrator (${perms(s, vault)})`);
+    }
+
+    // --- a channel that is like its category for a moment -------------------
+    // A category's permissions change one at a time, and Discord makes each
+    // change in the channels that are like the category just then.
+    {
+      const seen = (x) => ({ id: x.BOT, type: 1, allow: String(P.ViewChannel | P.ManageChannels), deny: "0" });
+      const shut = (x) => ({ id: x.G, type: 0, allow: "0", deny: String(P.ViewChannel) });
+      const into = (id) => ({ id, type: 0, allow: String(P.ViewChannel), deny: "0" });
+      const { s, info, member, mods, call } = await world({ admin: false }, ({ s: x, info: c, member: m, mods: n }) => {
+        c.permission_overwrites = [seen(x), shut(x), into(m.id), into(n.id)];
+        x.addChannel({ at: Date.now() - DAY, name: "vault", parent_id: c.id, permission_overwrites: [seen(x), shut(x)] });
+        x.addChannel({ at: Date.now() - DAY, name: "mods-only", parent_id: c.id, permission_overwrites: [seen(x), shut(x), into(n.id)] });
+      });
+      info.permission_overwrites = [];
+      const r = await call("restore_backup", { backup: "ok" });
+      const who = (n) => named(s, n)[0].permission_overwrites.map((o) => o.id);
+      check(!who("vault").includes(member.id) && !who("vault").includes(mods.id) && !who("mods-only").includes(member.id) && who("vault").length === 2 && info.permission_overwrites.length === 4, `restore: a channel closed to more people than its category stays closed while the category is put right (${perms(s, named(s, "vault")[0])}; ${perms(s, named(s, "mods-only")[0])}; ${r.summary})`);
+      const u = await call("undo_change", { change_id: r.data.change_id });
+      check(!u.isError && info.permission_overwrites.length === 0 && who("vault").length === 2 && who("mods-only").length === 3, `undo: and while that is undone (${perms(s, named(s, "vault")[0])}; ${perms(s, named(s, "mods-only")[0])})`);
+    }
+    {
+      // Closing a category writes the bot's own access first.
+      const { s, info, call } = await world({ admin: false }, ({ s: x, info: c }) => {
+        c.permission_overwrites = [];
+        x.addChannel({ at: Date.now() - DAY, name: "bot-room", parent_id: c.id, permission_overwrites: [{ id: x.BOT, type: 1, allow: String(P.ViewChannel), deny: "0" }] });
+        x.addChannel({ at: Date.now() - DAY, name: "follows", parent_id: c.id });
+      });
+      const r = await call("set_channel_permissions", { channel: "Info", target: "@everyone", deny: ["view_channel"] });
+      const now = perms(s, named(s, "bot-room")[0]);
+      check(!r.isError && info.permission_overwrites.length === 2 && !now.includes("@everyone") && perms(s, named(s, "follows")[0]).includes("@everyone +0 -1024"), `set_channel_permissions: a channel that is like the category only once the bot has its own access there keeps its own (${now}; ${perms(s, info)}; ${r.summary})`);
     }
 
     // --- somebody left a way back in ---------------------------------------

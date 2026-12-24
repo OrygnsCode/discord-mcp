@@ -371,7 +371,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       await write();
       return [];
     }
-    const { stuck } = await withSyncedHeld(rest, channel.id, channels.values(), holdCandidates(guildId, scene.bot.id, roles), write);
+    const { stuck } = await withSyncedHeld(rest, channel.id, channels.values(), holdCandidates(guildId, scene.bot.id, roles), write, planned);
     return stuckWarning(stuck);
   }
 
