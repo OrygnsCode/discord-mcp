@@ -191,7 +191,9 @@ export function fakeDiscord({ pick = Math.random, admin = true, latency = 6 } = 
     const made = waiting.at(-1);
     if (made?.[0] === "CHANNEL_CREATE" && made[1].parent_id && channels.has(made[1].parent_id) && sees(channels.get(made[1].parent_id))) waiting.push(["CHANNEL_UPDATE", { ...shown(channels.get(made[1].parent_id)), version: 1 }]);
   };
-  const deliver = () => { for (const [type, d] of waiting.splice(0)) for (const l of listeners) l(type, d); };
+  // Told with the fields of a permission setting in another order than read.
+  const retold = (d) => ({ ...d, ...(d.permission_overwrites ? { permission_overwrites: d.permission_overwrites.map((o) => Object.fromEntries(Object.entries(o).reverse())) } : {}) });
+  const deliver = () => { for (const [type, d] of waiting.splice(0)) for (const l of listeners) l(type, retold(d)); };
   const listen = (l) => { known = snapshot(); listeners.push(l); };
 
   const travel = async () => { for (let i = Math.floor(pick() * latency); i > 0; i -= 1) await new Promise((r) => setImmediate(r)); };
@@ -620,7 +622,10 @@ export async function cases(check) {
         // Hidden from the bot is out of the list.
         hear("CHANNEL_UPDATE", { id: rooms[2].id, guild_id: discord.G, type: 0, position: 0, parent_id: null, name: "x", flags: 1 << 17 });
         check(!keptChannels(rest, discord.G).some((c) => c.id === rooms[2].id), "live: a channel hidden from the bot leaves the list");
+        await inOrder(rooms.slice(5), (c) => call("set_channel_permissions", { channel: c.id, target: "Staff", deny: ["AddReactions"] }));
         const now = discord.counts.list;
+        await inOrder(rooms.slice(5), (c) => call("set_channel_permissions", { channel: c.id, target: "Helpers", deny: ["AddReactions"] }));
+        check(discord.counts.list === now, `live: nor do permission changes read it (${discord.counts.list - now})`);
         await getChannels(rest, discord.G, "fresh");
         check(discord.counts.list === now + 1, "live: asked for fresh, it is still read");
         ahead += 301_000;

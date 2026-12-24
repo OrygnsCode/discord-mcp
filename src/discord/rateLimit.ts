@@ -1,4 +1,5 @@
 import type { REST } from "@discordjs/rest";
+import { noteHold } from "./actingContext.js";
 
 // Rate-limit observer. The @discordjs/rest client owns the actual queueing
 // and bucket math; this listens to the events it emits so a diagnostics
@@ -36,6 +37,7 @@ export function attachRateLimitObserver(rest: REST): void {
   stats.attached = true;
 
   rest.on("rateLimited", (info) => {
+    noteHold(Number(info.timeToReset ?? info.retryAfter ?? 0));
     stats.rate_limit_hits += 1;
     stats.last_rate_limit = {
       route: info.route,

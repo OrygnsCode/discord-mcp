@@ -30,6 +30,7 @@ import { resolveBotGuild, resolveBotName } from "../discord/botRouting.js";
 import {
   addResultNote,
   getResultNotes,
+  heldFor,
   runWithActingContext,
   setActingBot,
   setServerClient,
@@ -182,6 +183,8 @@ export const reasonParam = z
 // user something first and then call again.
 export type ToolAnswer = CallToolResult | InputRequiredResult;
 
+const SAY_HELD_FROM_S = 5;
+
 export function guarded<A>(
   handler: (args: A) => Promise<ToolAnswer>
 ): (args: A) => Promise<ToolAnswer> {
@@ -197,6 +200,10 @@ export function guarded<A>(
       // (setupNotice.ts). First, since it may wait for Discord and nothing
       // below does.
       await noteSetup(result);
+      // A call that took long because of Discord's limits says so, so that
+      // nobody takes this server, or the bot, for slow or stuck.
+      const held = Math.round(heldFor() / 1000);
+      if (held >= SAY_HELD_FROM_S) addResultNote(`Discord limits how often this can be done, and made this call wait ${held} seconds.`);
       // A newer version, when one is out, is mentioned once per session,
       // on the first result that can carry it.
       const update = pendingUpdateNotice(VERSION);
@@ -621,8 +628,11 @@ export function enterBot(
 
 // From here up a match in resolve.ts is the whole name, not a part of it.
 const SAME_NAME = 80;
-function bareName(name: string): string {
-  return name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+// A name without the emoji and signs around it. Marks stay: in many scripts
+// they are vowels, and two names can differ in them alone. The marks that
+// only shape an emoji go with it.
+export function bareName(name: string): string {
+  return name.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{Mn}\p{Mc}\p{N}]|\p{Variation_Selector}/gu, "");
 }
 
 export async function resolveChannel(

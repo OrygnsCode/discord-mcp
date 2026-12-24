@@ -30,6 +30,8 @@ interface ActingStore {
   // Something the result should say that the tool itself does not know,
   // such as which of two bots in the server was taken and why.
   notes?: string[];
+  // When Discord held this call's requests back, from and until.
+  holds?: Array<[number, number]>;
 }
 
 export interface ServerClient {
@@ -84,6 +86,25 @@ export function addResultNote(note: string): void {
   if (!store) return;
   store.notes = store.notes ?? [];
   if (!store.notes.includes(note)) store.notes.push(note);
+}
+
+// Discord holds a request of this call back for `ms` from now.
+export function noteHold(ms: number, now: number = Date.now()): void {
+  const store = storage.getStore();
+  if (store && ms > 0) (store.holds ??= []).push([now, now + ms]);
+}
+
+// How long this call has waited for Discord's limits: requests held at the
+// same time count once, and one that was given up on counts until then.
+export function heldFor(now: number = Date.now()): number {
+  let total = 0;
+  let reached = 0;
+  for (const [from, until] of [...(storage.getStore()?.holds ?? [])].sort((a, b) => a[0] - b[0])) {
+    const [start, end] = [Math.max(from, reached), Math.min(until, now)];
+    if (end > start) total += end - start;
+    reached = Math.max(reached, end);
+  }
+  return total;
 }
 
 export function getResultNotes(): string[] {

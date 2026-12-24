@@ -156,11 +156,13 @@ export async function getChannels(
   });
 }
 
-// A channel as the list keeps it. A copy: Discord's answer stays the
+// A channel as the list keeps it, its permission settings and their fields
+// in one order wherever they came from. A copy: Discord's answer stays the
 // caller's.
 function tidy(channel: GuildChannelLite): GuildChannelLite {
   if (!channel.permission_overwrites) return channel;
-  return { ...channel, permission_overwrites: [...channel.permission_overwrites].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) };
+  const entries = channel.permission_overwrites.map(({ id, type, allow, deny }) => ({ id, type, allow, deny }));
+  return { ...channel, permission_overwrites: entries.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) };
 }
 
 // Reads on their way to Discord, shared by the calls that need the same
@@ -315,16 +317,14 @@ function withChannels(list: readonly GuildChannelLite[], channels: readonly Guil
   return [...list.map((c) => byId.get(c.id) ?? c), ...[...byId.values()].filter((c) => !known.has(c.id))];
 }
 
-// Whatever order the fields come in, and not counting what a new message or
-// pin changes.
+// Whatever order the fields come in, at every depth (a permission setting
+// told over the live connection has its own in another order than one read),
+// and not counting what a new message or pin changes.
 const BY_MESSAGES = new Set(["last_message_id", "last_pin_timestamp"]);
 function sameChannel(a: GuildChannelLite, b: GuildChannelLite | undefined): boolean {
-  const text = (c: GuildChannelLite) =>
-    JSON.stringify(
-      Object.entries(c)
-        .filter(([k]) => !BY_MESSAGES.has(k))
-        .sort(([x], [y]) => (x < y ? -1 : 1))
-    );
+  const sorted = (_key: string, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v;
+  const text = (c: GuildChannelLite) => JSON.stringify(Object.fromEntries(Object.entries(c).filter(([k]) => !BY_MESSAGES.has(k))), sorted);
   return b !== undefined && text(a) === text(b);
 }
 

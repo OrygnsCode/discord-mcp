@@ -1012,7 +1012,7 @@ export function registerWriteTools(
         guild: guildParam,
         message_id: messageIdParam.describe("The message to delete: its ID or link."),
         reason: z.string().max(400).optional()
-          .describe("Audit log reason."),
+          .describe("Not needed: Discord records no reason for a deleted message."),
         dry_run: dryRunParam,
         confirm_token: confirmTokenParam,
       },

@@ -13400,6 +13400,47 @@ try {
   check(digestMessage({ ...m, poll: { question: { text: "Best snack?" }, answers: [] } }).poll === "Best snack?" && !("poll" in digestMessage({ ...m, content: "hi" })), "messages: a poll reads as its question, not as an empty message");
 }
 
+// --- a name without its decoration ---
+{
+  const { bareName } = await import("../dist/tools/common.js");
+  const same = (a, b) => bareName(a) === bareName(b);
+  check(same("❤️-general", "general") && same("⚔️ War", "war") && same("1️⃣rules", "1rules") && same("┃chat┃", "chat"), "names: emoji and signs around a name do not count");
+  check(!same("की", "का") && !same("ปี", "ป่า") && same("Caf\u00e9", "cafe\u0301"), "names: vowels written as marks do, however an accent is stored");
+}
+
+// --- waiting for Discord's limits, said ---
+{
+  const { noteHold, heldFor, runWithActingContext } = await import("../dist/discord/actingContext.js");
+  const { getRestForToken } = await import("../dist/discord/client.js");
+  const { guarded } = await import("../dist/tools/common.js");
+  const { ok } = await import("../dist/envelope.js");
+  const at = (...holds) => runWithActingContext(() => { for (const [from, ms] of holds) noteHold(ms, from); return heldFor(100_000); });
+  check(at([10_000, 7_000]) === 7_000 && at([10_000, 7_000], [12_000, 7_000]) === 9_000 && at([10_000, 1_000], [20_000, 1_000]) === 2_000, "waits: held at the same time count once, one after the other both");
+  check(at([99_000, 60_000]) === 1_000 && at() === 0, "waits: one given up on counts until then");
+  noteHold(5_000);
+  check(runWithActingContext(() => heldFor()) === 0, "waits: one call's wait is not another's");
+  // As the library tells it, in the call whose request is held.
+  const rest = getRestForToken("unit-held");
+  const real = Date.now;
+  let ahead = 0;
+  Date.now = () => real() + ahead;
+  try {
+    const said = async (ms) => {
+      const r = await guarded(async () => {
+        await Promise.resolve();
+        rest.emit("rateLimited", { route: "/guilds/:id/channels", global: false, timeToReset: ms });
+        ahead += ms;
+        return ok("Done.");
+      })({});
+      return JSON.parse(r.content[0].text).warnings.join(" ");
+    };
+    check(/made this call wait 12 seconds/.test(await said(12_000)), "waits: a call Discord made wait says for how long");
+    check((await said(2_000)) === "", "waits: a short one is not worth saying");
+  } finally {
+    Date.now = real;
+  }
+}
+
 // --- the kept channel list (scripts/channel-list-model.mjs) ---
 {
   const { cases, runMany } = await import("./channel-list-model.mjs");
