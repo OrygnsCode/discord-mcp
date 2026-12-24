@@ -14,7 +14,8 @@ export interface Section {
   lines: string[];
 }
 
-const NAMED = 60;
+// A preview lists every change, however many a raid made.
+const NAMED = 1000;
 const some = (names: string[]) => (names.length > NAMED ? `${names.slice(0, NAMED).join(", ")}, and ${names.length - NAMED} more` : names.join(", "));
 const withNotes = (s: Step, line: string) => (s.notes?.length ? `${line} ${s.notes.join(" ")}` : line);
 // "the role "Mod"" is "Mod" in a list of roles.

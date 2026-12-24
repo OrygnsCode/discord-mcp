@@ -13,12 +13,14 @@ import {
 } from "../discord/preflight.js";
 import { describeRateLimit } from "../discord/client.js";
 import { isImageField } from "../discord/images.js";
+import { emojiSlots, soundSlots, stickerSlots } from "../discord/limits.js";
 import { entryChannelType, itemLabel, type BuildRecord, type ItemKind, type Overwrite, type RecordEntry } from "./records.js";
 import { holdCandidates, stuckFrom, stuckWarning, syncedWith, withSyncedHeld, type OverwriteWrite } from "./categorySync.js";
 import { permissionWriteOrder } from "./writeOrder.js";
 import { KEPT_ITS_CATEGORYS, makeChannel } from "./makeChannel.js";
-import { canonical, EDITABLE_FLAGS, type CopiedAutomodRule } from "../backup/copy.js";
+import { canonical, COMMUNITY_TYPES, EDITABLE_FLAGS, type CopiedAutomodRule } from "../backup/copy.js";
 import { automodOf } from "../backup/read.js";
+import { sameOnboarding, seenByAll } from "../backup/want.js";
 import { applyRoleOrder, automodBody, isDocument, writeDocument, type Documents } from "../backup/write.js";
 
 // Whether the bot can still change a role: strictly below its highest. A
@@ -173,8 +175,23 @@ function norm(v: unknown): unknown {
   return v;
 }
 
-function same(a: unknown, b: unknown): boolean {
-  return canonical(norm(a)) === canonical(norm(b));
+// What Discord leaves out of a channel that has it, and what it means then.
+const LEFT_OUT: Record<string, unknown> = {
+  nsfw: false,
+  rate_limit_per_user: 0,
+  user_limit: 0,
+  flags: 0,
+  default_thread_rate_limit_per_user: 0,
+  default_forum_layout: 0,
+  video_quality_mode: 1,
+};
+
+function same(a: unknown, b: unknown, field?: string): boolean {
+  const plain = (v: unknown) => {
+    const n = norm(v);
+    return field !== undefined && field in LEFT_OUT && n === LEFT_OUT[field] ? null : n;
+  };
+  return canonical(plain(a)) === canonical(plain(b));
 }
 
 const COMMUNITY = "COMMUNITY";
@@ -211,6 +228,23 @@ function label(kind: ItemKind, name: string, channelType?: number): string {
 }
 
 export const isFinished = (e: RecordEntry) => e.undo?.status === "done" || e.undo?.status === "skipped";
+
+// Discord gives onboarding's questions new ids whenever it is written.
+const alike = (kind: ItemKind, a: unknown, b: unknown): boolean =>
+  kind === "onboarding" && a && b ? sameOnboarding(a as Documents["onboarding"], b as Documents["onboarding"]) : canonical(a) === canonical(b);
+
+// How many of each a server can have, where that is known.
+function roomFor(live: UndoLive): { channels: number; roles: number; emoji: number | null; sticker: number | null; sound: number | null } {
+  const [tier, features] = [Number(live.guild?.premium_tier ?? 0), (live.guild?.features as string[] | undefined) ?? []];
+  const known = live.guild?.premium_tier !== undefined;
+  return {
+    channels: 500,
+    roles: 250,
+    emoji: known ? emojiSlots(tier, features) : null,
+    sticker: known ? stickerSlots(tier, features) : null,
+    sound: known ? soundSlots(tier, features) : null,
+  };
+}
 
 export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
   const channelById = new Map(live.channels.map((c) => [c.id, c]));
@@ -356,9 +390,9 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
       } else now = live.documents?.[e.kind];
       if (now === undefined) {
         restores.push({ type: "skip", entry: i, name: e.name, lines: [`${cap(what)} could not be read, so it stays as it is.`] });
-      } else if (canonical(before) === canonical(now)) {
+      } else if (alike(e.kind, before, now)) {
         restores.push({ type: "skip", entry: i, name: e.name, lines: [`${cap(what)} is already as it was.`] });
-      } else if (canonical(after) !== canonical(now)) {
+      } else if (!alike(e.kind, after, now)) {
         restores.push({ type: "skip", entry: i, name: e.name, lines: [`${cap(what)} was changed since, so it stays as it is.`] });
       } else {
         restores.push({ type: "restore", entry: i, kind: e.kind, id: e.id, name: e.name, lines: [`Put ${what} back as it was.`], fields: { [field]: before }, puts: [], deletes: [] });
@@ -399,8 +433,8 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
           lines.push(`Community: ${is ? "on" : "off"} back to ${was ? "on" : "off"}.`);
           continue;
         }
-        if (same(now[field], after)) {
-          if (!same(before, after)) {
+        if (same(now[field], after, field)) {
+          if (!same(before, after, field)) {
             fields[field] = before;
             if (isImageField(e.kind, field) && typeof before === "string" && !before.startsWith("data:")) {
               // Saved before 2.0, or unreadable when the change was made.
@@ -418,7 +452,7 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
                   : `${field}: ${show(field, now[field])} back to ${show(field, before)}.`
             );
           }
-        } else if (!same(now[field], before)) {
+        } else if (!same(now[field], before, field)) {
           lines.push(`${field} stays ${show(field, now[field])}: it was changed since.`);
         }
       }
@@ -608,16 +642,46 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
     });
   });
 
+  // Announcement, stage, and media channels need a Community server, so where
+  // this turns it back on, they come after that.
+  const turnsOn = restores.filter((a) => a.type === "restore" && a.kind === "server" && Array.isArray(a.fields.features) && hasCommunity(a.fields.features) && !hasCommunity(live.guild?.features));
+  const newestFirst = [...restores].reverse();
+  // Together with the settings Discord asks of such a server, which came
+  // off after it and go back before.
+  const serverFirst = turnsOn.length > 0 ? newestFirst.filter((a) => a.type === "restore" && a.kind === "server") : [];
+  const needsIt = (a: UndoAction) => {
+    const e = record.entries[a.entry];
+    return turnsOn.length > 0 && e?.op === "deleted" && e.kind === "channel" && COMMUNITY_TYPES.has(Number(e.snapshot.type));
+  };
+  // What a full server has to lose first for what comes back to fit.
+  const room = roomFor(live);
+  const makes = (list: UndoAction[], kind?: ItemKind) => list.filter((a) => a.type === "recreate" && (!kind || a.kind === kind)).length;
+  const full = (have: number, more: number, most: number | null) => most !== null && more > 0 && have + more > most;
+  const rolesFirst = full(live.roles.length, makes(recreateRoles), room.roles);
+  const channelsFirst = full(live.channels.length, makes(recreateCategories) + makes(recreateChannels), room.channels);
+  const moves = (animated: boolean) => {
+    const back = recreateEmojis.filter((a) => {
+      const e = record.entries[a.entry];
+      return a.type === "recreate" && e?.op === "deleted" && e.kind === "emoji" && Boolean(e.animated) === animated;
+    }).length;
+    return full((live.emojis ?? []).filter((x) => Boolean((x as { animated?: boolean }).animated) === animated).length, back, room.emoji);
+  };
+  const emojisFirst =
+    moves(false) || moves(true) || full((live.stickers ?? []).length, makes(recreateEmojis, "sticker"), room.sticker) || full((live.sounds ?? []).length, makes(recreateEmojis, "sound"), room.sound);
   return [
+    ...(rolesFirst ? deleteRoles : []),
     ...recreateRoles,
+    ...(channelsFirst ? [...deleteChannels, ...deleteCategories] : []),
     ...recreateCategories,
-    ...recreateChannels,
+    ...recreateChannels.filter((a) => !needsIt(a)),
+    ...serverFirst,
+    ...recreateChannels.filter(needsIt),
+    ...(emojisFirst ? deleteEmojis : []),
     ...recreateEmojis,
-    ...restores.reverse(),
-    ...deleteEmojis,
-    ...deleteChannels,
-    ...deleteCategories,
-    ...deleteRoles,
+    ...newestFirst.filter((a) => !serverFirst.includes(a)),
+    ...(emojisFirst ? [] : deleteEmojis),
+    ...(channelsFirst ? [] : [...deleteChannels, ...deleteCategories]),
+    ...(rolesFirst ? [] : deleteRoles),
   ];
 }
 
@@ -741,6 +805,105 @@ export async function executeUndo(
     const at = order.reduce((last, x, i) => (under.has(x) ? i + 1 : last), 0);
     const put = await applyRoleOrder(rest, guildId, live.roles, live.botRoles ?? [], [...order.slice(0, at), id, ...order.slice(at)], reason);
     if (put?.roles) live.roles = put.roles;
+  };
+  // Whether a channel something names is still there. An administrator sees
+  // every channel; for any other bot one that is not in the list may be out
+  // of its sight.
+  const looked = new Map<string, Promise<boolean>>();
+  const channelThere = (id: string): Promise<boolean> => {
+    if (existingChannels.has(id)) return Promise.resolve(true);
+    if (!live.botRoles || computeGuildPermissions(live.botRoles, guildId, live.roles) === ALL_PERMISSIONS) return Promise.resolve(false);
+    const asked = looked.get(id) ?? rest.get(Routes.channel(id)).then(() => true, (err: { status?: number }) => err.status !== 404);
+    looked.set(id, asked);
+    return asked;
+  };
+  const emojiThere = (id: string) => {
+    const inGuild = live.guild?.emojis as Array<{ id: string }> | undefined;
+    if (!live.emojis && !inGuild) return true;
+    return [...(live.emojis ?? []), ...(inGuild ?? [])].some((x) => x.id === id);
+  };
+  // What a setting named may be gone by now, and Discord refuses the whole
+  // change over one id it does not know.
+  const withoutGone = async (kind: ItemKind, value: Record<string, unknown>): Promise<{ value: Record<string, unknown>; gone: string[] }> => {
+    let n = 0;
+    const v = structuredClone(value);
+    const channelsOf = async (list: unknown) => {
+      const kept: string[] = [];
+      for (const id of (list as string[] | undefined) ?? []) if (await channelThere(id)) kept.push(id);
+      n += ((list as string[] | undefined) ?? []).length - kept.length;
+      return kept;
+    };
+    const rolesOf = (list: unknown) => {
+      const kept = ((list as string[] | undefined) ?? []).filter((id) => existingRoles.has(id));
+      n += ((list as string[] | undefined) ?? []).length - kept.length;
+      return kept;
+    };
+    const emojiOf = (o: Record<string, unknown>) => {
+      if (typeof o.emoji_id !== "string" || emojiThere(o.emoji_id)) return;
+      Object.assign(o, { emoji_id: null, emoji_name: null });
+      n += 1;
+    };
+    if (kind === "automod") {
+      if (v.exempt_channels) v.exempt_channels = await channelsOf(v.exempt_channels);
+      if (v.exempt_roles) v.exempt_roles = rolesOf(v.exempt_roles);
+      if (Array.isArray(v.actions)) {
+        const kept = [];
+        for (const a of v.actions as Array<{ metadata?: { channel_id?: string } }>) {
+          if (typeof a.metadata?.channel_id !== "string" || (await channelThere(a.metadata.channel_id))) kept.push(a);
+          else n += 1;
+        }
+        // A rule that did nothing else would do nothing at all.
+        if (kept.length > 0) v.actions = kept;
+        else delete v.actions;
+      }
+    } else if (kind === "emoji" && Array.isArray(v.roles) && v.roles.length > 0) {
+      v.roles = rolesOf(v.roles);
+      // Limited to nobody means open to everyone.
+      if ((v.roles as string[]).length === 0) delete v.roles;
+    } else if (kind === "sound") emojiOf(v);
+    else if (kind === "widget") {
+      if (typeof v.channel_id === "string" && !(await channelThere(v.channel_id))) {
+        v.channel_id = null;
+        n += 1;
+      }
+    } else if (kind === "welcome_screen") {
+      const kept = [];
+      for (const c of (v.welcome_channels as Array<Record<string, unknown>> | undefined) ?? []) {
+        if (await channelThere(String(c.channel_id))) {
+          emojiOf(c);
+          kept.push(c);
+        } else n += 1;
+      }
+      v.welcome_channels = kept;
+    } else if (kind === "onboarding") {
+      // One that not everyone sees is no default channel to Discord.
+      const base = BigInt(live.roles.find((r) => r.id === guildId)?.permissions ?? 0);
+      const open = ((v.default_channel_ids as string[] | undefined) ?? []).filter((id) => {
+        const list = existingChannels.get(id)?.permission_overwrites;
+        return list !== undefined && seenByAll(guildId, base, list);
+      });
+      n += ((v.default_channel_ids as string[] | undefined) ?? []).length - open.length;
+      v.default_channel_ids = open;
+      const prompts = [];
+      for (const p of (v.prompts as Array<{ options: Array<Record<string, unknown>> }> | undefined) ?? []) {
+        const options = [];
+        for (const o of p.options) {
+          Object.assign(o, { role_ids: rolesOf(o.role_ids), channel_ids: await channelsOf(o.channel_ids) });
+          emojiOf(o);
+          if ((o.role_ids as string[]).length + (o.channel_ids as string[]).length > 0) options.push(o);
+        }
+        if (options.length > 0) prompts.push({ ...p, options });
+      }
+      v.prompts = prompts;
+    } else if (kind === "channel") {
+      for (const t of Array.isArray(v.available_tags) ? (v.available_tags as Array<Record<string, unknown>>) : []) emojiOf(t);
+      const r = v.default_reaction_emoji as Record<string, unknown> | null | undefined;
+      if (r && typeof r.emoji_id === "string" && !emojiThere(r.emoji_id)) {
+        v.default_reaction_emoji = null;
+        n += 1;
+      }
+    }
+    return { value: v, gone: n > 0 ? [`${n} thing(s) it named are gone${kind === "onboarding" ? ", or not open to everyone," : ""} and are left out.`] : [] };
   };
   // Writes overwrites on a channel; on a category, with the channels synced
   // with it held, so they do not change along with it.
@@ -912,11 +1075,12 @@ export async function executeUndo(
         live.sounds = [...(live.sounds ?? []), { id: created.sound_id, name: created.name ?? e.name }];
         finish(action.entry, "done", e.name, [`Recreated ${label("sound", e.name)} (${created.sound_id}).`], created.sound_id);
       } else if (action.type === "recreate" && e.op === "deleted" && e.kind === "automod") {
-        const rule = forwardIn(e.snapshot, mapId) as unknown as CopiedAutomodRule;
+        const { value, gone } = await withoutGone("automod", forwardIn(e.snapshot, mapId) as Record<string, unknown>);
+        const rule = value as unknown as CopiedAutomodRule;
         const made = automodOf((await rest.post(Routes.guildAutoModerationRules(guildId), { body: automodBody(rule, true), reason })) as Record<string, unknown>);
         setAlias(e.id, made.id);
         live.automod = [...(live.automod ?? []), { ...rule, id: made.id }];
-        finish(action.entry, "done", e.name, [`Made ${label("automod", e.name)} again (${made.id}).`], made.id);
+        finish(action.entry, "done", e.name, [`Made ${label("automod", e.name)} again (${made.id}).`, ...gone], made.id);
       } else if (action.type === "recreate" && e.op === "deleted" && (e.kind === "channel" || e.kind === "category")) {
         const s = e.snapshot;
         const body: Record<string, unknown> = {};
@@ -1002,19 +1166,26 @@ export async function executeUndo(
         finish(action.entry, "done", action.name, action.lines);
       } else if (action.type === "restore" && isDocument(action.kind)) {
         const kind = action.kind;
-        const doc = forwardIn(action.fields.document, mapId) as Documents[typeof kind];
-        const saved = await writeDocument(rest, guildId, kind, doc, live.documents![kind]!, reason);
+        const { value: doc, gone } = await withoutGone(kind, forwardIn(action.fields.document, mapId) as Record<string, unknown>);
+        const put = (value: unknown) => writeDocument(rest, guildId, kind, value as Documents[typeof kind], live.documents![kind]!, reason);
+        const saved = await put(doc).catch((err: { status?: number; message?: string }) => {
+          // Discord turns onboarding on only for a server that meets its
+          // rules. The questions still go back.
+          if (kind !== "onboarding" || err.status !== 400 || doc.enabled !== true) throw err;
+          gone.push(`It stays off: ${err.message}`);
+          return put({ ...doc, enabled: false });
+        });
         live.documents = { ...live.documents, [kind]: saved };
-        finish(action.entry, "done", action.name, action.lines);
+        finish(action.entry, "done", action.name, [...action.lines, ...gone]);
       } else if (action.type === "restore" && isListed(action.kind)) {
-        const body = forwardIn(action.fields, mapId) as Record<string, unknown>;
-        await rest.patch(LISTED_ROUTES[action.kind](guildId, action.id), { body, reason });
+        const { value: body, gone } = await withoutGone(action.kind, forwardIn(action.fields, mapId) as Record<string, unknown>);
+        if (Object.keys(body).length > 0) await rest.patch(LISTED_ROUTES[action.kind](guildId, action.id), { body, reason });
         const changed = <T extends { id: string }>(list: T[] | undefined) => (list ?? []).map((x) => (x.id === action.id ? { ...x, ...body } : x));
         if (action.kind === "emoji") live.emojis = changed(live.emojis);
         else if (action.kind === "sticker") live.stickers = changed(live.stickers);
         else if (action.kind === "sound") live.sounds = changed(live.sounds);
         else live.automod = changed(live.automod);
-        finish(action.entry, "done", action.name, action.lines.slice(1));
+        finish(action.entry, "done", action.name, [...action.lines.slice(1), ...gone]);
       } else if (action.type === "unban") {
         try {
           await rest.delete(Routes.guildBan(guildId, action.member), { reason });
@@ -1041,8 +1212,15 @@ export async function executeUndo(
         }
         if (Object.keys(fields).length > 0) {
           if (action.kind === "server") {
-            for (const k of ["afk_channel_id", "system_channel_id", "rules_channel_id", "public_updates_channel_id"]) {
-              if (typeof fields[k] === "string") fields[k] = mapId(fields[k] as string);
+            for (const k of Object.keys(SETTING_NAMES)) {
+              if (typeof fields[k] !== "string") continue;
+              const at = mapId(fields[k] as string);
+              if (await channelThere(at)) fields[k] = at;
+              else {
+                delete fields[k];
+                lines = lines.filter((l) => !l.startsWith(`${k}:`));
+                instead.push(`The channel that was its ${SETTING_NAMES[k]} is gone, so that stays as it is.`);
+              }
             }
             await rest.patch(Routes.guild(guildId), { body: fields, reason });
             if (live.guild) live.guild = { ...live.guild, ...fields };
@@ -1060,7 +1238,9 @@ export async function executeUndo(
             // the bot (seen live 2026-12-09: the reorder went through, and
             // putting it back was refused). Discord changes one channel's
             // category per request, so each goes alone.
-            const { position, parent_id, ...settings } = fields;
+            const { value: usable, gone } = await withoutGone("channel", fields);
+            instead.push(...gone);
+            const { position, parent_id, ...settings } = usable;
             const place = {
               ...(typeof position === "number" ? { position } : {}),
               ...(parent_id !== undefined ? { parent_id } : {}),
@@ -1162,7 +1342,10 @@ export async function executeUndo(
           if (code !== 10003 && code !== 10011 && code !== 10014 && code !== 10060 && code !== 10097 && !(action.kind === "automod" && status === 404)) throw err;
         }
         if (action.kind === "role") dropRole(action.id);
-        else if (action.kind === "emoji") live.emojis = (live.emojis ?? []).filter((x) => x.id !== action.id);
+        else if (action.kind === "emoji") {
+          live.emojis = (live.emojis ?? []).filter((x) => x.id !== action.id);
+          if (Array.isArray(live.guild?.emojis)) live.guild = { ...live.guild, emojis: (live.guild.emojis as Array<{ id: string }>).filter((x) => x.id !== action.id) };
+        }
         else if (action.kind === "sticker") live.stickers = (live.stickers ?? []).filter((x) => x.id !== action.id);
         else if (action.kind === "sound") live.sounds = (live.sounds ?? []).filter((x) => x.id !== action.id);
         else if (action.kind === "automod") live.automod = (live.automod ?? []).filter((x) => x.id !== action.id);

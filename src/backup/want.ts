@@ -294,16 +294,11 @@ export function sameField(field: string, wanted: unknown, now: unknown): boolean
 
 // --- what points at channels, roles, and emoji ---
 
-// A reference as it is now: through the map, or, for one the copy never
-// had in its own lists (a channel hidden from the bot), as it was if the
-// server still uses it.
-function through(ids: readonly string[], map: (id: string) => string | undefined, listed: (id: string) => boolean, inUse: ReadonlySet<string>): string[] {
-  const out = ids.flatMap((id) => {
-    const live = map(id);
-    if (live) return [live];
-    return !listed(id) && inUse.has(id) ? [id] : [];
-  });
-  return [...new Set(out)].sort();
+// References as they are now. One to something that is gone is dropped: a
+// server can go on naming it, but Discord refuses it in anything new, and
+// with it the whole rule or list.
+function through(ids: readonly string[], map: (id: string) => string | undefined): string[] {
+  return [...new Set(ids.flatMap((id) => map(id) ?? []))].sort();
 }
 
 export interface Listed {
@@ -311,13 +306,23 @@ export interface Listed {
   channel(id: string): boolean;
 }
 
-export function wantedOnboarding(copy: CopiedOnboarding, now: CopiedOnboarding, ids: Ids, listed: Listed): { doc: CopiedOnboarding; notes: string[] } {
-  const inUse = new Set([...now.default_channel_ids, ...now.prompts.flatMap((p) => p.options.flatMap((o) => [...o.channel_ids, ...o.role_ids]))]);
+// Whether everyone sees a channel: what @everyone may do in the server, then
+// the channel's own word on it.
+export function seenByAll(everyone: string, base: bigint, list: readonly { id: string; allow: string; deny: string }[]): boolean {
+  if ((base & P.Administrator) !== 0n) return true;
+  const own = list.find((o) => o.id === everyone);
+  return (((base & ~BigInt(own?.deny ?? 0)) | BigInt(own?.allow ?? 0)) & P.ViewChannel) !== 0n;
+}
+
+const LEAST_DEFAULTS = 7;
+// `open` says whether everyone will see a channel. Discord takes no other as
+// a default channel, and refuses all of onboarding over one.
+export function wantedOnboarding(copy: CopiedOnboarding, ids: Ids, open: (liveId: string) => boolean = () => true): { doc: CopiedOnboarding; notes: string[] } {
   const notes: string[] = [];
   const prompts = copy.prompts.flatMap((p) => {
     const options = p.options.flatMap((o) => {
-      const role_ids = through(o.role_ids, ids.role, listed.role, inUse);
-      const channel_ids = through(o.channel_ids, ids.channel, listed.channel, inUse);
+      const role_ids = through(o.role_ids, ids.role);
+      const channel_ids = through(o.channel_ids, ids.channel);
       if (role_ids.length + channel_ids.length === 0) {
         notes.push(`The answer ${JSON.stringify(o.title)} is left out: the roles and channels it gave are gone.`);
         return [];
@@ -328,8 +333,15 @@ export function wantedOnboarding(copy: CopiedOnboarding, now: CopiedOnboarding, 
     });
     return options.length > 0 ? [{ ...p, options }] : [];
   });
+  const shown = through(copy.default_channel_ids, ids.channel);
+  const defaults = shown.filter(open);
+  const closed = shown.length - defaults.length;
+  if (closed > 0) notes.push(`${closed} of its default channels ${closed === 1 ? "is" : "are"} left out: not everyone sees ${closed === 1 ? "it" : "them"}, and Discord takes no other.`);
+  // Where only the default channels count, too few keep it from going on.
+  const few = copy.enabled && copy.mode === 0 && copy.default_channel_ids.length >= LEAST_DEFAULTS && defaults.length < LEAST_DEFAULTS;
+  if (few) notes.push(`It stays off: Discord turns it on only with at least ${LEAST_DEFAULTS} default channels.`);
   return {
-    doc: { ...copy, default_channel_ids: through(copy.default_channel_ids, ids.channel, listed.channel, inUse), prompts },
+    doc: { ...copy, enabled: copy.enabled && !few, default_channel_ids: defaults, prompts },
     notes,
   };
 }
@@ -367,11 +379,10 @@ export function onboardingBody(doc: CopiedOnboarding, now: CopiedOnboarding): Fi
   };
 }
 
-export function wantedWelcome(copy: CopiedWelcome, now: CopiedWelcome, ids: Ids, listed: Listed): { doc: CopiedWelcome; notes: string[] } {
-  const inUse = new Set(now.welcome_channels.map((c) => c.channel_id));
+export function wantedWelcome(copy: CopiedWelcome, ids: Ids): { doc: CopiedWelcome; notes: string[] } {
   let gone = 0;
   const welcome_channels = copy.welcome_channels.flatMap((c) => {
-    const [channel_id] = through([c.channel_id], ids.channel, listed.channel, inUse);
+    const [channel_id] = through([c.channel_id], ids.channel);
     if (!channel_id) {
       gone += 1;
       return [];
@@ -385,13 +396,12 @@ export function wantedWelcome(copy: CopiedWelcome, now: CopiedWelcome, ids: Ids,
   };
 }
 
-export function wantedAutomod(copy: CopiedAutomodRule, now: CopiedAutomodRule | undefined, ids: Ids, listed: Listed): { rule: CopiedAutomodRule; notes: string[] } {
-  const inUse = new Set([...(now?.exempt_channels ?? []), ...(now?.exempt_roles ?? []), ...(now?.actions ?? []).map((a) => String(a.metadata?.channel_id ?? ""))]);
+export function wantedAutomod(copy: CopiedAutomodRule, ids: Ids): { rule: CopiedAutomodRule; notes: string[] } {
   const notes: string[] = [];
   const actions = copy.actions.flatMap((a) => {
     const at = a.metadata?.channel_id;
     if (typeof at !== "string") return [a];
-    const [channel_id] = through([at], ids.channel, listed.channel, inUse);
+    const [channel_id] = through([at], ids.channel);
     if (channel_id) return [{ ...a, metadata: { ...a.metadata, channel_id } }];
     notes.push("Its alerts are left out: the channel they went to is gone.");
     return [];
@@ -400,8 +410,8 @@ export function wantedAutomod(copy: CopiedAutomodRule, now: CopiedAutomodRule | 
     rule: {
       ...copy,
       actions,
-      exempt_roles: through(copy.exempt_roles, ids.role, listed.role, inUse),
-      exempt_channels: through(copy.exempt_channels, ids.channel, listed.channel, inUse),
+      exempt_roles: through(copy.exempt_roles, ids.role),
+      exempt_channels: through(copy.exempt_channels, ids.channel),
     },
     notes,
   };

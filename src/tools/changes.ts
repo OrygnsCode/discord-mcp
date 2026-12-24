@@ -31,7 +31,7 @@ import {
 import { highestRole } from "../discord/preflight.js";
 import { emojiOf, soundOf, stickerOf } from "../backup/read.js";
 import { canonical } from "../backup/copy.js";
-import { FolderTrouble, freeLock, keepLock, RUN_STALE_MS, takeLock } from "../backup/store.js";
+import { FolderTrouble, freeLock, holdLock, RUN_STALE_MS, takeLock } from "../backup/store.js";
 import { DOCUMENTS, readAutomod, readDocument, type DocumentKind, type Documents } from "../backup/write.js";
 import { gatewayKeepsCacheFresh } from "../discord/gateway.js";
 import { gateDestructive } from "../safety.js";
@@ -451,9 +451,11 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
       let busy: string | null = null;
       // A restore under way goes on making things while this takes them away.
       let locked = false;
+      let keeping: NodeJS.Timeout | undefined;
       try {
         locked = takeLock(guildId, "restore", RUN_STALE_MS);
         if (!locked) return fail("A restore or another undo of this server is running, so this call changed nothing. Wait for it to finish, then call undo_change again for a fresh preview.", { error_kind: "busy" });
+        keeping = holdLock(guildId, "restore");
       } catch (err) {
         // Where no such lock can be kept, there is no restore either.
         if (!(err instanceof FolderTrouble)) throw err;
@@ -481,11 +483,7 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
             }
             record = current;
             const actions = planUndo(record, live).filter((a) => !selected || selected.has(a.entry));
-            const progress = (r: BuildRecord) => {
-              if (locked) keepLock(guildId, "restore");
-              writeRecord(r);
-            };
-            results = await executeUndo(rest, guildId, record, actions, live, progress, (oldId, newId) =>
+            results = await executeUndo(rest, guildId, record, actions, live, writeRecord, (oldId, newId) =>
               saveAlias(guildId, oldId, newId)
             );
           } finally {
@@ -509,6 +507,7 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
           }
         }
       } finally {
+        clearInterval(keeping);
         if (locked) freeLock(guildId, "restore");
         invalidateGuildCaches(guildId);
       }

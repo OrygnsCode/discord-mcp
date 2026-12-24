@@ -506,6 +506,7 @@ export function fakeServer({ pick = Math.random, admin = true, name = "Garden" }
       // One Discord shows by itself on a Community server that has none.
       if (method === "GET") return mixed([...copyOf(s.automod), ...(s.isCommunity() && !s.automod.some((r) => r.trigger_type === 5) ? [{ id: "1030554520465440818", guild_id: G, creator_id: "1008776202191634432", name: "Block Mention Spam", event_type: 1, trigger_type: 5, trigger_metadata: { mention_total_limit: 20 }, actions: [{ type: 1, metadata: {} }], enabled: true, exempt_roles: [], exempt_channels: [] }] : [])]);
       checkRule(body);
+      if (body.trigger_type === 1 && s.automod.filter((r) => r.trigger_type === 1).length >= 6) no(400, 50035, "trigger_type: Maximum number of rules of this type reached");
       if (body.trigger_type !== 1 && s.automod.some((r) => r.trigger_type === body.trigger_type)) no(400, 50035, "trigger_type: Maximum number of rules of this type reached");
       return copyOf(s.addRule(copyOf(body)));
     }
@@ -1664,7 +1665,7 @@ export async function cases(check) {
         await raw("backup_server", { label: "ok" });
         off(s);
         const r = await call("restore_backup", { backup: "ok" });
-        check(!r.isError && !r.data.not_done && s.isCommunity() && s.guild.explicit_content_filter === 2 && s.onboarding.enabled, `restore: Community comes back on with all that goes with it (${r.summary})`);
+        check(!r.isError && !r.data.not_done && s.isCommunity() && s.guild.explicit_content_filter === 2 && s.onboarding.enabled, `restore: Community comes back on with all that goes with it (${r.summary} ${text(r.data.not_done)})`);
         const u = await call("undo_change", { change_id: r.data.change_id });
         check(u.warnings.length === 0 && !s.isCommunity() && s.guild.verification_level === 0 && s.guild.explicit_content_filter === 0, `undo: and goes off again, with the settings only a server without it may have (${u.warnings})`);
         // Only the channels, on a server that is no Community any more.

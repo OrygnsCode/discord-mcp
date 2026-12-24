@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { dataDir } from "../home.js";
+import { writeWhole } from "../fsRetry.js";
 
 // Change records: what each change did, kept so it can be undone. A build
 // is one change; so is a single create_channel, update_role, permission
@@ -228,7 +229,7 @@ export function isValidBuildId(id: string): boolean {
 export function saveRecord(record: Omit<BuildRecord, "buildId"> & { buildId?: string }): BuildRecord {
   const full: BuildRecord = { ...record, buildId: record.buildId ?? randomBytes(8).toString("hex") };
   mkdirSync(serverDir(full.guildId), { recursive: true });
-  writeFileSync(fileFor(full.guildId, full.buildId), JSON.stringify(full, null, 2) + "\n");
+  writeWhole(fileFor(full.guildId, full.buildId), JSON.stringify(full, null, 2) + "\n");
   prune(full.guildId);
   return full;
 }
@@ -315,11 +316,13 @@ export function saveAlias(guildId: string, oldId: string, newId: string): void {
   mkdirSync(serverDir(guildId), { recursive: true });
   const all = loadAliases(guildId);
   all[oldId] = newId;
-  writeFileSync(aliasFile(guildId), JSON.stringify(all, null, 2) + "\n");
+  // Whole or not at all: emptied, it would make every item an earlier undo or
+  // restore brought back a stranger.
+  writeWhole(aliasFile(guildId), JSON.stringify(all, null, 2) + "\n");
 }
 
 export function writeRecord(record: BuildRecord): void {
-  writeFileSync(fileFor(record.guildId, record.buildId), JSON.stringify(record, null, 2) + "\n");
+  writeWhole(fileFor(record.guildId, record.buildId), JSON.stringify(record, null, 2) + "\n");
 }
 
 // The roles below one, low to high, for its record when it is deleted.

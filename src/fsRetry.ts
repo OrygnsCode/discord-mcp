@@ -1,4 +1,5 @@
-import { chmodSync, closeSync, existsSync, ftruncateSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, existsSync, ftruncateSync, openSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 
 // Saving files on Windows. A file an antivirus scanner, search indexer, or
 // sync client has open is turned away for a moment with EBUSY, EPERM, or
@@ -81,4 +82,31 @@ export function removeFile(path: string, deps: RetryDeps = realDeps): void {
       rmSync(path, { force: true });
     }
   }, deps);
+}
+
+// Writes a file whole or not at all, and readable by this account alone: into
+// a temporary file first, then in place of the old one. A disk that is full
+// leaves the old one as it was.
+export function writeWhole(path: string, data: Buffer | string): void {
+  const temp = `${path}.${process.pid}-${randomBytes(3).toString("hex")}.tmp`;
+  try {
+    whileHeld(() => writeFileSync(temp, data, { mode: 0o600 }));
+    whileHeld(() => {
+      try {
+        renameSync(temp, path);
+      } catch (err) {
+        // Windows does not replace a file marked read-only.
+        if (process.platform !== "win32" || !existsSync(path)) throw err;
+        chmodSync(path, 0o666);
+        renameSync(temp, path);
+      }
+    });
+  } catch (err) {
+    try {
+      unlinkSync(temp);
+    } catch {
+      // Swept later with the other leftovers.
+    }
+    throw err;
+  }
 }

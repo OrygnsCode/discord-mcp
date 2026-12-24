@@ -8,7 +8,7 @@ import {
   backupSettings,
   fileKeeper,
   freeLock,
-  keepLock,
+  holdLock,
   listBackups,
   saveBackup,
   saveBackupSettings,
@@ -97,7 +97,6 @@ const dayOf = (at: Date) => `${at.getFullYear()}-${at.getMonth() + 1}-${at.getDa
 // A copy that has not moved for this long is taken to be over; one under way
 // says so every few seconds.
 const LOCK_STALE_MS = 2 * 60_000;
-const LOCK_KEPT_EVERY_MS = 10_000;
 // After a failure, not again for this long.
 const AFTER_TROUBLE_MS = 60 * 60_000;
 // How long a call waits for a copy another process is making.
@@ -159,8 +158,7 @@ async function makeDaily(rest: REST, guildId: string): Promise<Backup | undefine
       if (Date.now() > until) return undefined;
       await new Promise((resolve) => setTimeout(resolve, LOOK_EVERY_MS));
     }
-    keeping = setInterval(() => keepLock(guildId, "daily"), LOCK_KEPT_EVERY_MS);
-    keeping.unref();
+    keeping = holdLock(guildId, "daily");
     // Another copy of this server may have made it a moment ago.
     if (!dailyDue(guildId)) return undefined;
     const backup = await makeBackup(rest, guildId, { kind: "daily" });

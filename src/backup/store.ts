@@ -1,9 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   existsSync,
-  linkSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -18,7 +16,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { dataDir } from "../home.js";
-import { whileHeld } from "../fsRetry.js";
+import { whileHeld, writeWhole } from "../fsRetry.js";
 import { sniffType, toDataUri } from "../discord/images.js";
 import { contentKey, type FileKeeper } from "./read.js";
 import type { Part, ServerCopy } from "./copy.js";
@@ -78,32 +76,6 @@ function fileFor(guildId: string, id: string): string {
   return join(serverDir(guildId), `${id}.json.gz`);
 }
 
-// Whole or not at all, and readable by this account alone: a copy can hold
-// who was banned and why.
-function writeWhole(path: string, data: Buffer | string): void {
-  const temp = `${path}.${process.pid}-${randomBytes(3).toString("hex")}.tmp`;
-  try {
-    whileHeld(() => writeFileSync(temp, data, { mode: 0o600 }));
-    whileHeld(() => {
-      try {
-        renameSync(temp, path);
-      } catch (err) {
-        // Windows does not replace a file marked read-only.
-        if (process.platform !== "win32" || !existsSync(path)) throw err;
-        chmodSync(path, 0o666);
-        renameSync(temp, path);
-      }
-    });
-  } catch (err) {
-    try {
-      unlinkSync(temp);
-    } catch {
-      // Swept later with the other leftovers.
-    }
-    throw err;
-  }
-}
-
 function newId(at: Date): string {
   const stamp = at.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
   return `${stamp}-${randomBytes(2).toString("hex")}`;
@@ -146,15 +118,21 @@ export function saveBackup(guildId: string, copy: ServerCopy, about: { kind: Bac
 // One file: the backup in it, or why there is none. One of another format
 // (made by a later version), or with something missing, is not taken for a
 // backup, and not for nothing either.
-function load(guildId: string, id: string): Backup | "gone" | "unreadable" {
-  let text: string;
+function load(guildId: string, id: string): Backup | "gone" | "unreadable" | "damaged" {
+  let raw: Buffer;
   try {
-    text = gunzipSync(readFileSync(fileFor(guildId, id))).toString("utf8");
+    raw = readFileSync(fileFor(guildId, id));
   } catch (err) {
     return (err as { code?: string }).code === "ENOENT" ? "gone" : "unreadable";
   }
+  let b: Backup;
   try {
-    const b = JSON.parse(text) as Backup;
+    b = JSON.parse(gunzipSync(raw).toString("utf8")) as Backup;
+  } catch {
+    // Nothing can be got out of it any more, its pictures' names included.
+    return "damaged";
+  }
+  try {
     const c = b.copy;
     const whole =
       // A file put in the wrong folder by hand must not be restored here.
@@ -169,21 +147,23 @@ function load(guildId: string, id: string): Backup | "gone" | "unreadable" {
 }
 
 // Newest first. A file that cannot be read is left where it is and out of
-// the list; `unreadable` says how many there are.
-export function readBackups(guildId: string): { backups: Backup[]; unreadable: number } {
+// the list, counted: one that may be readable another time, or by a later
+// version, apart from one that never will be.
+export function readBackups(guildId: string): { backups: Backup[]; unreadable: number; damaged: number } {
   const dir = serverDir(guildId);
   const backups: Backup[] = [];
-  let unreadable = 0;
-  if (!existsSync(dir)) return { backups, unreadable };
+  let [unreadable, damaged] = [0, 0];
+  if (!existsSync(dir)) return { backups, unreadable, damaged };
   for (const file of readdirSync(dir)) {
     const id = /^(.+)\.json\.gz$/.exec(file)?.[1];
     if (!id || !ID_PATTERN.test(id)) continue;
     const backup = load(guildId, id);
     if (backup === "unreadable") unreadable += 1;
+    else if (backup === "damaged") damaged += 1;
     else if (backup !== "gone") backups.push(backup);
   }
   backups.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : a.id < b.id ? 1 : -1));
-  return { backups, unreadable };
+  return { backups, unreadable, damaged };
 }
 
 export function listBackups(guildId: string): Backup[] {
@@ -287,7 +267,7 @@ function filePath(guildId: string, sha: string): string {
   return join(filesDir(guildId), sha);
 }
 
-const hashOf = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+export const hashOf = (data: Buffer): string => createHash("sha256").update(data).digest("hex");
 
 // Files found to be what their name says, by their size and time then. One
 // that was cut short or changed is as good as gone, and that has to come
@@ -507,6 +487,7 @@ interface Lock {
   host: string;
 }
 const mine = new Map<string, string>();
+const CLEARING_MS = 30_000;
 
 // The folder the backups are in cannot be written: nobody else's doing, and
 // waiting does not help.
@@ -595,33 +576,27 @@ export function takeLock(guildId: string, name: LockName, stale: number): boolea
   const seen = readLock(path);
   if (seen === undefined) return makeLock(path);
   if (!nobodys(path, seen, stale)) return false;
-  // Two that find the same dead lock must not both get it, so it is moved
-  // aside and looked at again: whoever moved the dead one goes on, and one
-  // that moved a living lock puts it back.
-  const aside = `${path}.${process.pid}-${randomBytes(3).toString("hex")}.tmp`;
+  // Several that find the same dead lock must not both get it: clearing it
+  // away has a lock of its own, and inside it the lock is looked at again.
+  const clearing = `${path}.clearing`;
   try {
-    renameSync(path, aside);
+    // Held for a moment only, so an old one was left by a crash.
+    if (Date.now() - statSync(clearing).mtimeMs > CLEARING_MS) remove(clearing);
+  } catch {
+    // There is none.
+  }
+  try {
+    closeSync(openSync(clearing, "wx", 0o600));
   } catch {
     return false;
   }
-  const moved = readLock(aside);
-  if (moved !== seen) {
-    try {
-      linkSync(aside, path);
-    } catch {
-      if (!existsSync(path)) {
-        try {
-          renameSync(aside, path);
-        } catch {
-          // Its owner makes sure of it at its next step.
-        }
-      }
-    }
-    remove(aside);
-    return false;
+  try {
+    if (readLock(path) !== seen) return false;
+    remove(path);
+    return makeLock(path);
+  } finally {
+    remove(clearing);
   }
-  remove(aside);
-  return makeLock(path);
 }
 
 const isMine = (path: string): boolean => {
@@ -639,6 +614,15 @@ export function keepLock(guildId: string, name: LockName): void {
   } catch {
     // The run goes on; at worst another may start after it looks dead.
   }
+}
+
+// Says so every so often for as long as the process is there, however long
+// one step takes. The answer ends it (clearInterval).
+const KEPT_EVERY_MS = 20_000;
+export function holdLock(guildId: string, name: LockName): NodeJS.Timeout {
+  const timer = setInterval(() => keepLock(guildId, name), KEPT_EVERY_MS);
+  timer.unref();
+  return timer;
 }
 
 export function freeLock(guildId: string, name: LockName): void {
@@ -664,8 +648,10 @@ export interface RestoreRun {
   // something to be made or done, or which differences for a change.
   agreed: Record<string, true | string[]>;
   // The roles that only had the name of one in the backup at that time, by
-  // their ids there. Another one since is nobody's yes.
+  // the ids of both. Another one since is nobody's yes.
   standins?: string[];
+  // How many members had each role that mattered.
+  counts?: Record<string, number>;
   // What was left of that when the run ended, as a digest. None for a run
   // that was cut off.
   left?: string;

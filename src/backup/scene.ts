@@ -5,7 +5,8 @@ import { loadAliases } from "../builder/records.js";
 import type { Part, ServerCopy } from "./copy.js";
 import { pairUp, type PlanInput } from "./plan.js";
 import { readServer, type ReadResult } from "./read.js";
-import { fileKeeper, hasFile } from "./store.js";
+import { captureEmoji, captureSound, captureSticker } from "../discord/images.js";
+import { fileKeeper, hasFile, hashOf as shaOf } from "./store.js";
 
 // Everything a plan needs to know about the server as it is this moment.
 
@@ -25,6 +26,28 @@ async function each<T>(items: readonly T[], work: (item: T) => Promise<void>): P
       for (let next = queue.shift(); next !== undefined; next = queue.shift()) await work(next);
     })
   );
+}
+
+// An emoji, sticker, or sound that is gone, and one of its name that is
+// there: whether it is the same picture made again by hand, or something
+// else under the old name, only the file tells.
+const MOST_FETCHED = 30;
+async function fetchLookAlikes(copy: ServerCopy, now: ServerCopy, pairs: ReturnType<typeof pairUp>): Promise<void> {
+  type Item = { id: string; file?: string };
+  const jobs: Array<{ item: Item; load: () => Promise<string | undefined> }> = [];
+  const add = <T extends Item>(then: readonly T[] | undefined, list: readonly T[] | undefined, map: ReadonlyMap<string, string>, load: (x: T) => Promise<string | undefined>) => {
+    for (const c of then ?? []) {
+      const item = pairs.remade.has(c.id) ? list?.find((x) => x.id === map.get(c.id)) : undefined;
+      if (item && c.file && !item.file) jobs.push({ item, load: () => load(item) });
+    }
+  };
+  add(copy.emojis, now.emojis, pairs.emojis, (e) => captureEmoji(e.id, e.animated));
+  add(copy.stickers, now.stickers, pairs.stickers, (s) => captureSticker(s.id, s.format_type));
+  add(copy.sounds, now.sounds, pairs.sounds, (s) => captureSound(s.id));
+  await each(jobs.slice(0, MOST_FETCHED), async ({ item, load }) => {
+    const uri = await load().catch(() => undefined);
+    if (uri) item.file = shaOf(Buffer.from(uri.slice(uri.indexOf(",") + 1), "base64"));
+  });
 }
 
 // Every channel a copy points at.
@@ -64,6 +87,7 @@ export async function lookAt(
   const administrator = read.permissions === ALL_PERMISSIONS;
   const aliases = loadAliases(guildId);
   const pairs = pairUp(copy, now, aliases);
+  await fetchLookAlikes(copy, now, pairs);
   const people = new Map(read.people);
 
   // A channel that is not in the list was deleted, or is only out of the
@@ -74,7 +98,7 @@ export async function lookAt(
     // Channels only named in the copy were out of sight when it was made.
     const listed = new Set(copy.channels.map((c) => c.id));
     const seen = new Set(now.channels.map((c) => c.id));
-    const unseen = [...namedChannels(copy)].filter((id) => !listed.has(id) && !seen.has(id)).slice(0, MOST_NAMED);
+    const unseen = [...namedChannels(copy)].filter((id) => !listed.has(id) && !seen.has(id)).slice(0, MOST_LOOKED_UP);
     await each([...copy.channels.filter((c) => !pairs.channels.has(c.id)).map((c) => c.id), ...unseen], async (id) => {
       let at = id;
       for (let hops = 0; hops < 20 && aliases[at]; hops += 1) at = aliases[at]!;

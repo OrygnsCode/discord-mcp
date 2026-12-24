@@ -1,16 +1,19 @@
 import { randomBytes } from "node:crypto";
+import { join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { REST } from "@discordjs/rest";
 import { z } from "zod";
 import type { ServerConfig } from "../config.js";
+import { dataDir } from "../home.js";
 import { loadAliases, saveAlias, saveRecord, type RecordEntry } from "../builder/records.js";
+import { joinWords } from "../discord/grants.js";
 import { quoted } from "../discord/names.js";
 import { invalidateGuildCaches } from "../discord/guildData.js";
 import { fail, ok } from "../envelope.js";
 import { confirmMode, confirmsInDialog, gateDestructive, gateKeeping, keptFor, safeModeEnabled } from "../safety.js";
-import { PARTS, settingWord, type Part, type ServerCopy } from "../backup/copy.js";
+import { canonical, PART_WORDS, PARTS, settingWord, type Part, type ServerCopy } from "../backup/copy.js";
 import { backupBefore, forgetTrouble, lastTrouble, makeBackup, whyNoCopies } from "../backup/make.js";
-import { agreedTo, covers, planDigest, planRestore, sameShown, shownOf, stepWords, type Plan, type Step } from "../backup/plan.js";
+import { agreedTo, covers, itemOf, noMore, planDigest, planRestore, PLURAL, sameShown, shownOf, stepWords, type Plan, type Step } from "../backup/plan.js";
 import { runSteps } from "../backup/run.js";
 import { lookAt } from "../backup/scene.js";
 import {
@@ -23,7 +26,7 @@ import {
   getBackup,
   getRun,
   isBackupId,
-  keepLock,
+  holdLock,
   KEPT,
   latestRun,
   listBackups,
@@ -47,6 +50,9 @@ import { confirmTokenParam, dryRunParam, enter, guarded, guildParam, ToolProblem
 
 // Backups of a whole server: how it is set up, never what was said in it.
 // The copies are files in this install's data folder (see backup/store.ts).
+
+// What a computer says when a file cannot be written.
+const DISK = /^(ENOSPC|EDQUOT|EROFS|EACCES|EPERM|EBUSY|ENOENT|ENOTDIR|EIO)$/;
 
 const RESTORE_TOKEN_TTL_MS = 30 * 60_000;
 // A restore answers after this long at most and goes on with the next call:
@@ -180,6 +186,10 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
       try {
         backup = await makeBackup(rest, guildId, { kind: "hand", ...(label ? { label } : {}), bans: include_bans, memberRoles: include_member_roles, seen });
       } catch (err) {
+        const disk = (err as { code?: string }).code;
+        if (typeof disk === "string" && DISK.test(disk)) {
+          return fail(`Nothing was saved: this computer did not let the backup be written (${disk === "ENOSPC" ? "the disk is full" : disk}). Backups are kept in ${join(dataDir(), "backups")}.`, { error_kind: "storage" });
+        }
         // Others were saved while this one was being read.
         if (!(err instanceof BackupRefused)) throw err;
         return err.because === "limit" ? limitReached(guildId, guildName) : labelTaken(label!);
@@ -204,7 +214,7 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
     },
     guarded(async ({ guild }) => {
       const { guildId, guildName } = await enter(config, guild);
-      const { backups: all, unreadable } = readBackups(guildId);
+      const { backups: all, unreadable, damaged } = readBackups(guildId);
       const s = backupSettings(guildId);
       const run = latestRun(guildId);
       const off = s.daily ? whyNoCopies() : undefined;
@@ -225,7 +235,8 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
         },
         [
           ...(trouble ? [`The last daily backup did not work: ${trouble.what}`] : []),
-          ...(unreadable > 0 ? [`${unreadable} backup file${unreadable === 1 ? "" : "s"} of this server cannot be read, and ${unreadable === 1 ? "is" : "are"} not in the list. It may be open in another program, damaged, or from a newer version.`] : []),
+          ...(unreadable > 0 ? [`${unreadable} backup file${unreadable === 1 ? "" : "s"} of this server cannot be read, and ${unreadable === 1 ? "is" : "are"} not in the list. It may be open in another program or from a newer version.`] : []),
+          ...(damaged > 0 ? [`${damaged} backup file${damaged === 1 ? " of this server is" : "s of this server are"} damaged and cannot be used.`] : []),
         ]
       );
     })
@@ -258,8 +269,8 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
       const notes = plan.notes.filter((x) => !also.includes(x));
       return ok(
         n + also.length === 0
-          ? `Nothing changed in ${quoted(guildName)} since the backup of ${when(b.created_at)}.`
-          : `Since the backup of ${when(b.created_at)}, in ${quoted(guildName)}: ${deleted.length} deleted, ${changed.length} changed, ${made.length} new.` +
+          ? `Nothing changed in ${only ? `${partWords(only)} of ` : ""}${quoted(guildName)} since the backup of ${when(b.created_at)}.${only ? " Nothing else was compared." : ""}`
+          : `Since the backup of ${when(b.created_at)}, in ${only ? `${partWords(only)} of ` : ""}${quoted(guildName)}: ${deleted.length} deleted, ${changed.length} changed, ${made.length} new.` +
             (also.length > 0 ? ` To know as well: ${also.slice(0, 3).join(" ")}${also.length > 3 ? ` And ${also.length - 3} more, in also.` : ""}` : ""),
         { backup_id: b.id, created_at: b.created_at, deleted, changed, made_since: made, ...(also.length ? { also } : {}), ...(notes.length ? { notes } : {}) }
       );
@@ -324,10 +335,12 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
       // A call that may go ahead has the server to itself from before it
       // reads it: a plan made while another restore was still at work would
       // make everything twice.
+      let keeping: NodeJS.Timeout | undefined;
       const mayRun = !dry_run && (confirm_token !== undefined || earlier !== undefined || !safeModeEnabled());
       if (mayRun) {
         try {
           if (!takeLock(guildId, "restore", RUN_STALE_MS)) return alreadyRunning(guildId);
+          keeping = holdLock(guildId, "restore");
         } catch (err) {
           if (!(err instanceof FolderTrouble)) throw err;
           return fail(`Nothing was restored: ${err.message}. A restore keeps its progress there, so that it can be undone.`, { error_kind: "storage" });
@@ -355,6 +368,14 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
           // One that was agreed to in part (its color, say) and differs in more
           // than that now is still to be done, and has to be asked about.
           if (!steps.some((s) => s.key in earlier.agreed)) {
+            const cannot = Object.keys(earlier.agreed).filter((key) => plan.differing.has(key)).length;
+            if (cannot > 0) {
+              return fail(
+                `${cannot} step(s) of that restore are left, and the bot cannot do them as things are: ${plan.beyond.slice(0, 3).join(" ")}${plan.beyond.length > 3 ? ` And ${plan.beyond.length - 3} more, in not_as_in_backup.` : ""} ` +
+                  `Once that is put right, call restore_backup with continue_id ${earlier.id} again.${undoWords(earlier.change_ids)}`,
+                { error_kind: "permission", backup_id: b.id, continue_id: earlier.id, change_ids: earlier.change_ids, ...notAsIn(plan) }
+              );
+            }
             if (mayRun) tryTo(() => saveRun(guildId, { ...earlier, state: "finished" }));
             return ok(
               `Nothing is left of that restore: everything agreed to is as in ${of}.` +
@@ -363,14 +384,14 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
               { backup_id: b.id, change_ids: earlier.change_ids, ...(other.length > 0 ? { other_differences: other.map(stepWords) } : {}), ...notAsIn(plan) }
             );
           }
-          goesOn = agreed.length > 0 && standinRoles(plan, b.copy).every((id) => earlier.standins?.includes(id)) && earlier.left !== undefined && earlier.left === leftDigest(agreed) && !(confirmMode() === "dialog" && !confirmsInDialog());
+          goesOn = agreed.length > 0 && standinRoles(plan, b.copy).every((id) => earlier.standins?.includes(id)) && noMore(earlier.counts ?? {}, plan.counts) && earlier.left !== undefined && earlier.left === leftDigest(agreed) && !(confirmMode() === "dialog" && !confirmsInDialog());
           if (goesOn) steps = agreed;
         } else if (steps.length === 0) {
           return ok(
             (plan.beyond.length === 0
-              ? `${quoted(guildName)} is already as in ${of}, so there is nothing to put back.`
+              ? `${only ? `${cap(partWords(only))} of ${quoted(guildName)} ${partsAre(only)}` : `${quoted(guildName)} is`} already as in ${of}${kept.set?.size ? ", but for what is left alone" : ""}, so there is nothing to put back.${only ? " Nothing else was compared." : ""}`
               : `There is nothing this can put back in ${quoted(guildName)} from ${of}, but not everything is as in it: ${plan.beyond.slice(0, 2).join(" ")}${plan.beyond.length > 2 ? ` And ${plan.beyond.length - 2} more, in not_as_in_backup.` : ""}`) +
-              (staying.length > 0 ? ` ${staying.length} thing(s) were made since and stay; remove_newer deletes them.` : ""),
+              (staying.length > 0 ? ` ${staying.length} thing(s) were made since and stay${chosen.remove_newer ? "" : "; remove_newer deletes them"}.` : ""),
             { backup_id: b.id, made_since: staying, ...notAsIn(plan), ...(plan.notes.some((n) => !plan.beyond.includes(n)) ? { notes: plan.notes.filter((n) => !plan.beyond.includes(n)) } : {}) }
           );
         }
@@ -433,6 +454,7 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
           ...(chosen.remove_newer ? { remove_newer: true } : {}),
           agreed: goesOn ? earlier!.agreed : agreedTo(steps),
           standins: goesOn ? earlier!.standins : standinRoles(plan, b.copy),
+          counts: goesOn ? earlier!.counts : plan.counts,
           started_at: new Date(Date.now()).toISOString(),
           state: "running",
           done: earlier?.done ?? 0,
@@ -443,6 +465,7 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
         return await carryOut({ rest, guildId, guildName, b, plan, options, steps, input, read, run, first: earlier === undefined, of });
       } finally {
         if (mayRun) {
+          clearInterval(keeping);
           freeLock(guildId, "restore");
           invalidateGuildCaches(guildId);
         }
@@ -583,7 +606,10 @@ const tryTo = (act: () => void): boolean => {
   }
 };
 
-const standinRoles = (plan: Plan, copy: ServerCopy): string[] => copy.roles.filter((r) => plan.remade.has(r.id)).map((r) => r.id);
+const standinRoles = (plan: Plan, copy: ServerCopy): string[] => copy.roles.filter((r) => plan.remade.has(r.id)).map((r) => `${r.id}:${plan.pairs.roles.get(r.id)}`);
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const partWords = (only: ReadonlySet<Part>): string => joinWords(PARTS.filter((p) => only.has(p)).map((p) => (PART_WORDS[p].startsWith("the ") ? PART_WORDS[p] : `the ${PART_WORDS[p]}`)));
+const partsAre = (only: ReadonlySet<Part>): string => (only.size === 1 && ![...only].every((p) => PLURAL.has(p)) ? "is" : "are");
 const leftDigest = (steps: Step[]) => planDigest({ steps, gist: [] });
 const notAsIn = (plan: Plan) => (plan.beyond.length > 0 ? { not_as_in_backup: plan.beyond } : {});
 
@@ -673,7 +699,6 @@ async function carryOut(c: Carrying) {
       });
     },
     onStep: (done) => {
-      keepLock(guildId, "restore");
       if (done % 5 === 0) noted = tryTo(() => saveRun(guildId, { ...run, done: base + done }));
     },
     until: Date.now() + RUN_FOR_MS,
@@ -693,14 +718,18 @@ async function carryOut(c: Carrying) {
   // through without something an earlier one failed to make, and has to be
   // done again once that is there.
   let after: Plan | undefined;
+  let stands: ServerCopy | undefined;
   try {
     const again = await lookAt(rest, guildId, b.copy, { ...(input.parts ? { parts: input.parts } : {}), counts: false });
     after = planRestore({ ...again.input, ...options });
+    stands = again.input.now;
   } catch {
     // Without a connection there is nothing to look at, which is said already.
     if (outcome.stopped?.kind !== "trouble") warnings.push("The server could not be read again afterwards to check it against the backup.");
   }
-  const left = after?.steps.filter((s) => covers(run.agreed, s, after!.remade));
+  // What somebody else changed while this ran was not part of the yes.
+  const untouched = (s: Step) => s.do !== "change" || canonical(itemOf(stands!, s) ?? null) === canonical(itemOf(outcome.left, s) ?? null);
+  const left = after?.steps.filter((s) => covers(run.agreed, s, after!.remade) && untouched(s));
   const other = after?.steps.filter((s) => !left!.includes(s)) ?? [];
   const unfinished = new Set([...failed, ...waiting].map((r) => r.step.key));
   const differs = left?.filter((s) => !unfinished.has(s.key)).map(stepWords);
@@ -752,7 +781,9 @@ async function carryOut(c: Carrying) {
     if (differs!.length > 0) return ` ${differs!.length} thing(s) still differ; still_different says which.`;
     const rest = after.beyond.length > 0 ? ` ${after.beyond.length} thing(s) are not as in the backup, which this could not or did not change; not_as_in_backup says which.` : "";
     const since = other.length > 0 ? ` ${other.length} other thing(s) differ now; other_differences says which.` : "";
-    return rest || since ? ` Checked afterwards: what it changed is as in the backup.${rest}${since}` : " Checked afterwards: it is as in the backup.";
+    if (rest || since) return ` Checked afterwards: what it changed is as in the backup.${rest}${since}`;
+    const but = options.leave?.size ? ", but for what was left alone" : "";
+    return input.parts ? ` Checked afterwards: ${partWords(input.parts)} ${partsAre(input.parts)} as in the backup${but}. Nothing else was compared.` : ` Checked afterwards: it is as in the backup${but}.`;
   };
   return ok(
     `Restored ${quoted(guildName)} from ${c.of}: ${planLine(did.map((r) => r.step))}.` +

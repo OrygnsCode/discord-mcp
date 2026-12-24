@@ -15,12 +15,15 @@ import {
   madeAt,
   PART_WORDS,
   settingWord,
+  type CopiedAutomodRule,
   type CopiedChannel,
   type CopiedEmoji,
+  type CopiedOnboarding,
   type CopiedRole,
   type CopiedSettings,
   type CopiedSound,
   type CopiedSticker,
+  type CopiedWelcome,
   type ImageSetting,
   type Part,
   type ServerCopy,
@@ -31,6 +34,7 @@ import {
   sameField,
   sameOnboarding,
   sameOverwrites,
+  seenByAll,
   wantedAutomod,
   wantedChannel,
   wantedOnboarding,
@@ -59,7 +63,8 @@ export type Doing = "create" | "change" | "order" | "remove" | "give" | "ban";
 // copy has. For permissions, what putting it back gives and takes.
 export interface Difference {
   what: string;
-  // The same thing in the same words whatever its state, where `what` is not.
+  // The same thing in the same words, where `what` changes with its state or
+  // with how somebody is called.
   about?: string;
   now?: string;
   copy?: string;
@@ -113,6 +118,9 @@ export interface Plan {
   pairs: Pairs;
   // Which of them are only by the same name: made since, by somebody.
   remade: ReadonlySet<string>;
+  // The keys of everything that differs from the copy, whether or not there
+  // is a step for it.
+  differing: ReadonlySet<string>;
 }
 
 export interface Pairs {
@@ -167,7 +175,9 @@ function pair<T extends { id: string }>(
   copy: readonly T[],
   now: readonly T[],
   aliases: Readonly<Record<string, string>>,
-  keys: ReadonlyArray<(item: T, side: "copy" | "now") => string | undefined>
+  keys: ReadonlyArray<(item: T, side: "copy" | "now") => string | undefined>,
+  // Whether two of one name can be the same thing at all.
+  could: (copy: T, now: T) => boolean = () => true
 ): { ids: Map<string, string>; byName: Set<string> } {
   const ids = new Map<string, string>();
   const byName = new Set<string>();
@@ -195,7 +205,7 @@ function pair<T extends { id: string }>(
     const there = group(free.values(), "now");
     for (const [k, list] of group(copy.filter((c) => !ids.has(c.id)), "copy")) {
       const match = there.get(k);
-      if (list.length !== 1 || match?.length !== 1) continue;
+      if (list.length !== 1 || match?.length !== 1 || !could(list[0]!, match[0]!)) continue;
       take(list[0]!.id, match[0]!.id);
       byName.add(list[0]!.id);
     }
@@ -220,9 +230,12 @@ export function pairUp(copy: ServerCopy, now: ServerCopy, aliases: Readonly<Reco
     },
     (c) => `${family(c.type)}:${c.name}`,
   ]);
-  const emojis = pair(copy.emojis ?? [], now.emojis ?? [], aliases, [(e) => `${e.animated}:${e.name}`]);
-  const stickers = pair(copy.stickers ?? [], now.stickers ?? [], aliases, [(s) => s.name]);
-  const sounds = pair(copy.sounds ?? [], now.sounds ?? [], aliases, [(s) => s.name]);
+  // An emoji is its picture: another one uploaded under the old name is not
+  // the one that is gone.
+  const sameFile = (a: { file?: string }, b: { file?: string }) => !a.file || !b.file || a.file === b.file;
+  const emojis = pair(copy.emojis ?? [], now.emojis ?? [], aliases, [(e) => `${e.animated}:${e.name}`], sameFile);
+  const stickers = pair(copy.stickers ?? [], now.stickers ?? [], aliases, [(s) => s.name], sameFile);
+  const sounds = pair(copy.sounds ?? [], now.sounds ?? [], aliases, [(s) => s.name], sameFile);
   const automod = pair(copy.automod ?? [], now.automod ?? [], aliases, [
     (r) => `${r.trigger_type}:${r.name}`,
     // Discord allows one rule of each of these kinds, so the one that is
@@ -236,7 +249,7 @@ export function pairUp(copy: ServerCopy, now: ServerCopy, aliases: Readonly<Reco
     stickers: stickers.ids,
     sounds: sounds.ids,
     automod: automod.ids,
-    remade: new Set([...roles.byName, ...categories.byName, ...rest.byName]),
+    remade: new Set([roles, categories, rest, emojis, stickers, sounds, automod].flatMap((p) => [...p.byName])),
   };
 }
 
@@ -268,8 +281,14 @@ function emojiLabel(e: { name: string }): string {
   return `:${plainText(e.name)}:`;
 }
 
+const several = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const onboardingWords = (o: CopiedOnboarding) => `${several(o.prompts.length, "question")}, ${several(o.default_channel_ids.length, "default channel")}, ${onOff(o.enabled)}`;
+const welcomeWords = (w: CopiedWelcome) => `${several(w.welcome_channels.length, "card")}, ${onOff(w.enabled)}`;
+// Two sides in short, or what else is different where those read the same.
+const bothSides = (now: string, copy: string, otherwise: string): Difference => (now === copy ? { what: otherwise, about: "it" } : { what: "", about: "it", now, copy });
+
 // One role's or member's settings in a channel, permission by permission.
-function settingsDifference(what: string, now: { allow: string; deny: string } | undefined, copy: { allow: string; deny: string } | undefined): Difference {
+function settingsDifference(what: string, about: string, now: { allow: string; deny: string } | undefined, copy: { allow: string; deny: string } | undefined): Difference {
   const at = (o: { allow: string; deny: string } | undefined, bit: bigint): Setting =>
     (BigInt(o?.allow ?? 0) & bit) !== 0n ? "allowed" : (BigInt(o?.deny ?? 0) & bit) !== 0n ? "denied" : "not set";
   const by = new Map<string, NonNullable<Difference["settings"]>[number]>();
@@ -282,7 +301,7 @@ function settingsDifference(what: string, now: { allow: string; deny: string } |
     if (group) group.permissions.push(name);
     else by.set(`${is}>${was}`, { permissions: [name], now: is, copy: was });
   }
-  return { what, settings: [...by.values()] };
+  return { what, about, settings: [...by.values()] };
 }
 
 // How a difference reads: going back, or having happened.
@@ -296,7 +315,7 @@ export function putBackWords(d: Difference): string {
     return `${d.what} (${parts.join("; ") || "no difference that counts"})`;
   }
   if (d.now === undefined && d.copy === undefined) return d.what;
-  return `${d.what} ${d.now ?? "none"} back to ${d.copy ?? "none"}`;
+  return `${d.what} ${d.now ?? "none"} back to ${d.copy ?? "none"}`.trimStart();
 }
 
 export function changedWords(d: Difference): string {
@@ -308,8 +327,8 @@ export function changedWords(d: Difference): string {
     ].filter(Boolean);
     return `${d.what} (${parts.join("; ") || "no difference that counts"})`;
   }
-  if (d.now === undefined && d.copy === undefined) return d.what;
-  return `${d.what} was ${d.copy ?? "none"}, now ${d.now ?? "none"}`;
+  if (d.now === undefined && d.copy === undefined) return `${d.what} changed`;
+  return `${d.what} was ${d.copy ?? "none"}, now ${d.now ?? "none"}`.trimStart();
 }
 
 // --- the plan ---
@@ -341,7 +360,9 @@ export function planRestore(input: PlanInput): Plan {
   // What the bot can do once the roles are as in the copy. Whoever wrecked a
   // server may have given everyone Administrator, the bot with it, and that
   // is gone by the time the channels are due.
-  const asIs: Scene = input.looking ? { ...scene, administrator: true, permissions: ALL_PERMISSIONS } : scene;
+  const asIs: Scene = input.looking
+    ? { ...scene, administrator: true, permissions: ALL_PERMISSIONS, features: [...scene.features, "ENHANCED_ROLE_COLORS", "ROLE_ICONS", "VIP_REGIONS"], boosts: 3 }
+    : scene;
   let acting: Scene = asIs;
 
   // Everything that differs, whoever may change it. What the steps below
@@ -353,7 +374,7 @@ export function planRestore(input: PlanInput): Plan {
   const alone = (why: string, part: Part) => leftAlone.set(why, [...(leftAlone.get(why) ?? []), part]);
 
   // Parts the copy lacks, or the server would not show now.
-  const whole = new Set<Part>();
+  const mayNot = new Map<Part, string>();
   const usable = (part: Part): boolean => {
     if (!wants(part)) return false;
     const inCopy = part === "settings" || part === "roles" || part === "channels" || copy[part as keyof ServerCopy] !== undefined;
@@ -372,6 +393,7 @@ export function planRestore(input: PlanInput): Plan {
     // may count on something here being made.
     const missing = input.looking || acting.administrator ? [] : NEEDS[part].filter(([bit]) => (acting.permissions & bit) === 0n);
     if (missing.length > 0) {
+      mayNot.set(part, joinWords(missing.map(([, name]) => name)));
       // Only worth saying when there is something to put back there.
       if (truth.steps.some((s) => s.part === part)) {
         const once = missing.some(([bit]) => (scene.permissions & bit) !== 0n) ? " once the roles are as in the backup" : "";
@@ -399,6 +421,7 @@ export function planRestore(input: PlanInput): Plan {
   };
   const nowRoles = new Map(now.roles.map((r) => [r.id, r]));
   const position = new Map(input.liveRoles.map((r) => [r.id, r.position]));
+  const nameAll = (names: readonly string[]) => `${names.slice(0, 50).join(", ")}${names.length > 50 ? `, and ${names.length - 50} more` : ""}`;
   const manageable = (id: string) => input.looking || scene.guildId === id || belowRole({ id, position: position.get(id) ?? 0 }, input.botTop);
   const roleName = (id: string) => (id === everyone ? "@everyone" : quoted(copy.roles.find((r) => planned.roles.get(r.id) === id)?.name ?? nowRoles.get(id)?.name ?? id));
 
@@ -463,7 +486,7 @@ export function planRestore(input: PlanInput): Plan {
         if (sameField(field, want[field], before)) continue;
         if (field === "icon") {
           if (role.icon && live.icon_file && live.icon_file === role.icon_file) continue;
-          if (role.icon && !input.hasFile(role.icon_file)) {
+          if (role.icon && !input.hasFile(role.icon_file) && !input.looking) {
             stays(`${key}:icon`, `${cap(label)}: its earlier icon could not be saved, so it cannot be put back.`);
             continue;
           }
@@ -566,8 +589,8 @@ export function planRestore(input: PlanInput): Plan {
         fields.push("name");
         differs.push({ what: "name", now: emojiLabel(live), copy: emojiLabel(e) });
       }
-      if (roles.length === 0 && e.roles.length > 0 && live.roles.length > 0) {
-        stays(`${step.key}:roles`, `Who can use ${emojiLabel(e)} stays as it is: the roles it was limited to are gone.`);
+      if (roles.length === 0 && e.roles.length > 0) {
+        stays(`${step.key}:roles`, `${emojiLabel(e)} was limited to roles that are gone, so ${live.roles.length > 0 ? "who can use it stays as it is" : "everyone can use it"}.`);
       } else if (canonical(roles) !== canonical(live.roles)) {
         fields.push("roles");
         differs.push({ what: "who can use it", now: live.roles.length ? live.roles.map(roleName).join(", ") : "everyone", copy: roles.length ? roles.map((r) => (isPlaceholder(r) ? quoted(copy.roles.find((x) => PLACEHOLDER + x.id === r)?.name) : roleName(r))).join(", ") : "everyone" });
@@ -641,16 +664,13 @@ export function planRestore(input: PlanInput): Plan {
   const channelSteps: Step[] = [];
   // What the server can have by the time its channels are made.
   const then: Scene = turnsCommunityOn ? { ...acting, features: [...acting.features, COMMUNITY] } : acting;
-  // Whether everyone sees a channel: what @everyone may do in the server,
-  // then the channel's own word on it.
   const everyoneMay = (role: { permissions: string } | undefined) => BigInt(role?.permissions ?? 0);
   const everyoneNow = everyoneMay(nowRoles.get(everyone));
   const everyoneThen = everyoneMay(doesRoles ? acting.roles.find((r) => r.id === everyone) : nowRoles.get(everyone));
-  const seenByAll = (base: bigint, list: readonly { id: string; allow: string; deny: string }[]) => {
-    if ((base & P.Administrator) !== 0n) return true;
-    const own = list.find((o) => o.id === everyone);
-    return (((base & ~BigInt(own?.deny ?? 0)) | BigInt(own?.allow ?? 0)) & P.ViewChannel) !== 0n;
-  };
+  // The permissions of the channels this makes or changes, as they will be.
+  const listThen = new Map<string, readonly { id: string; allow: string; deny: string }[]>();
+  // Channels that had a setting for a role that is gone for good.
+  const without = new Map<string, string[]>();
   // Where a role that only has the old one's name would get in.
   const letsIn = new Map<string, string[]>();
   if (doesChannels) {
@@ -683,11 +703,15 @@ export function planRestore(input: PlanInput): Plan {
       const label = channelLabel(c);
       const parent = c.parent_id ? copy.channels.find((x) => x.id === c.parent_id) : undefined;
       const want = wantedChannel(c, live, ids, then, readAt);
+      listThen.set(planned.channels.get(c.id)!, want.overwrites.list);
       const under = ids.channel(c.parent_id ?? "") !== undefined ? parent?.name : undefined;
       const extra = [...want.notes];
       const whose = (o: { id: string; type: number }) =>
         o.type === 1 ? (o.id === scene.bot.id ? "the bot" : quoted(input.people.get(o.id) ?? `member ${o.id}`)) : isPlaceholder(o.id) ? quoted(copy.roles.find((r) => PLACEHOLDER + r.id === o.id)?.name) : roleName(o.id);
       for (const w of want.overwrites.withheld) lacks(label, whose(w), w);
+      for (const o of c.permission_overwrites) {
+        if (o.type === 0 && (o.allow !== "0" || o.deny !== "0") && listed.role(o.id) && ids.role(o.id) === undefined) without.set(o.id, [...(without.get(o.id) ?? []), label]);
+      }
       for (const o of want.overwrites.list) {
         const role = copy.roles.find((r) => remade.has(r.id) && pairs.roles.get(r.id) === o.id);
         if (!role) continue;
@@ -713,11 +737,17 @@ export function planRestore(input: PlanInput): Plan {
         const who = [...new Set([...b.keys(), ...a.keys()])].filter((id) => a.get(id)?.allow !== b.get(id)?.allow || a.get(id)?.deny !== b.get(id)?.deny);
         for (const id of who) {
           const [x, y] = [a.get(id), b.get(id)];
-          differs.push(settingsDifference(`permissions of ${whose((x ?? y)!)}`, x, y));
+          // By its id in the copy, which stays when a role is made again.
+          const own = isPlaceholder(id) ? id.slice(PLACEHOLDER.length) : (copy.roles.find((r) => pairs.roles.get(r.id) === id)?.id ?? id);
+          differs.push(settingsDifference(`permissions of ${whose((x ?? y)!)}`, `permissions:${own}`, x, y));
         }
       }
       if (fields.length === 0) continue;
       channelSteps.push({ part: "channels", do: "change", key: `channel:${c.id}`, label, copyId: c.id, liveId: live.id, fields, differs, seen: seenAs(...fields.map((x) => (x === "permission_overwrites" ? effectiveList(live.permission_overwrites) : live[x as keyof CopiedChannel]))), ...(under !== undefined ? { under } : {}), ...(extra.length ? { notes: extra } : {}) });
+    }
+    for (const [id, where] of without) {
+      const role = copy.roles.find((r) => r.id === id)!;
+      if (!role.managed) stays(`without:${id}`, `${cap(roleLabel(role.name))} is gone, and with it its permissions in ${nameAll(where)}.${!wants("roles") ? " Restore the roles too to get them back." : ""}`);
     }
     const groups = channelOrder(copy, now, planned.channels, left);
     if (groups.length > 0) {
@@ -732,17 +762,15 @@ export function planRestore(input: PlanInput): Plan {
     }
   }
 
+  const openThen = (id: string) => {
+    const list = listThen.get(id) ?? nowChannels.get(id)?.permission_overwrites;
+    return list !== undefined && seenByAll(everyone, everyoneThen, list);
+  };
   if (!input.looking) {
     // By what everyone sees before and after, whichever step does it: a
     // channel can open up without being touched, when @everyone gets View
     // Channel back.
-    const back = new Map(copy.channels.map((c) => [pairs.channels.get(c.id), c]));
-    const changing = new Map(channelSteps.filter((s) => s.do === "change").map((s) => [s.liveId, s]));
-    const opened = now.channels.filter((c) => {
-      const from = back.get(c.id);
-      const list = changing.has(c.id) && from ? wantedChannel(from, c, ids, then, readAt).overwrites.list : c.permission_overwrites;
-      return !seenByAll(everyoneNow, c.permission_overwrites) && seenByAll(everyoneThen, list);
-    });
+    const opened = now.channels.filter((c) => !seenByAll(everyone, everyoneNow, c.permission_overwrites) && openThen(c.id));
     const names = opened.map((c) => channelLabel(c));
     if (names.length > 0) {
       risk(`${names.length === 1 ? "This is" : "These are"} hidden from everyone now and would be open again: ${names.slice(0, 50).join(", ")}${names.length > 50 ? `, and ${names.length - 50} more` : ""}.`);
@@ -775,7 +803,8 @@ export function planRestore(input: PlanInput): Plan {
     if (off.length > 0) stays("community", `${cap(joinWords(off.map((p) => PART_WORDS[p])))} ${off.length === 1 ? "is" : "are"} not as in the backup: that takes a Community server, and this one is not now.`);
   }
   if (community && usable("onboarding")) {
-    const { doc, notes: said } = wantedOnboarding(copy.onboarding!, now.onboarding!, ids, listed);
+    const { doc, notes: said } = wantedOnboarding(copy.onboarding!, ids, input.looking ? undefined : openThen);
+    if (said.length > 0 && sameOnboarding(doc, now.onboarding!)) stays("onboarding", `Onboarding: ${said.join(" ")}`);
     if (!sameOnboarding(doc, now.onboarding!)) {
       late.push({
         part: "onboarding",
@@ -783,7 +812,7 @@ export function planRestore(input: PlanInput): Plan {
         key: "onboarding",
         label: "onboarding",
         seen: seenAs(now.onboarding),
-        differs: [{ what: `${doc.prompts.length} question${doc.prompts.length === 1 ? "" : "s"}, ${doc.default_channel_ids.length} default channel${doc.default_channel_ids.length === 1 ? "" : "s"}, ${onOff(doc.enabled)}`, about: "it" }],
+        differs: [bothSides(onboardingWords(now.onboarding!), onboardingWords(doc), "its questions and answers")],
         ...(said.length ? { notes: said } : {}),
       });
       const offered = [...new Set(doc.prompts.flatMap((p) => p.options.flatMap((o) => o.role_ids)))];
@@ -796,7 +825,8 @@ export function planRestore(input: PlanInput): Plan {
     }
   }
   if (community && usable("welcome_screen")) {
-    const { doc, notes: said } = wantedWelcome(copy.welcome_screen!, now.welcome_screen!, ids, listed);
+    const { doc, notes: said } = wantedWelcome(copy.welcome_screen!, ids);
+    if (said.length > 0 && canonical(doc) === canonical(now.welcome_screen!)) stays("welcome_screen", `The welcome screen: ${said.join(" ")}`);
     if (canonical(doc) !== canonical(now.welcome_screen!)) {
       late.push({
         part: "welcome_screen",
@@ -804,7 +834,7 @@ export function planRestore(input: PlanInput): Plan {
         key: "welcome_screen",
         seen: seenAs(now.welcome_screen),
         label: "the welcome screen",
-        differs: [{ what: `${doc.welcome_channels.length} card${doc.welcome_channels.length === 1 ? "" : "s"}, ${onOff(doc.enabled)}`, about: "it" }],
+        differs: [bothSides(welcomeWords(now.welcome_screen!), welcomeWords(doc), "its text and cards")],
         ...(said.length ? { notes: said } : {}),
       });
     }
@@ -828,7 +858,7 @@ export function planRestore(input: PlanInput): Plan {
     for (const rule of copy.automod ?? []) {
       const live = there.get(pairs.automod.get(rule.id) ?? "");
       if (left(rule, live?.id)) continue;
-      const { rule: want, notes: said } = wantedAutomod(rule, live, ids, listed);
+      const { rule: want, notes: said } = wantedAutomod(rule, ids);
       const label = `the AutoMod rule ${quoted(rule.name)}`;
       const step = { part: "automod" as const, key: `automod:${rule.id}`, label, copyId: rule.id, ...(said.length ? { notes: said } : {}) };
       if (want.actions.length === 0) {
@@ -840,7 +870,10 @@ export function planRestore(input: PlanInput): Plan {
         continue;
       }
       const changed = AUTOMOD_FIELDS.filter((f) => canonical(want[f]) !== canonical(live[f]));
-      if (changed.length === 0) continue;
+      if (changed.length === 0) {
+        if (said.length > 0) stays(step.key, `${cap(label)}: ${said.join(" ")}`);
+        continue;
+      }
       late.push({
         ...step,
         do: "change",
@@ -862,7 +895,6 @@ export function planRestore(input: PlanInput): Plan {
 
   // ----- people
   const peopleSteps: Step[] = [];
-  const nameAll = (names: readonly string[]) => `${names.slice(0, 50).join(", ")}${names.length > 50 ? `, and ${names.length - 50} more` : ""}`;
   const personName = (id: string) => quoted(input.people.get(id) ?? `member ${id}`);
   if (usable("member_roles")) {
     const today = now.member_roles!;
@@ -889,7 +921,8 @@ export function planRestore(input: PlanInput): Plan {
     for (const [id, names] of given) {
       const role = copy.roles.find((r) => r.id === id)!;
       const powers = BigInt(role.permissions) & POWER_PERMISSIONS;
-      if (powers !== 0n) risk(`${cap(roleLabel(role.name))}, which ${powerClause(powers)}, goes back to ${names.length} member${names.length === 1 ? "" : "s"}: ${nameAll(names)}.`);
+      const text = (who: string) => `${cap(roleLabel(role.name))}, which ${powerClause(powers)}, goes back to ${names.length} member${names.length === 1 ? "" : "s"}${who}.`;
+      if (powers !== 0n) risk(text(`: ${nameAll(names)}`), text(""));
     }
     // The other way round: who has a role now and had not. That stays, as
     // everything made since does, but a role with powers is said.
@@ -915,9 +948,9 @@ export function planRestore(input: PlanInput): Plan {
         plain.push(`${roleName(id)} (${n})`);
         continue;
       }
-      const text = `${cap(roleName(id))}, which ${powerClause(powers)}, was given to ${n} since the copy, who keep${names.length === 1 ? "s" : ""} it: ${nameAll(names)}. remove_role takes it away.`;
-      stays(`given:${id}`, text);
-      if (!input.looking) risk(text);
+      const text = (who: string) => `${cap(roleName(id))}, which ${powerClause(powers)}, was given to ${n} since the copy, who keep${names.length === 1 ? "s" : ""} it${who}. remove_role takes it away.`;
+      stays(`given:${id}`, text(`: ${nameAll(names)}`));
+      if (!input.looking) risk(text(`: ${nameAll(names)}`), text(""));
     }
     if (plain.length > 0) stays("given", `Some members have a role now that they did not have in the copy, and keep it: ${nameAll(plain)}.`);
   }
@@ -935,7 +968,10 @@ export function planRestore(input: PlanInput): Plan {
       peopleSteps.push({ part: "bans", do: "ban", key: `ban:${b.id}`, label: quoted(input.people.get(b.id) ?? `user ${b.id}`), liveId: b.id });
       if (input.present?.has(b.id) || (now.member_roles && b.id in now.member_roles)) here.push(quoted(input.people.get(b.id) ?? b.id));
     }
-    if (here.length > 0) risk(`${here.length} of the people banned again ${here.length === 1 ? "is" : "are"} in the server now and would be removed: ${nameAll(here)}.`);
+    if (here.length > 0) {
+      const text = (who: string) => `${here.length} of the people banned again ${here.length === 1 ? "is" : "are"} in the server now and would be removed${who}.`;
+      risk(text(`: ${nameAll(here)}`), text(""));
+    }
     if (unknown > 0) notes.push("This server has more bans than are compared, so not every lifted ban may be found.");
     const then = new Set(copy.bans!.map((b) => b.id));
     const since = copy.short.bans ? [] : now.bans!.filter((b) => !then.has(b.id));
@@ -945,8 +981,16 @@ export function planRestore(input: PlanInput): Plan {
   // ----- made since the copy
   const removals: Step[] = [];
   const since = (part: Part, item: { id: string; name: string }, label: string, extra?: string) => {
-    if (madeAt(item.id) <= readAt) return;
-    if (input.removeNewer && !left(item, item.id)) removals.push({ part, do: "remove", key: `remove:${item.id}`, label, liveId: item.id, ...(extra ? { notes: [extra] } : {}) });
+    // A channel that is not in the copy may have been out of the bot's sight
+    // then, and must not go for new. Nothing else is ever hidden, so there it
+    // does not depend on this computer's clock.
+    if (part === "channels" && madeAt(item.id) <= readAt) {
+      stays(`unlisted:${item.id}`, `${cap(label)} is not in the backup, though it seems to be older: the bot could not see it then, or this computer's clock was ahead. It stays.`);
+      return;
+    }
+    const cannot = mayNot.get(part);
+    if (input.removeNewer && cannot) stays(`remove:${part}`, `What was made since stays among the ${PART_WORDS[part].replace(/^the /, "")}: the bot is missing ${cannot}.`);
+    if (input.removeNewer && !cannot && !left(item, item.id)) removals.push({ part, do: "remove", key: `remove:${item.id}`, label, liveId: item.id, ...(extra ? { notes: [extra] } : {}) });
     else newer.push({ part, id: item.id, label });
   };
   const paired = (m: ReadonlyMap<string, string>) => new Set(m.values());
@@ -978,10 +1022,8 @@ export function planRestore(input: PlanInput): Plan {
       if (used.has(r.id) || r.managed || r.id === everyone) continue;
       const n = input.holders?.[r.id];
       if (!manageable(r.id)) {
-        if (madeAt(r.id) > readAt) {
-          newer.push({ part: "roles", id: r.id, label: roleLabel(r.name) });
-          if (input.removeNewer) stays(`remove:${r.id}`, `${cap(roleLabel(r.name))} was made since the copy, but it is at or above the bot's own role, so the bot cannot delete it.`);
-        }
+        newer.push({ part: "roles", id: r.id, label: roleLabel(r.name) });
+        if (input.removeNewer) stays(`remove:${r.id}`, `${cap(roleLabel(r.name))} was made since the copy, but it is at or above the bot's own role, so the bot cannot delete it.`);
         continue;
       }
       if (n !== undefined && input.removeNewer) counts[r.id] = n;
@@ -1004,6 +1046,8 @@ export function planRestore(input: PlanInput): Plan {
     for (const role of copy.roles) {
       const live = remade.has(role.id) ? nowRoles.get(pairs.roles.get(role.id)!) : undefined;
       if (!live || left(role, live.id)) continue;
+      // A yes is for this one, not for any by that name.
+      gist.push(`${role.id} is ${live.id}`);
       const change = [...roleSteps, ...roleStepsLast].find((s) => s.copyId === role.id && s.fields?.includes("permissions"));
       const has = BigInt(live.permissions) & POWER_PERMISSIONS;
       const gets = change ? BigInt(wantedRole(role, live, asIs).permissions as string) & POWER_PERMISSIONS : 0n;
@@ -1036,7 +1080,7 @@ export function planRestore(input: PlanInput): Plan {
     for (const [what, where] of short[way]) {
       const text = `${cap(what)} in ${nameAll(where)}: ${why}.`;
       stays(`short:${way}:${what}`, text);
-      if (way === "opens") risk(text);
+      if (way === "opens") risk(text, `${way} ${where.length} ${what.slice(what.indexOf("("))}`);
     }
   }
 
@@ -1045,15 +1089,29 @@ export function planRestore(input: PlanInput): Plan {
   // what filled it is gone.
   const crowded = new Set<Part>();
   const makes = (part: Part) => [...roleSteps, ...expressionSteps, ...channelSteps].filter((s) => s.part === part && s.do === "create");
-  const fits = (part: Part, most: number | null, has: number, n: number, goes: number, what: string) => {
+  const fits = (part: Part, most: number | null, has: number, n: number, goes: number, what: string, which = "") => {
     if (most === null || n === 0 || has + n <= most) return;
     if (goes > 0) crowded.add(part);
     if (has - goes + n <= most) return;
-    stays(`room:${part}`, `Only ${Math.max(0, most - has + goes)} of the ${n} ${what} to make again fit: this server can have ${most} and has ${has}.${goes > 0 ? "" : " Delete some first, or use remove_newer to delete what was made since."}`);
+    stays(`room:${part}${which}`, `Only ${Math.max(0, most - has + goes)} of the ${n} ${what} to make again fit: this server can have ${most} and has ${has}.${goes > 0 ? "" : " Delete some first, or use remove_newer to delete what was made since."}`);
   };
   if (!input.looking) {
     const goes = (part: Part) => removals.filter((r) => r.part === part);
     fits("channels", MOST_CHANNELS, now.channels.length + input.hidden.size, makes("channels").length, goes("channels").length, "channels");
+    // A category has room for 50.
+    const inCategory = new Map<string, CopiedChannel[]>();
+    for (const c of copy.channels) if (c.parent_id !== null && planned.channels.has(c.id)) inCategory.set(c.parent_id, [...(inCategory.get(c.parent_id) ?? []), c]);
+    for (const [parent, list] of inCategory) {
+      const at = planned.channels.get(parent);
+      if (!at) continue;
+      const inside = now.channels.filter((c) => c.parent_id === at);
+      const there = new Set(inside.map((c) => c.id));
+      const coming = list.filter((c) => !there.has(planned.channels.get(c.id)!)).length;
+      const going = goes("channels").filter((s) => there.has(s.liveId!)).length;
+      fits("channels", MOST_IN_CATEGORY, inside.length, coming, going, `channels in the category ${quoted(copy.channels.find((c) => c.id === parent)?.name)}`, `:${parent}`);
+    }
+    const byWords = (id: string | undefined, list: CopiedAutomodRule[] | undefined) => list?.find((r) => r.id === id)?.trigger_type === 1;
+    fits("automod", MOST_WORD_RULES, (now.automod ?? []).filter((r) => r.trigger_type === 1).length, late.filter((s) => s.part === "automod" && s.do === "create" && byWords(s.copyId, copy.automod)).length, goes("automod").filter((s) => byWords(s.liveId, now.automod)).length, "AutoMod word rules");
     fits("roles", MOST_ROLES, input.liveRoles.length, makes("roles").length, goes("roles").length, "roles");
     const moves = (id: string | undefined, list: CopiedEmoji[] | undefined) => list?.find((e) => e.id === id)?.animated === true;
     for (const animated of [false, true]) {
@@ -1080,13 +1138,14 @@ export function planRestore(input: PlanInput): Plan {
     const said = [...beyond.keys()];
     for (const t of truth.steps) {
       // These are gone through one by one above.
-      if (alone.has(t.part) || t.part === "member_roles" || t.key === "role-order" || said.some((k) => k === t.key || k.startsWith(`${t.key}:`))) continue;
+      if (alone.has(t.part) || t.part === "member_roles" || (beyond.has("community") && NEEDS_COMMUNITY.has(t.part)) || t.key === "role-order" || said.some((k) => k === t.key || k.startsWith(`${t.key}:`))) continue;
       const p = planned.get(t.key);
       if (p && t.do !== "change") continue;
       // What the bot may not set in a channel is said above, by who and what.
       const missing = t.do === "change" ? (t.differs ?? []).filter((d) => !d.what.startsWith("permissions of ") && !p?.differs?.some((x) => x.what === d.what)) : t.differs;
       if (t.do === "change" && missing!.length === 0) continue;
       const { deleted, changed } = happened({ ...t, ...(missing ? { differs: missing } : {}) });
+      if (deleted === undefined && changed === undefined) continue;
       stays(t.key, deleted !== undefined ? `${cap(deleted)} is gone and is not made again.` : `${changed}. That stays.`);
     }
   }
@@ -1119,11 +1178,13 @@ export function planRestore(input: PlanInput): Plan {
     ...roleStepsLast,
     ...removals.filter((r) => !first.includes(r))
   );
-  return { steps, risks, gist, counts, notes: [...new Set(notes)], beyond: [...new Set(beyond.values())], newer, pairs, remade };
+  return { steps, risks, gist, counts, notes: [...new Set(notes)], beyond: [...new Set(beyond.values())], newer, pairs, remade, differing: new Set(truth.steps.map((s) => s.key)) };
 }
 
 // Discord's limits for one server.
 const MOST_CHANNELS = 500;
+const MOST_IN_CATEGORY = 50;
+const MOST_WORD_RULES = 6;
 const MOST_ROLES = 250;
 
 export const NEEDS: Record<Part, Array<[bigint, string]>> = {
@@ -1157,6 +1218,7 @@ export const NEEDS: Record<Part, Array<[bigint, string]>> = {
   member_roles: [[P.ManageRoles, "Manage Roles"]],
 };
 
+const NEEDS_COMMUNITY: ReadonlySet<Part> = new Set(["onboarding", "welcome_screen", "rules_screening"]);
 export const PLURAL: ReadonlySet<Part> = new Set(["settings", "roles", "channels", "emojis", "stickers", "sounds", "automod", "bans", "member_roles"]);
 export const AUTOMOD_FIELDS = ["name", "enabled", "trigger_metadata", "actions", "exempt_roles", "exempt_channels"] as const;
 const AUTOMOD_WORDS: Record<(typeof AUTOMOD_FIELDS)[number], string> = {
@@ -1450,6 +1512,20 @@ export function agreedTo(steps: readonly Step[]): Agreed {
   return Object.fromEntries(steps.map((s) => [s.key, s.do === "change" ? (s.differs ?? []).map(about) : s.do === "give" ? s.roles! : true]));
 }
 
+// What a change is about as it stands in a copy of the server: the fields it
+// changes, and nothing of what the copy knows besides.
+export function itemOf(at: ServerCopy, s: Step): unknown {
+  const there = at[s.part as keyof ServerCopy];
+  const item = (Array.isArray(there) ? (there as Array<{ id: string }>).find((x) => x.id === s.liveId) : there) as Record<string, unknown> | undefined;
+  if (!item || !s.fields) return item;
+  const of = (field: string) => {
+    if (field === "permission_overwrites") return effectiveList((item[field] as Parameters<typeof effectiveList>[0] | undefined) ?? []);
+    if (field === "emoji") return [item.emoji_id, item.emoji_name];
+    return item[field] ?? null;
+  };
+  return s.fields.map(of);
+}
+
 // Whether a step of a later plan does no more than what was agreed to.
 export function covers(agreed: Agreed, s: Step, remade: ReadonlySet<string>): boolean {
   const yes = agreed[s.key];
@@ -1470,7 +1546,17 @@ export function covers(agreed: Agreed, s: Step, remade: ReadonlySet<string>): bo
 // else, and needs another yes. How many members have a role is left out, and
 // looked at apart from it (sameShown).
 export function planDigest(plan: Pick<Plan, "steps" | "gist">): string {
-  const steps = plan.steps.map((s) => (s.do === "remove" && s.part === "roles" ? { ...s, notes: undefined } : s));
+  // What is done to what, by ids: how somebody is called can read differently
+  // from one look to the next.
+  const steps = plan.steps.map((s) => ({
+    key: s.key,
+    do: s.do,
+    fields: s.fields,
+    roles: s.roles,
+    seen: s.seen,
+    differs: s.differs?.map((d) => ({ ...d, what: d.about ?? d.what })),
+    ...(s.do === "remove" && s.part === "roles" ? {} : { notes: s.notes }),
+  }));
   return createHash("sha256").update(canonical([steps, plan.gist])).digest("hex").slice(0, 24);
 }
 
@@ -1478,6 +1564,9 @@ export interface Shown {
   digest: string;
   counts: Record<string, number>;
 }
+// No role that matters here has more members than when it was agreed to.
+// Discord does not always give the numbers; one that is missing says nothing.
+export const noMore = (then: Record<string, number>, now: Record<string, number>): boolean => Object.entries(now).every(([role, n]) => (then[role] ?? Infinity) >= n);
 export const shownOf = (plan: Plan): Shown => ({ digest: planDigest(plan), counts: plan.counts });
 
 // The same plan, and no role about to get powers has more members than was
@@ -1485,5 +1574,5 @@ export const shownOf = (plan: Plan): Shown => ({ digest: planDigest(plan), count
 // changes nothing.
 export function sameShown(then: unknown, now: Shown): boolean {
   const before = then as Shown | undefined;
-  return before?.digest === now.digest && Object.entries(now.counts).every(([role, n]) => (before.counts[role] ?? Infinity) >= n);
+  return before?.digest === now.digest && noMore(before.counts, now.counts);
 }

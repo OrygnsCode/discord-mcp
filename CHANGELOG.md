@@ -15,7 +15,8 @@ semver.
   restore shows you everything it would change first, and can be undone.
   Messages in deleted channels can't be brought back.
 - Daily backups, once you turn them on for a server. A backup is also saved
-  by itself before a restore and before a build that deletes things.
+  by itself before a restore and before a build that deletes things or
+  changes many.
 - compare_backup shows what changed in a server since a backup.
 - Undo now covers onboarding, the welcome screen, rules screening, the
   widget, AutoMod rules, role order, and renamed emoji, stickers, and

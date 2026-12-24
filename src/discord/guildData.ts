@@ -82,8 +82,15 @@ const guildListCache = new WeakMap<
   CacheEntry<RESTGetAPICurrentUserGuildsResult>
 >();
 
+// How old something kept is. From a clock that was ahead and has been set
+// back, it is not known, and old enough to be read again.
+const ageOf = (entry: { at: number }): number => {
+  const age = Date.now() - entry.at;
+  return age < 0 ? Infinity : age;
+};
+
 function fresh<T>(entry: CacheEntry<T> | undefined): T | undefined {
-  if (entry && Date.now() - entry.at < TTL_MS) return entry.value;
+  if (entry && ageOf(entry) < TTL_MS) return entry.value;
   return undefined;
 }
 
@@ -113,12 +120,12 @@ const ROOM = { access: [7, 9], recent: [3, 8] } as const;
 const channelReads = new Map<string, number[]>();
 function goodEnough(entry: ChannelEntry | undefined, rest: REST, guildId: string, want: Currency | undefined): GuildChannelLite[] | undefined {
   if (!entry || entry.behind > 0 || want === "fresh") return undefined;
-  if (heardBy(rest)) return Date.now() - entry.at < HEARD_TTL_MS ? entry.value : undefined;
+  if (heardBy(rest)) return ageOf(entry) < HEARD_TTL_MS ? entry.value : undefined;
   if (want === undefined) return fresh(entry);
   const now = Date.now();
   const reads = (channelReads.get(guildId) ?? []).filter((at) => now - at < 60_000).length;
   const [moment, recent] = ROOM[want];
-  return now - entry.at < (reads < moment ? MOMENT_MS : reads < recent ? RECENT_MS : TTL_MS) ? entry.value : undefined;
+  return ageOf(entry) < (reads < moment ? MOMENT_MS : reads < recent ? RECENT_MS : TTL_MS) ? entry.value : undefined;
 }
 
 // The channel list is what this bot can see, not the whole server: from

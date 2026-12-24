@@ -23,11 +23,13 @@ import {
   type ServerCopy,
 } from "./copy.js";
 import { AUTOMOD_FIELDS, channelOrder, type Pairs, type Step } from "./plan.js";
-import { automodOf, bySeenOrder, channelOf, fileKey, roleOf } from "./read.js";
-import { applyRoleOrder, automodBody, isDocument, writeDocument, type DocumentKind, type Documents } from "./write.js";
+import { automodOf, bySeenOrder, channelOf, fileKey, roleOf, settingsOf } from "./read.js";
+import { applyRoleOrder, automodBody, isDocument, readDocument, writeDocument, type DocumentKind, type Documents } from "./write.js";
 import {
   sameField,
+  sameOnboarding,
   sameOverwrites,
+  seenByAll,
   wantedAutomod,
   wantedChannel,
   wantedOnboarding,
@@ -92,12 +94,20 @@ export interface RunOutcome {
   entries: RecordEntry[];
   // Why the run ended before the last step, if it did.
   stopped?: { why: string; kind: "time" | "limit" | "trouble" };
-  ids: { roles: Map<string, string>; channels: Map<string, string>; emojis: Map<string, string> };
+  // The server as this run left it, by Discord's own answers. Where it is
+  // different a moment later, somebody else did that.
+  left: ServerCopy;
 }
 
 // This many failures in a row that say the same thing, and the rest of that
-// kind is not tried: it would only be refused again.
+// kind is not tried: it would only be refused again. What is refused for one
+// channel or one person says little about the next, though, so there it
+// takes more.
 const SAME_IN_A_ROW = 3;
+const SAME_ONE_BY_ONE = 30;
+const ONE_BY_ONE: ReadonlySet<Part> = new Set(["channels", "member_roles", "bans"]);
+// The server is full of these: true for every one after it.
+const FULL: ReadonlySet<number> = new Set([30005, 30008, 30013, 30018, 30039, 30045]);
 
 export async function runSteps(input: RunInput): Promise<RunOutcome> {
   const { rest, guildId, copy, scene, reason } = input;
@@ -113,6 +123,12 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
   const known = new Set([...scene.known]);
   let roles: RoleLite[] = [...input.liveRoles];
   const shapes = new Map(input.now.roles.map((r) => [r.id, r]));
+  const lists = {
+    emojis: structuredClone(input.now.emojis ?? []) as unknown as Raw[],
+    stickers: structuredClone(input.now.stickers ?? []) as unknown as Raw[],
+    sounds: structuredClone(input.now.sounds ?? []) as unknown as Raw[],
+    automod: structuredClone(input.now.automod ?? []) as unknown as Raw[],
+  };
   const channels = new Map(input.now.channels.map((c) => [c.id, c]));
   let guild = input.guild;
   let documents: Partial<Documents> = {
@@ -236,6 +252,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       reason,
     })) as { id: string };
     madeAgain(emojiIds, e.id, { op: "created", kind: "emoji", id: made.id, name: e.name });
+    lists.emojis.push({ id: made.id, name: e.name, roles: [...only].sort() });
     input.noteFile(fileKey.emoji(made.id), e.file!);
     return { id: made.id };
   }
@@ -250,6 +267,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       reason,
     })) as { id: string };
     madeAgain(undefined, x.id, { op: "created", kind: "sticker", id: made.id, name: x.name });
+    lists.stickers.push({ id: made.id, name: x.name, description: x.description, tags: x.tags });
     input.noteFile(fileKey.sticker(made.id), x.file!);
     return { id: made.id };
   }
@@ -272,6 +290,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       reason,
     })) as { sound_id: string };
     madeAgain(undefined, x.id, { op: "created", kind: "sound", id: made.sound_id, name: x.name });
+    lists.sounds.push({ id: made.sound_id, name: x.name, volume: x.volume, ...emoji });
     input.noteFile(fileKey.sound(made.sound_id), x.file!);
     return { id: made.sound_id };
   }
@@ -290,8 +309,10 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       else if (f === "emoji") Object.assign(body, soundEmoji(then as { emoji_id: string | null; emoji_name: string | null }));
       else body[f] = then[f];
     }
+    const mine = lists[s.part as "emojis" | "stickers" | "sounds"].find((x) => x.id === s.liveId);
     const route = kind === "emoji" ? Routes.guildEmoji(guildId, s.liveId!) : kind === "sticker" ? Routes.guildSticker(guildId, s.liveId!) : Routes.guildSoundboardSound(guildId, s.liveId!);
     await rest.patch(route, { body, reason });
+    if (mine) Object.assign(mine, body);
     record({
       op: "updated",
       kind,
@@ -461,9 +482,10 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     return {};
   }
 
-  async function changeGuild(body: Body): Promise<Done> {
+  // `whole` for fields that only work together.
+  async function changeGuild(body: Body, whole = false): Promise<Done> {
     const before = { ...guild, ...(await savedImageBefore("server", guildId, guildId, Object.keys(body), guild)) } as Raw;
-    const { answer, refused } = await patchBody(Routes.guild(guildId), body, "server");
+    const { answer, refused } = whole ? { answer: (await rest.patch(Routes.guild(guildId), { body, reason })) as Raw, refused: [] } : await patchBody(Routes.guild(guildId), body, "server");
     if (answer) {
       guild = answer;
       record({
@@ -472,7 +494,8 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
         id: guildId,
         name: String(answer.name ?? copy.name),
         fields: Object.fromEntries(
-          Object.keys(body)
+          // Turning Community off takes its channels out of the settings too.
+          [...new Set([...Object.keys(body), ...("features" in body ? COMMUNITY_SETS.filter((f) => canonical(before[f] ?? null) !== canonical(answer[f] ?? null)) : [])])]
             .filter((f) => !refused.some((r) => r.field === f))
             .map((f) => [f, { before: before[f] ?? null, after: answer[f] ?? null }])
         ),
@@ -487,22 +510,36 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
 
   async function setCommunity(on: boolean): Promise<Done> {
     const features = ((guild.features as string[] | undefined) ?? []).filter((f) => f !== COMMUNITY);
-    if (!on) return changeGuild({ features });
+    if (!on) {
+      const done = await changeGuild({ features });
+      // Discord turns onboarding off with it.
+      const was = documents.onboarding;
+      const is = was?.enabled ? await readDocument(rest, guildId, "onboarding", features) : undefined;
+      if (was && is && !sameOnboarding(was, is)) {
+        documents = { ...documents, onboarding: is };
+        record({ op: "updated", kind: "onboarding", id: guildId, name: "onboarding", fields: { document: { before: was, after: is } } });
+      }
+      return done;
+    }
     const then = copy.settings;
     const [rules, updates] = [then.rules_channel_id, then.public_updates_channel_id].map((id) => (id ? ids.channel(id) : undefined));
     if (!rules || !updates) return { failed: "Its rules channel or updates channel could not be made again, and Discord needs both." };
     const body = { features: [...features, COMMUNITY], rules_channel_id: rules, public_updates_channel_id: updates };
-    const asThen = {
-      verification_level: Math.max(1, then.verification_level),
-      explicit_content_filter: then.explicit_content_filter,
-      default_message_notifications: then.default_message_notifications,
+    // Discord wants a verification level and the media filter for everyone.
+    // Beyond that they stay as they are, unless putting them back is a step
+    // of its own, further on: then it is done here, once.
+    const later = new Set(input.steps.find((x) => x.key === "settings")?.fields);
+    const level = Number((later.has("verification_level") ? then.verification_level : guild.verification_level) ?? 0);
+    const needs: Body = {
+      verification_level: Math.max(1, level),
+      explicit_content_filter: 2,
+      ...(later.has("default_message_notifications") ? { default_message_notifications: then.default_message_notifications } : {}),
     };
     try {
-      return await changeGuild({ ...body, ...asThen });
+      return await changeGuild({ ...body, ...needs }, true);
     } catch (err) {
       if (!(err instanceof DiscordAPIError) || err.status !== 400) throw err;
-      // What Discord asks of a server when Community is turned on.
-      return changeGuild({ ...body, ...asThen, explicit_content_filter: 2, default_message_notifications: 1 });
+      return changeGuild({ ...body, ...needs, default_message_notifications: 1 }, true);
     }
   }
 
@@ -538,11 +575,12 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     const notes: string[] = [];
     let doc: Documents[typeof kind];
     if (kind === "onboarding") {
-      const want = wantedOnboarding(copy.onboarding!, input.now.onboarding!, ids, listed);
+      const base = BigInt(roles.find((r) => r.id === guildId)?.permissions ?? 0);
+      const want = wantedOnboarding(copy.onboarding!, ids, (id) => channels.has(id) && seenByAll(guildId, base, channels.get(id)!.permission_overwrites));
       doc = want.doc;
       notes.push(...want.notes);
     } else if (kind === "welcome_screen") {
-      const want = wantedWelcome(copy.welcome_screen!, input.now.welcome_screen!, ids, listed);
+      const want = wantedWelcome(copy.welcome_screen!, ids);
       doc = want.doc;
       notes.push(...want.notes);
     } else if (kind === "widget") {
@@ -563,13 +601,14 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     }
     documents = { ...documents, [kind]: after };
     record({ op: "updated", kind, id: guildId, name: kind, fields: { document: { before: live, after } } });
-    return { notes, ...(left ? { partly: left } : {}) };
+    // Trying that again changes nothing until the server is another one.
+    return { notes: [...notes, ...(left ? [left] : [])] };
   }
 
   async function putAutomod(s: Step): Promise<Done> {
     const rule = copy.automod!.find((r) => r.id === s.copyId)!;
     const live = s.liveId ? input.now.automod!.find((r) => r.id === s.liveId) : undefined;
-    const want = wantedAutomod(rule, live, ids, listed);
+    const want = wantedAutomod(rule, ids);
     if (want.rule.actions.length === 0) return { failed: "The only thing it did was send alerts to a channel that is gone." };
     const notes = [...want.notes];
     // Discord may not take a channel the bot cannot see for the alerts. The
@@ -589,10 +628,12 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     if (!live) {
       const made = automodOf(await send((r) => rest.post(Routes.guildAutoModerationRules(guildId), { body: automodBody(r, true), reason })));
       madeAgain(undefined, rule.id, { op: "created", kind: "automod", id: made.id, name: rule.name });
+      lists.automod.push(made as unknown as Raw);
       return { id: made.id, notes };
     }
     const after = automodOf(await send((r) => rest.patch(Routes.guildAutoModerationRule(guildId, live.id), { body: automodBody(r, false), reason })));
     if (live.id !== rule.id) input.onId(rule.id, live.id);
+    Object.assign(lists.automod.find((x) => x.id === live.id) ?? {}, after);
     record({
       op: "updated",
       kind: "automod",
@@ -671,6 +712,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
         });
       }
       channels.delete(id);
+      guild = { ...guild, ...Object.fromEntries(pointsAt.map((x) => [x, null])) };
       for (const child of children) channels.get(child)!.parent_id = null;
       return {};
     }
@@ -799,6 +841,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       results.push({ step, status: "not_tried", notes: blocked.has(kind) ? [blocked.get(kind)!] : [] });
       continue;
     }
+    const sofar = entries.length;
     try {
       const done = await carryOut(step);
       results.push({
@@ -810,8 +853,9 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       inARow.delete(kind);
       trouble = 0;
     } catch (err) {
-      const why = whyFailed(err);
-      results.push({ step, status: "failed", notes: [why] });
+      const some = entries.length > sofar;
+      const why = whyFailed(err, some ? "" : undefined);
+      results.push({ step, status: some ? "partly" : "failed", notes: [some ? `Some of it was done. ${why}` : why] });
       if (isTokenRejected(err) || isNetworkError(err)) stopped = { why, kind: "trouble" };
       else if (isTimeout(err) || isDiscordServerError(err)) {
         trouble += 1;
@@ -825,7 +869,8 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
         const same = inARow.get(kind);
         const n = same?.why === why ? same.n + 1 : 1;
         inARow.set(kind, { why, n });
-        if (n >= SAME_IN_A_ROW) blocked.set(kind, `Not tried: the ${SAME_IN_A_ROW} before it were refused the same way (${why})`);
+        const most = err instanceof DiscordAPIError && FULL.has(Number(err.code)) ? 1 : ONE_BY_ONE.has(step.part) ? SAME_ONE_BY_ONE : SAME_IN_A_ROW;
+        if (n >= most) blocked.set(kind, `Not tried: the ${n === 1 ? "one" : n} before it ${n === 1 ? "was" : "were"} refused the same way (${why})`);
       }
     }
     input.onStep?.(i + 1, input.steps.length);
@@ -833,9 +878,19 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
   if (!stopped && blocked.size > 0 && results.some((r) => r.status === "not_tried")) {
     stopped = { why: [...blocked.values()][0]!, kind: "limit" };
   }
-  return { results, entries, ...(stopped ? { stopped } : {}), ids: { roles: roleIds, channels: channelIds, emojis: emojiIds } };
+  const left = {
+    ...input.now,
+    settings: settingsOf(guild),
+    roles: [...shapes.values()].filter((r) => roles.some((x) => x.id === r.id)),
+    channels: [...channels.values()],
+    ...lists,
+    ...documents,
+  } as unknown as ServerCopy;
+  return { results, entries, ...(stopped ? { stopped } : {}), left };
 }
 
+// What Discord sets by itself when Community goes on or off.
+const COMMUNITY_SETS = ["rules_channel_id", "public_updates_channel_id", "safety_alerts_channel_id", "verification_level", "explicit_content_filter", "default_message_notifications"];
 // Undo gives a role back to at most this many people.
 const MOST_GIVEN_BACK = 1000;
 

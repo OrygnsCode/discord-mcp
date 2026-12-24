@@ -275,6 +275,8 @@ export async function trouble(check) {
       check(/Only 0 of the 4 channels to make again fit: this server can have 500 and has 500\. Delete some first, or use remove_newer/.test(text(without.data.preview.cannot_or_will_not)), "restore: no room for what is made again is said before anything runs");
       const r = await call("restore_backup", { backup: "ok", remove_newer: true });
       check(!r.isError && s.channels.size === 4 && differences(good, portrait(s)).length === 0 && /it is as in the backup/.test(r.summary), `restore: with remove_newer a server filled to the last channel is cleared first (${r.summary})`);
+      const u = await call("undo_change", { change_id: r.data.change_id });
+      check(!u.warnings.length && s.channels.size === 500, `undo: and filled again in one go (${u.summary})`);
     }
     {
       const { s, mods, member, call } = await world();
@@ -677,6 +679,311 @@ export async function trouble(check) {
       check(/welcome screen is not as in the backup: that takes a Community server, and this one is not now/.test(r.summary), `restore: the welcome screen of a server that is no Community any more is said (${r.summary})`);
     }
 
+    // --- the second look ---------------------------------------------------
+    {
+      // Rewritten while the restore was at work: not part of the yes.
+      const { s, mods, general, raw, call } = await world({}, ({ mods: m }) => { m.permissions = String(P.Administrator); });
+      mods.permissions = String(P.Administrator | P.AddReactions); general.topic = "nuked"; s.guild.name = "x";
+      s.trouble = (when, m, p) => {
+        if (when !== "before" || m !== "PATCH") return undefined;
+        if (p.endsWith(`/roles/${mods.id}`)) { mods.permissions = "0"; return held("PATCH", "/guilds/:id/roles/:id", 480_000); }
+        if (p === `/channels/${general.id}`) { general.topic = "written by the owner just now"; return held("PATCH", "/channels/:id", 480_000); }
+        return undefined;
+      };
+      const first = await call("restore_backup", { backup: "ok" });
+      s.trouble = undefined;
+      const next = await raw("restore_backup", { continue_id: first.data.continue_id });
+      check(next.data.confirm_token && mods.permissions === "0" && general.topic === "written by the owner just now" && /gets powers back/.test(text(next.data.preview.look_at)), `restore: what somebody changed while it ran is asked about, and not undone or handed back (${next.summary})`);
+    }
+    {
+      const { s, raw, call } = await world({}, ({ s: x }) => { x.addRule({ at: Date.now() - DAY, name: "words", trigger_metadata: { keyword_filter: ["a"] } }); });
+      s.automod.length = 0;
+      s.trouble = (when, m, p) => { if (when !== "before" || m !== "POST" || !/rules$/.test(p)) return undefined; if (!s.automod.length) s.addRule({ name: "words", trigger_metadata: { keyword_filter: ["mine"] } }); return refuse(500, "Internal Server Error", m, p); };
+      const first = await call("restore_backup", { backup: "ok" });
+      s.trouble = undefined;
+      const next = await raw("restore_backup", { continue_id: first.data.continue_id });
+      check(next.data.confirm_token && s.automod[0].trigger_metadata.keyword_filter[0] === "mine", "restore: nor is a rule somebody just made by the old name overwritten");
+    }
+    {
+      // The look-alike changes while it waits.
+      const { s, staff, raw, call } = await world({}, ({ s: x, staff: c }) => { const crew = x.addRole({ at: Date.now() - DAY, name: "Crew", position: 1 }); c.permission_overwrites.push({ id: crew.id, type: 0, allow: String(P.ViewChannel), deny: "0" }); });
+      s.dropRole(role(s, "Crew").id); s.addRole({ name: "Crew", position: 1 });
+      s.trouble = holding(`/channels/${staff.id}`, ["permission_overwrites"]);
+      const first = await call("restore_backup", { backup: "ok" });
+      s.trouble = undefined;
+      s.dropRole(role(s, "Crew").id); s.addRole({ name: "Crew", position: 1 });
+      const next = await raw("restore_backup", { continue_id: first.data.continue_id });
+      check(next.data.confirm_token && !perms(s, staff).includes("Crew"), `restore: nor does another look-alike get in on going on (${next.summary})`);
+    }
+    {
+      // A rule made without a role that failed, and mended without asking.
+      const { s, mods, raw, call } = await world({}, ({ s: x, mods: m }) => { x.addRule({ at: Date.now() - DAY, name: "words", trigger_metadata: { keyword_filter: ["a"] }, exempt_roles: [m.id] }); });
+      s.dropRole(mods.id); s.automod.length = 0;
+      s.trouble = failing("POST", /roles$/);
+      const first = await call("restore_backup", { backup: "ok" });
+      const next = await raw("restore_backup", { continue_id: first.data.continue_id });
+      check(!next.data.confirm_token && s.automod[0].exempt_roles[0] === role(s, "Mod").id, `restore: a rule made without a role that failed gets it once that is back (${next.summary})`);
+    }
+    {
+      const { s, call } = await world({}, ({ s: x }) => { x.addRule({ at: Date.now() - DAY, name: "words", trigger_metadata: { keyword_filter: ["a"] } }); });
+      s.automod.length = 0;
+      for (let i = 0; i < 6; i += 1) s.addRule({ name: `raid ${i}`, trigger_metadata: { keyword_filter: ["x"] } });
+      const r = await call("restore_backup", { backup: "ok", remove_newer: true });
+      check(!r.data.not_done && s.automod.map((x) => x.name).join() === "words", `restore: AutoMod filled with rules is cleared first (${r.summary})`);
+    }
+    {
+      // Two halves of onboarding, whose questions get new ids each time.
+      const { s, mods, raw, call } = await world({}, ({ s: x, rules, staff, mods: m }) => {
+        x.guild.features.push("COMMUNITY"); Object.assign(x.guild, { rules_channel_id: rules.id, public_updates_channel_id: staff.id, explicit_content_filter: 2 });
+        const at = () => x.newId(Date.now() - DAY);
+        x.onboarding = { enabled: false, mode: 0, default_channel_ids: [rules.id], prompts: [{ id: at(), type: 0, title: "Who?", single_select: true, required: false, in_onboarding: true, options: [["mod", m.id], ["reader", undefined]].map(([title, r]) => ({ id: at(), title, description: null, emoji_id: null, emoji_name: null, emoji_animated: false, role_ids: r ? [r] : [], channel_ids: [rules.id] })) }] };
+      });
+      s.dropRole(mods.id); s.onboarding = { enabled: false, mode: 0, default_channel_ids: [], prompts: [] };
+      s.trouble = failing("POST", /roles$/);
+      const first = await call("restore_backup", { backup: "ok" });
+      const next = await raw("restore_backup", { continue_id: first.data.continue_id });
+      check(s.onboarding.prompts[0]?.options[0].role_ids[0] === role(s, "Mod").id, `restore: an answer gives its role again once that is back (${next.summary})`);
+      const u = await call("undo_change", { change_ids: next.data.change_ids });
+      check(!u.warnings.length && s.onboarding.prompts.length === 0, `undo: onboarding written twice goes back all the way (${u.summary})`);
+    }
+    {
+      // Community goes off, and onboarding with it.
+      const { s, raw, call } = await world();
+      const rooms = Array.from({ length: 8 }, (_, i) => s.addChannel({ name: `room-${i}` }));
+      s.guild.features.push("COMMUNITY"); Object.assign(s.guild, { rules_channel_id: rooms[0].id, public_updates_channel_id: rooms[1].id, safety_alerts_channel_id: rooms[2].id, explicit_content_filter: 2, verification_level: 2 });
+      s.onboarding = { enabled: true, mode: 0, default_channel_ids: rooms.map((c) => c.id), prompts: [] };
+      const r = await call("restore_backup", { backup: "ok" });
+      const off = !s.isCommunity() && !s.onboarding.enabled;
+      const u = await call("undo_change", { change_id: r.data.change_id });
+      check(off && !u.warnings.length && s.isCommunity() && s.onboarding.enabled && s.guild.safety_alerts_channel_id === rooms[2].id, `undo: Community and onboarding go on again together (${u.summary} ${u.warnings})`);
+      // The same, where Discord would not turn onboarding on any more.
+      const again = await call("restore_backup", { backup: "ok" });
+      for (const c of rooms.slice(3, 6)) s.dropChannel(c.id);
+      const less = await call("undo_change", { change_id: again.data.change_id });
+      check(!less.warnings.length && s.isCommunity() && !s.onboarding.enabled && s.onboarding.default_channel_ids.length === 5 && /It stays off/.test(text(less.data)), `undo: and as far as Discord takes it (${less.summary} ${less.warnings})`);
+      check(!(await raw("list_changes")).isError, "undo: with all of it listed");
+    }
+    {
+      // What a server that is no Community any more cannot have.
+      const { s, raw } = await world({}, ({ s: x, rules, staff, info }) => {
+        x.guild.features.push("COMMUNITY"); Object.assign(x.guild, { rules_channel_id: rules.id, public_updates_channel_id: staff.id, explicit_content_filter: 2 });
+        for (const [i, n] of ["one", "stage", "two"].entries()) x.addChannel({ at: Date.now() - DAY, type: n === "stage" ? 13 : 2, name: n, parent_id: info.id, position: i });
+        x.onboarding = { enabled: false, mode: 0, default_channel_ids: [rules.id], prompts: [] };
+      });
+      s.guild.features = []; Object.assign(s.guild, { rules_channel_id: null, public_updates_channel_id: null });
+      s.dropChannel(named(s, "stage")[0].id); s.onboarding = { enabled: false, mode: 0, default_channel_ids: [], prompts: [] };
+      const p = await raw("restore_backup", { backup: "ok", leave: ["Community"] });
+      check(!/undefined/.test(text(p)) && p.data.not_as_in_backup?.filter((x) => /nboarding/.test(x)).length === 1, `restore: what cannot come back is said once and in words (${text(p.data)})`);
+      for (const n of ["rules", "staff"]) s.dropChannel(named(s, n)[0].id);
+      const q = await raw("restore_backup", { backup: "ok", leave: ["rules", "staff"] });
+      check(!/undefined/.test(text(q)) && q.data.not_as_in_backup?.filter((x) => /nboarding/.test(x)).length === 1, `restore: also where Community has lost its channels (${text(q.data)})`);
+    }
+    {
+      // Community comes back without a word about the verification level.
+      const { s, call } = await world({}, ({ s: x, rules, staff }) => { x.guild.features.push("COMMUNITY"); Object.assign(x.guild, { rules_channel_id: rules.id, public_updates_channel_id: staff.id, explicit_content_filter: 2, verification_level: 1 }); });
+      s.guild.features = []; Object.assign(s.guild, { rules_channel_id: null, public_updates_channel_id: null, verification_level: 4 });
+      const r = await call("restore_backup", { backup: "ok", leave: ["verification level"] });
+      check(s.isCommunity() && s.guild.verification_level === 4 && /as in the backup, but for what was left alone/.test(r.summary), `restore: Community goes on without lowering the verification level that was to be left alone (${s.guild.verification_level}; ${r.summary})`);
+    }
+    {
+      const { s, raw, call } = await world({}, ({ s: x }) => { x.addEmoji({ at: Date.now() - DAY, name: "logo", bytes: picture("ours") }); x.addEmoji({ at: Date.now() - DAY, name: "same", bytes: picture("same") }); });
+      for (const e of [...s.emojis]) s.dropEmoji(e.id);
+      s.addEmoji({ name: "logo", bytes: picture("theirs") }); s.addEmoji({ name: "same", bytes: picture("same") });
+      const c = await raw("compare_backup", { backup: "ok" });
+      check(c.data.deleted.join() === ":logo:" && c.data.made_since.join() === ":logo:", `compare: an emoji replaced under its old name is another one, the same picture again is not (${text(c.data)})`);
+      await call("restore_backup", { backup: "ok", remove_newer: true });
+      check(s.emojis.length === 2 && (await raw("compare_backup", { backup: "ok" })).summary.startsWith("Nothing changed"), "restore: and the old picture comes back in its place");
+    }
+    {
+      // Three channels the bot may not touch say nothing about the fourth.
+      const { s, call } = await world({ admin: false }, ({ s: x }) => {
+        const own = (allow, deny) => ({ id: x.BOT, type: 1, allow: String(allow), deny: String(deny) });
+        for (const n of ["a", "b", "c"]) x.addChannel({ at: Date.now() - DAY, name: n, permission_overwrites: [own(P.ViewChannel, P.ManageChannels)] });
+        x.addChannel({ at: Date.now() - DAY, name: "vip", permission_overwrites: [{ id: x.G, type: 0, allow: "0", deny: String(P.ViewChannel) }, own(P.ViewChannel, 0n)] });
+      });
+      for (const n of ["a", "b", "c"]) named(s, n)[0].topic = "nuked";
+      named(s, "vip")[0].permission_overwrites = [];
+      const r = await call("restore_backup", { backup: "ok" });
+      check(r.data.not_done?.length === 3 && perms(s, named(s, "vip")[0]).includes("@everyone +0 -1024"), `restore: a few channels the bot may not change do not keep the others open (${r.summary})`);
+    }
+    {
+      const { s, mods, raw, call } = await world();
+      mods.permissions = "0"; s.guild.name = "x";
+      s.trouble = failing("PATCH", /\/roles\/\d+$/);
+      const first = await call("restore_backup", { backup: "ok" });
+      mods.position = 9;
+      const stuck = await raw("restore_backup", { continue_id: first.data.continue_id });
+      check(stuck.isError && /1 step\(s\) of that restore are left, and the bot cannot do them as things are: The role "Mod"/.test(stuck.summary), `restore: what the bot cannot do any more is not called done (${stuck.summary})`);
+      s.botRole.position = 20;
+      const next = await raw("restore_backup", { continue_id: first.data.continue_id });
+      check(!next.isError && mods.permissions !== "0" || next.data.confirm_token, `restore: and can go on once it can (${next.summary})`);
+    }
+    {
+      // How a person is called depends on what else was read.
+      const { s, staff, bob, raw } = await world();
+      await raw("set_backup_schedule", { include_member_roles: true });
+      staff.permission_overwrites.push({ id: bob, type: 1, allow: String(P.ViewChannel), deny: "0" });
+      const p = await raw("restore_backup", { backup: "ok" });
+      const r = await raw("restore_backup", { backup: "ok", confirm_token: p.data.confirm_token });
+      check(!r.data.confirm_token && !perms(s, staff).includes("bob"), `restore: a person called by ID in one look and by name in the next is still the same person (${r.summary})`);
+    }
+    for (const parts of [["automod"], undefined]) {
+      // The raid's rule named a channel that is gone by the time of the undo.
+      const { s, raw, call } = await world({}, ({ s: x }) => { x.addRule({ at: Date.now() - DAY, name: "words", trigger_metadata: { keyword_filter: ["a"] } }); });
+      const den = s.addChannel({ name: "den" });
+      Object.assign(s.automod[0], { name: "nuked", exempt_channels: [den.id] });
+      const r = await call("restore_backup", { backup: "ok", ...(parts ? { parts } : {}) });
+      s.channels.delete(den.id);
+      const u = await call("undo_change", { change_id: r.data.change_id });
+      check(!u.warnings.length && s.automod[0].name === "nuked" && /1 thing\(s\) it named are gone and are left out/.test(text(u.data)), `undo: a rule goes back without a channel that is gone (${u.summary} ${u.warnings})`);
+      check(/already been undone/.test((await raw("undo_change", { change_id: r.data.change_id })).summary), "undo: and is done then");
+    }
+    {
+      const { s, call } = await world();
+      const { general, staff } = { general: named(s, "general")[0], staff: named(s, "staff")[0] };
+      s.guild.features.push("COMMUNITY"); Object.assign(s.guild, { rules_channel_id: general.id, public_updates_channel_id: staff.id, explicit_content_filter: 2, verification_level: 2 });
+      s.addChannel({ type: 5, name: "news" });
+      const bad = portrait(s);
+      const r = await call("restore_backup", { backup: "ok", remove_newer: true });
+      check(!s.isCommunity() && !r.data.not_done, `restore: Community that was turned on since goes off again (${r.summary})`);
+      const u = await call("undo_change", { change_id: r.data.change_id });
+      check(!u.warnings.length && differences(bad.server, portrait(s).server).length === 0 && named(s, "news")[0]?.type === 5, `undo: and on, with its channels and the kinds of channel that need it (${u.summary} ${u.warnings} ${differences(bad.server, portrait(s).server)})`);
+    }
+    {
+      const { s, raw, call } = await world({ admin: false }, ({ s: x }) => {
+        const den = x.addChannel({ at: Date.now() - DAY, name: "den", permission_overwrites: [{ id: x.G, type: 0, allow: "0", deny: String(P.ViewChannel) }] });
+        x.addRule({ at: Date.now() - DAY, name: "words", trigger_metadata: { keyword_filter: ["a"] }, exempt_channels: [den.id] });
+        x.den = den.id;
+      });
+      s.channels.delete(s.den); s.automod[0].enabled = false;
+      await call("restore_backup", { backup: "ok" });
+      check(s.automod[0].enabled && s.automod[0].exempt_channels.length === 0 && !(await raw("restore_backup", { backup: "ok" })).data.confirm_token, "restore: a rule is on again though it named a channel the bot never saw that is gone");
+    }
+    {
+      const { s, mods, raw } = await world({}, ({ s: x, mods: m }) => { x.addEmoji({ at: Date.now() - DAY, name: "vip", roles: [m.id], bytes: picture("vip") }); });
+      s.dropRole(mods.id); s.emojis[0].roles = [];
+      const only = await raw("restore_backup", { backup: "ok", parts: ["settings"] });
+      check(/The server settings of "Garden" are already as in .*Nothing else was compared/.test(only.summary), `restore: asked about one part, it speaks of that part (${only.summary})`);
+      const c = await raw("compare_backup", { backup: "ok", parts: ["channels"] });
+      check(/The role "Mod" is gone, and with it its permissions in #staff\. Restore the roles too/.test(c.summary), `compare: permissions that went with a role are said (${c.summary})`);
+      const e = await raw("compare_backup", { backup: "ok", parts: ["emojis"] });
+      check(/:vip: was limited to roles that are gone, so everyone can use it/.test(e.summary), `compare: and an emoji everyone can use since (${e.summary})`);
+    }
+    {
+      const { s, mods, bob, raw, call } = await world();
+      mods.permissions = "0"; s.guild.name = "x";
+      s.trouble = failing("PATCH", /\/roles\/\d+$/);
+      const first = await call("restore_backup", { backup: "ok" });
+      moveTime(200_000); s.members.get(bob).roles.push(mods.id);
+      check((await raw("restore_backup", { continue_id: first.data.continue_id })).data.confirm_token && mods.permissions === "0", "restore: going on asks when more people would get the powers than were said");
+    }
+    {
+      // One look-alike in place of another is not what the yes was for.
+      const { s, raw } = await world({}, ({ s: x, staff: c }) => { const crew = x.addRole({ at: Date.now() - DAY, name: "Crew", position: 1 }); c.permission_overwrites.push({ id: crew.id, type: 0, allow: String(P.ViewChannel), deny: "0" }); });
+      s.dropRole(role(s, "Crew").id); s.addRole({ name: "Crew", position: 1 });
+      const p = await raw("restore_backup", { backup: "ok" });
+      s.dropRole(role(s, "Crew").id); s.addRole({ name: "Crew", position: 1 });
+      check((await raw("restore_backup", { backup: "ok", confirm_token: p.data.confirm_token })).data.confirm_token && !perms(s, named(s, "staff")[0]).includes("Crew"), "restore: a yes for one role of a name is none for the next");
+    }
+    {
+      const { s, mods, admins, member, raw, call, good } = await world();
+      for (const r of [member, mods, admins]) s.dropRole(r.id);
+      s.trouble = failing("POST", /roles$/);
+      const first = await call("restore_backup", { backup: "ok" });
+      await raw("restore_backup", { continue_id: first.data.continue_id });
+      check(text(portrait(s).role_order) === text(good.role_order), `restore: a role made only on going on takes its place in the list (${text(portrait(s).role_order)})`);
+    }
+    {
+      const { s, staff, info, raw, call } = await world();
+      s.dropChannel(staff.id);
+      for (let i = 0; i < 49; i += 1) s.addChannel({ name: `raid-${i}`, parent_id: info.id });
+      check(/Only 0 of the 1 channels in the category "Info" to make again fit/.test(text((await raw("restore_backup", { backup: "ok" })).data.preview.cannot_or_will_not).replace(/\\/g, "")), "restore: no room in a category is said");
+      const r = await call("restore_backup", { backup: "ok", remove_newer: true });
+      check(!r.data.not_done && named(s, "staff")[0]?.parent_id === info.id, `restore: and made first where what fills it goes (${r.summary})`);
+    }
+    {
+      const { s, call } = await world({}, ({ s: x }) => { for (let i = 0; i < 40; i += 1) x.addEmoji({ at: Date.now() - DAY, name: `e${i}`, bytes: picture(`e${i}`) }); });
+      s.emojis = []; for (let i = 0; i < 50; i += 1) s.addEmoji({ name: `raid${i}`, bytes: picture(`r${i}`) });
+      const r = await call("restore_backup", { backup: "ok", remove_newer: true });
+      const u = await call("undo_change", { change_id: r.data.change_id });
+      check(!r.data.not_done && !u.warnings.length && s.emojis.length === 50, `undo: of a restore that emptied a full list, in one go (${r.summary} ${u.summary})`);
+    }
+    {
+      const { s, call } = await world({}, ({ s: x, mods: m }) => { x.guild.features.push("ROLE_ICONS", "ENHANCED_ROLE_COLORS"); x.guild.premium_tier = 3; m.unicode_emoji = "🔥"; m.colors = { primary_color: 1, secondary_color: 2, tertiary_color: null }; x.addChannel({ at: Date.now() - DAY, type: 2, name: "music", bitrate: 384_000 }); });
+      s.guild.features = []; s.guild.premium_tier = 0;
+      s.dropRole(role(s, "Mod").id); s.dropChannel(named(s, "music")[0].id);
+      const r = await call("restore_backup", { backup: "ok" });
+      check(/2 thing\(s\) are not as in the backup/.test(r.summary) && /audio quality was 384 kbps, now 96 kbps/.test(text(r.data.not_as_in_backup)) && /color was/.test(text(r.data.not_as_in_backup)), `restore: what the server's boosts do not allow any more is not called as in the backup (${text(r.data.not_as_in_backup)})`);
+    }
+    {
+      // A backup made while this computer's clock was ahead.
+      const { s, raw } = await (async () => { const w = smallServer(); const t = await toolsOver(w.s); moveTime(600_000); await t.raw("backup_server", { label: "ok" }); moveTime(-540_000); return { ...w, ...t }; })();
+      s.addRole({ name: "raider", permissions: String(P.Administrator), position: 1 }); s.addChannel({ name: "den" });
+      const c = await raw("compare_backup", { backup: "ok" });
+      check(/1 new/.test(c.summary) && /#den is not in the backup, though it seems to be older/.test(c.summary), `compare: what was made since is said whatever the clock was (${c.summary} ${text(c.data)})`);
+      moveTime(600_000);
+    }
+    {
+      const { s, ann, call } = await world({}, () => {}, { include_member_roles: true });
+      const had = [...s.members.get(ann).roles]; s.members.get(ann).roles = [];
+      let n = 0;
+      s.trouble = (when, m, p) => (when === "before" && m === "PUT" && /members\/\d+\/roles/.test(p) && ++n === 2 ? refuse(500, "Internal Server Error", m, p) : undefined);
+      const r = await call("restore_backup", { backup: "ok" });
+      check(had.length === 2 && !r.isError && r.data.change_id && s.members.get(ann).roles.length === 1 && /did not go through in full/.test(r.summary), `restore: one of two roles given back is not nothing (${r.summary})`);
+    }
+    for (const community of [false, true]) {
+      const { s, call } = await world({}, ({ s: x, rules, staff }) => { if (community) { x.guild.features.push("COMMUNITY"); Object.assign(x.guild, { rules_channel_id: rules.id, public_updates_channel_id: staff.id, explicit_content_filter: 2 }); } });
+      const den = s.addChannel({ name: "alerts" }); s.guild.safety_alerts_channel_id = den.id; s.guild.name = "x";
+      const r = await call("restore_backup", { backup: "ok", remove_newer: true });
+      const u = await call("undo_change", { change_id: r.data.change_id });
+      check(!u.warnings.length && s.guild.name === "x" && s.guild.safety_alerts_channel_id === named(s, "alerts")[0].id, `undo: the safety alerts channel is pointed at again (${u.summary} ${u.warnings})`);
+    }
+    {
+      const { s, raw } = await world({ admin: false });
+      s.botRole.permissions = String(BigInt(s.botRole.permissions) & ~(P.ManageGuildExpressions | P.CreateGuildExpressions));
+      s.addEmoji({ name: "raid", bytes: picture("raid") });
+      const p = await raw("restore_backup", { backup: "ok", remove_newer: true });
+      check(!p.data.confirm_token && /What was made since stays among the emoji: the bot is missing Manage Expressions/.test(p.summary), `restore: deletions the bot may not do are not promised (${p.summary})`);
+    }
+    {
+      const { s, raw, call } = await world();
+      for (let i = 0; i < 80; i += 1) s.addRole({ name: `new-${i}`, position: 1 });
+      const p = await raw("restore_backup", { backup: "ok", remove_newer: true });
+      check(Array.from({ length: 80 }, (_, i) => `"new-${i}"`).every((n) => p.data.preview.changes.roles.join().includes(n)), "restore: the preview names all of what it deletes");
+      check(!(await call("restore_backup", { backup: "ok", remove_newer: true })).data.not_done, "restore: and deletes it");
+    }
+    {
+      // Onboarding that Discord will not turn on: once, not for ever.
+      const { s, raw, call } = await world({}, ({ s: x, rules, staff }) => {
+        const rooms = Array.from({ length: 8 }, (_, i) => x.addChannel({ at: Date.now() - DAY, name: `room-${i}` }));
+        x.guild.features.push("COMMUNITY"); Object.assign(x.guild, { rules_channel_id: rules.id, public_updates_channel_id: staff.id, explicit_content_filter: 2 });
+        x.onboarding = { enabled: true, mode: 0, default_channel_ids: rooms.map((c) => c.id), prompts: [] };
+      });
+      s.onboarding = { enabled: false, mode: 0, default_channel_ids: [], prompts: [] };
+      for (const n of ["room-0", "room-1"]) named(s, n)[0].permission_overwrites = [{ id: s.G, type: 0, allow: "0", deny: String(P.ViewChannel) }];
+      const r = await call("restore_backup", { backup: "ok", leave: ["room-0", "room-1"] });
+      check(!r.data.not_done && !r.data.continue_id && s.onboarding.default_channel_ids.length === 6 && /2 of its default channels are left out: not everyone sees them.*It stays off: Discord turns it on only with at least 7/.test(text(r.preview.data.preview.changes)), `restore: onboarding goes back as far as Discord takes it, and that is said before (${r.summary})`);
+      check(!(await raw("restore_backup", { backup: "ok", leave: ["room-0", "room-1"] })).data.confirm_token, "restore: with nothing left to try again");
+    }
+    {
+      const { raw } = await world();
+      const back = patched({ writeFileSync: (w) => (p, d, o) => { if (typeof p === "string" && p.includes("backups")) throw full(); return w(p, d, o); } });
+      const r = await raw("backup_server", { label: "two" });
+      back();
+      check(r.isError && /Nothing was saved: this computer did not let the backup be written \(the disk is full\)/.test(r.summary), `backups: a full disk is said in words (${r.summary})`);
+    }
+    {
+      const { s, staff, raw, call } = await world();
+      s.dropChannel(staff.id);
+      await call("restore_backup", { backup: "ok" });
+      const { loadAliases, saveAlias } = await import("../dist/builder/records.js");
+      const had = Object.keys(loadAliases(s.G)).length;
+      const back = patched({ writeFileSync: (w) => (p, d, o) => { if (typeof p === "string" && p.includes("aliases.json")) { w(p, "", o); throw full(); } return w(p, d, o); } });
+      let threw = false; try { saveAlias(s.G, "123456789012345678", "123456789012345679"); } catch { threw = true; }
+      back();
+      check(threw && had > 0 && Object.keys(loadAliases(s.G)).length === had && !(await raw("restore_backup", { backup: "ok" })).data.confirm_token, "records: a full disk does not empty the list of what came back under which ID");
+    }
+
     // --- the disk ----------------------------------------------------------
     {
       const { s, raw } = await world();
@@ -737,6 +1044,15 @@ export async function trouble(check) {
       s.emojis = [];
       const r = await call("restore_backup", { backup: "ok" });
       check(!r.isError && s.emojis.length === 1, `backups: and keeps its pictures while others are deleted (${r.summary})`);
+    }
+    {
+      const { s, raw, call } = await world({}, ({ s: x }) => { x.addEmoji({ at: Date.now() - DAY, name: "wave", bytes: picture("wave") }); });
+      writeFileSync(join(folder(s), "20250101-000003-abcd.json.gz"), "cut off halfw");
+      check(/1 backup file of this server is damaged and cannot be used/.test((await raw("list_backups")).warnings.join()), "backups: a file nothing can be got out of is said");
+      await call("delete_backup", { backup: "ok" });
+      moveTime(3 * 60 * 60_000);
+      store.sweepNowAndThen();
+      check(readdirSync(join(folder(s), "files")).length === 0, "backups: and does not keep unused pictures for ever");
     }
     {
       const { s, raw, call } = await world({}, ({ s: x }) => { x.addEmoji({ at: Date.now() - DAY, name: "wave", bytes: picture("wave") }); });
@@ -850,7 +1166,7 @@ export async function trouble(check) {
       // Two find the same dead lock, and the other one is faster.
       by({ at: Date.now() - DAY });
       let once = true;
-      const back = patched({ renameSync: (r) => (from, to) => { if (once && from === lock) { once = false; by({ key: "the other" }); } return r(from, to); } });
+      const back = patched({ openSync: (r) => (path, ...a) => { const fd = r(path, ...a); if (once && String(path).endsWith(".clearing")) { once = false; by({ key: "the other" }); } return fd; } });
       const both = store.takeLock(G, "restore", 60_000);
       back();
       check(!both && JSON.parse(fs.readFileSync(lock, "utf8")).key === "the other", "locks: two that find the same dead one do not both get it");
