@@ -236,6 +236,8 @@ async function crashCleanup() {
         await call("PATCH", `/guilds/${guildId}`, { features: g.features.filter((f) => f !== "COMMUNITY") });
       }
     }
+    const rules = (await call("GET", `/guilds/${guildId}/auto-moderation/rules`)) ?? [];
+    for (const r of rules.filter((x) => /^omnitest/i.test(x.name ?? ""))) await call("DELETE", `/guilds/${guildId}/auto-moderation/rules/${r.id}`);
     const channels = (await call("GET", `/guilds/${guildId}/channels`)) ?? [];
     for (const c of channels.filter((x) => /^omnitest/i.test(x.name ?? "")).sort((a, b) => (a.type === 4) - (b.type === 4))) {
       await call("DELETE", `/channels/${c.id}`);
@@ -3009,7 +3011,17 @@ try {
   // category change per request), then undone with Discord's exact
   // positions compared with before.
   {
-    const listNow = async () => (await (await fetch(`https://discord.com/api/v10/guilds/${guildId}/channels`, { headers: auth })).json());
+    // Discord gives the list ten times a minute, to the server under test and
+    // to this suite together.
+    const listNow = async () => {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const r = await fetch(`https://discord.com/api/v10/guilds/${guildId}/channels`, { headers: auth });
+        const body = await r.json();
+        if (r.status !== 429) return body;
+        await new Promise((res) => setTimeout(res, Math.ceil((body.retry_after ?? 1) * 1000) + 250));
+      }
+      throw new Error("still rate limited on the channel list");
+    };
     const inOrder = (list, parent) =>
       list.filter((c) => c.parent_id === parent).sort((a, b) => a.position - b.position || (BigInt(a.id) < BigInt(b.id) ? -1 : 1)).map((c) => c.id);
     const snap = (list) => JSON.stringify(list.filter((c) => /^omnitest-ord-/.test(c.name)).map((c) => [c.id, c.parent_id ?? null, c.position]).sort());
@@ -3353,6 +3365,139 @@ try {
       for (const code of made.invites) await api("DELETE", `/invites/${code}`).catch(() => {});
       for (const id of made.channels.filter(Boolean)) await api("DELETE", `/channels/${id}`).catch(() => {});
       for (const id of made.roles.filter(Boolean)) await api("DELETE", `/guilds/${guildId}/roles/${id}`).catch(() => {});
+    }
+  }
+
+  // Backups: a copy is made, things are wrecked behind the server's back,
+  // the restore puts them back, and undo takes the restore back.
+  console.log("\n--- backups ---");
+  {
+    const LABEL = "omnitest backup";
+    const PARTS = ["roles", "channels", "emojis", "automod"];
+    const api = async (method, path, body) => {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const r = await fetch(`https://discord.com/api/v10${path}`, {
+          method,
+          headers: { ...auth, ...(body ? { "Content-Type": "application/json" } : {}) },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        if (r.status === 429) {
+          const b = await r.json();
+          await new Promise((res) => setTimeout(res, Math.ceil((b.retry_after ?? 1) * 1000) + 250));
+          continue;
+        }
+        return r.status === 204 ? null : r.json().catch(() => null);
+      }
+      throw new Error(`still rate limited on ${path}`);
+    };
+    const G = `/guilds/${guildId}`;
+    const VIEW = 1024n;
+    const SEND = 2048n;
+    const ours = (list) => (Array.isArray(list) ? list : []).filter((x) => (x.name ?? "").startsWith("omnitest-bk"));
+    // Everything of ours by name, so that new ids compare equal.
+    const look = async () => {
+      const [roles, channels, emojis, automod] = await Promise.all([api("GET", `${G}/roles`), api("GET", `${G}/channels`), api("GET", `${G}/emojis`), api("GET", `${G}/auto-moderation/rules`)]);
+      const name = new Map([...roles, ...channels].map((x) => [x.id, x.name]));
+      return JSON.stringify({
+        roles: ours(roles).sort((a, b) => b.position - a.position).map((r) => [r.name, r.permissions, r.colors?.primary_color, r.hoist, r.mentionable]),
+        channels: ours(channels)
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((c) => [
+            c.name, c.type, c.topic ?? null, c.rate_limit_per_user ?? 0, c.user_limit ?? 0, name.get(c.parent_id) ?? null,
+            (c.available_tags ?? []).map((t) => [t.name, t.moderated]),
+            (c.permission_overwrites ?? []).map((o) => [name.get(o.id) ?? o.id, o.allow, o.deny]).sort((a, b) => a[0].localeCompare(b[0])),
+          ]),
+        order: ours(channels).filter((c) => c.type === 0).sort((a, b) => a.position - b.position).map((c) => c.name),
+        emojis: ours(emojis.map((e) => ({ ...e, name: e.name.replace("omnitest_bk", "omnitest-bk") }))).map((e) => e.name).sort(),
+        automod: ours(automod).map((r) => [r.name, r.trigger_metadata?.keyword_filter, (r.exempt_roles ?? []).map((id) => name.get(id))]),
+      });
+    };
+    const clear = async () => {
+      for (const r of ours(await api("GET", `${G}/auto-moderation/rules`))) await api("DELETE", `${G}/auto-moderation/rules/${r.id}`);
+      for (const c of ours(await api("GET", `${G}/channels`)).sort((a, b) => (a.type === 4) - (b.type === 4))) await api("DELETE", `/channels/${c.id}`);
+      for (const r of ours(await api("GET", `${G}/roles`))) await api("DELETE", `${G}/roles/${r.id}`);
+      for (const e of ((await api("GET", `${G}/emojis`)) ?? []).filter((x) => x.name.startsWith("omnitest_bk"))) await api("DELETE", `${G}/emojis/${e.id}`);
+    };
+    const forget = async () => {
+      const all = (await callToolRaw("list_backups")).data?.backups ?? [];
+      for (const b of all.filter((x) => x.label === LABEL)) {
+        const preview = await callToolRaw("delete_backup", { backup: b.backup_id });
+        await callToolRaw("delete_backup", { backup: b.backup_id, confirm_token: preview.data?.confirm_token });
+      }
+    };
+    const scheduleAtStart = (await callTool("list_backups")).data?.daily;
+    try {
+      await clear();
+      await forget();
+      const helper = await api("POST", `${G}/roles`, { name: "omnitest-bk-helper", permissions: "0", color: 0x3366cc, hoist: true, mentionable: true });
+      const guest = await api("POST", `${G}/roles`, { name: "omnitest-bk-guest", permissions: "0", color: 0 });
+      const hide = [{ id: guildId, type: 0, allow: "0", deny: String(VIEW) }, { id: helper.id, type: 0, allow: String(VIEW | SEND), deny: "0" }];
+      const category = await api("POST", `${G}/channels`, { name: "omnitest-bk-team", type: 4, permission_overwrites: hide });
+      const plans = await api("POST", `${G}/channels`, { name: "omnitest-bk-plans", type: 0, parent_id: category.id, topic: "What is next", rate_limit_per_user: 10 });
+      await api("POST", `${G}/channels`, { name: "omnitest-bk-quiet", type: 0, parent_id: category.id, permission_overwrites: [...hide, { id: guest.id, type: 0, allow: "0", deny: String(SEND) }] });
+      const open = await api("POST", `${G}/channels`, { name: "omnitest-bk-open", type: 0, parent_id: category.id, permission_overwrites: [{ id: guildId, type: 0, allow: String(VIEW), deny: "0" }] });
+      await api("POST", `${G}/channels`, { name: "omnitest-bk-ideas", type: 15, parent_id: category.id, available_tags: [{ name: "planned", moderated: true }, { name: "done" }] });
+      await api("POST", `${G}/channels`, { name: "omnitest-bk-talk", type: 2, parent_id: category.id, user_limit: 7 });
+      const emoji = await api("POST", `${G}/emojis`, { name: "omnitest_bk", image: `data:image/png;base64,${makePng(64, 200, 90, 40).toString("base64")}` });
+      await api("POST", `${G}/auto-moderation/rules`, { name: "omnitest-bk-words", event_type: 1, trigger_type: 1, trigger_metadata: { keyword_filter: ["omnitestbkword*"] }, actions: [{ type: 1 }], enabled: true, exempt_roles: [helper.id] });
+      const good = await look();
+
+      const saved = await callTool("backup_server", { label: LABEL });
+      expect(!saved.isError && typeof saved.data?.backup_id === "string", "backups: a backup is made");
+      const listed = await callTool("list_backups");
+      expect(listed.data?.backups?.some((b) => b.label === LABEL && b.holds?.channels > 0), "backups: and listed with what it holds");
+      const same = await callTool("compare_backup", { backup: LABEL, parts: PARTS });
+      expect(/Nothing changed/.test(same.summary ?? ""), "backups: right after, nothing differs");
+
+      await api("DELETE", `${G}/roles/${helper.id}`);
+      await api("DELETE", `/channels/${plans.id}`);
+      await api("DELETE", `/channels/${category.id}`);
+      await api("DELETE", `${G}/emojis/${emoji.id}`);
+      await api("PATCH", `/channels/${open.id}`, { rate_limit_per_user: 30, permission_overwrites: [{ id: guildId, type: 0, allow: "0", deny: String(SEND) }] });
+      await api("PATCH", `${G}/roles/${guest.id}`, { color: 0xff0000, hoist: true });
+      const newer = await api("POST", `${G}/channels`, { name: "omnitest-bk-newer", type: 0 });
+      await new Promise((res) => setTimeout(res, 1500));
+      const wreck = await look();
+
+      const since = await callTool("compare_backup", { backup: LABEL, parts: PARTS });
+      const said = JSON.stringify(since.data ?? {});
+      expect(["omnitest-bk-helper", "omnitest-bk-plans", "omnitest-bk-team", "omnitest_bk", "omnitest-bk-open", "omnitest-bk-guest", "omnitest-bk-newer"].every((n) => said.includes(n)), "backups: the comparison names what was deleted, changed, and made");
+      const preview = await callTool("restore_backup", { backup: LABEL, parts: PARTS, leave: ["omnitest-bk-newer"] });
+      expect(preview.data?.executed === false && typeof preview.data?.confirm_token === "string" && (await look()) === wreck, "backups: a restore previews first and changes nothing");
+      const restored = await callTool("restore_backup", { backup: LABEL, parts: PARTS, leave: ["omnitest-bk-newer"], confirm_token: preview.data?.confirm_token });
+      expect(!restored.isError && /as in the backup/.test(restored.summary ?? ""), "backups: the restore runs and checks itself");
+      const newerStayed = (await api("GET", `/channels/${newer.id}`))?.name === "omnitest-bk-newer";
+      expect(newerStayed, "backups: what was made since stays");
+      await api("DELETE", `/channels/${newer.id}`);
+      const now = await look();
+      expect(now === good, "backups: everything is as it was before the damage, read straight from Discord");
+      if (now !== good) console.log(`  was ${good}\n  is  ${now}`);
+      const nothing = await callTool("restore_backup", { backup: LABEL, parts: PARTS });
+      expect(/already as in/.test(nothing.summary ?? ""), "backups: restoring again finds nothing to do");
+
+      const undoing = await callTool("undo_change", { change_id: restored.data?.change_id });
+      const undone = await callTool("undo_change", { change_id: restored.data?.change_id, confirm_token: undoing.data?.confirm_token });
+      expect(!undone.isError, "backups: the restore can be undone");
+      const left = JSON.parse(await look());
+      expect(!left.channels.some((c) => c[0] === "omnitest-bk-plans") && !left.roles.some((r) => r[0] === "omnitest-bk-helper") && left.channels.some((c) => c[0] === "omnitest-bk-open" && c[3] === 30), "backups: undone, the server is as it was before the restore");
+
+      const unnamed = await callToolRaw("restore_backup", {});
+      expect(unnamed.isError && /Which backup/.test(unnamed.summary ?? ""), "backups: a restore without a backup asks which one");
+      const missing = await callToolRaw("restore_backup", { backup: "omnitest no such backup" });
+      expect(missing.isError && /There is no backup/.test(missing.summary ?? ""), "backups: a label nothing has is refused");
+      const deleting = await callTool("delete_backup", { backup: LABEL });
+      expect(deleting.data?.executed === false, "backups: deleting one previews first");
+      await callTool("delete_backup", { backup: LABEL, confirm_token: deleting.data?.confirm_token });
+      const after = await callTool("list_backups");
+      expect(!after.data?.backups?.some((b) => b.label === LABEL), "backups: and then it is gone");
+
+      const on = await callTool("set_backup_schedule", { daily: true });
+      expect(on.data?.daily === true, "backups: daily backups turn on");
+      const off = await callTool("set_backup_schedule", { daily: scheduleAtStart?.on === true });
+      expect(off.data?.daily === (scheduleAtStart?.on === true), "backups: and go back to how they were");
+    } finally {
+      await clear().catch(() => {});
+      await forget().catch(() => {});
     }
   }
 

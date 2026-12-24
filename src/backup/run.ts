@@ -1,17 +1,19 @@
 import { DiscordAPIError, RateLimitError, type REST } from "@discordjs/rest";
 import { Routes } from "discord-api-types/v10";
 import { holdCandidates, stuckFrom, stuckWarning, withSyncedHeld } from "../builder/categorySync.js";
+import { KEPT_ITS_CATEGORYS, makeChannel as createChannel } from "../builder/makeChannel.js";
 import { rolesBelow, type ItemKind, type RecordEntry } from "../builder/records.js";
 import { permissionWriteOrder } from "../builder/writeOrder.js";
 import { describeRateLimit, isDiscordServerError, isNetworkError, isTimeout, isTokenRejected } from "../discord/client.js";
 import { captureEmoji, captureSound, captureSticker, savedImageBefore } from "../discord/images.js";
 import { plainText, quoted } from "../discord/names.js";
-import type { RoleLite } from "../discord/preflight.js";
+import { ALL_PERMISSIONS, computeGuildPermissions, type RoleLite } from "../discord/preflight.js";
 import {
   canonical,
   CATEGORY,
   COMMUNITY,
   IMAGE_SETTINGS,
+  settingWord,
   type CopiedChannel,
   type CopiedRole,
   type CopiedSettings,
@@ -69,6 +71,9 @@ export interface RunInput {
   liveRoles: readonly RoleLite[];
   pairs: Pairs;
   scene: Scene;
+  // As in the plan (plan.ts).
+  hidden: ReadonlyMap<string, string>;
+  leave?: ReadonlySet<string>;
   steps: readonly Step[];
   reason: string;
   file: (sha: string | undefined) => { uri: string; type: string; data: Buffer } | undefined;
@@ -116,26 +121,40 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     rules_screening: input.now.rules_screening,
     widget: input.now.widget,
   };
-  const here = (): Scene => ({ ...scene, roles, known, features: (guild.features as string[] | undefined) ?? scene.features });
+  // What the bot may do changes along with the roles.
+  const here = (): Scene => {
+    const permissions = computeGuildPermissions([...scene.bot.roles], guildId, roles);
+    return { ...scene, roles, known, permissions, administrator: permissions === ALL_PERMISSIONS, features: (guild.features as string[] | undefined) ?? scene.features };
+  };
+  const leftAlone = (item: { id: string }, liveId?: string) => input.leave !== undefined && (input.leave.has(item.id) || (liveId !== undefined && input.leave.has(liveId)));
   const ids: Ids = {
     role: (id) => (id === guildId ? guildId : roleIds.get(id)),
-    channel: (id) => channelIds.get(id),
+    channel: (id) => channelIds.get(id) ?? input.hidden.get(id) ?? (channels.has(id) && !inCopy.channels.has(id) ? id : undefined),
     emoji: (id) => emojiIds.get(id),
+    hidden: (id) => !channelIds.has(id) && input.hidden.has(id),
   };
   const inCopy = { roles: new Set(copy.roles.map((r) => r.id)), channels: new Set(copy.channels.map((c) => c.id)) };
   const listed: Listed = { role: (id) => inCopy.roles.has(id), channel: (id) => inCopy.channels.has(id) };
   const madeHere = new Set<string>();
-  // One a person made again by hand takes the old one's place from here on.
-  for (const m of [roleIds, channelIds, emojiIds]) for (const [then, live] of m) if (then !== live) input.onId(then, live);
+  // A channel or emoji a person made again by hand takes the old one's place
+  // from here on. Not a role: whoever has one that only has the old name must
+  // be asked about every time.
+  const touched = new Set(input.steps.map((s) => s.part));
+  for (const [part, m] of [["channels", channelIds], ["emojis", emojiIds]] as const) {
+    if (touched.has(part)) for (const [then, live] of m) if (then !== live) input.onId(then, live);
+  }
 
   const record = (...more: RecordEntry[]) => {
     entries.push(...more);
     input.onRecord(entries);
   };
-  const nowAt = (map: Map<string, string>, copyId: string, liveId: string) => {
-    map.set(copyId, liveId);
-    madeHere.add(liveId);
-    input.onId(copyId, liveId);
+  // Something made again. The record comes first: whatever else fails, undo
+  // has to know about it.
+  const madeAgain = (map: Map<string, string> | undefined, copyId: string, entry: Extract<RecordEntry, { op: "created" }>) => {
+    map?.set(copyId, entry.id);
+    madeHere.add(entry.id);
+    record(entry);
+    input.onId(copyId, entry.id);
   };
 
   // --- one step each ---
@@ -163,8 +182,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     const shape = roleOf(made);
     shapes.set(made.id, shape);
     known.add(made.id);
-    nowAt(roleIds, role.id, made.id);
-    record({ op: "created", kind: "role", id: made.id, name: role.name });
+    madeAgain(roleIds, role.id, { op: "created", kind: "role", id: made.id, name: role.name });
     if (file && shape.icon && role.icon_file) input.noteFile(fileKey.roleIcon(shape.icon), role.icon_file);
     return { id: made.id };
   }
@@ -201,7 +219,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
 
   async function orderRoles(): Promise<Done> {
     roles = (await rest.get(Routes.guildRoles(guildId))) as RoleLite[];
-    const wanted = copy.roles.flatMap((r) => roleIds.get(r.id) ?? []);
+    const wanted = copy.roles.flatMap((r) => (leftAlone(r, roleIds.get(r.id)) ? [] : (roleIds.get(r.id) ?? [])));
     const put = await applyRoleOrder(rest, guildId, roles, scene.bot.roles, wanted, reason);
     if (!put) return {};
     if (put.roles) roles = put.roles;
@@ -217,9 +235,8 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       body: { name: e.name, image: needFile(e.file).uri, ...(only.length > 0 ? { roles: only } : {}) },
       reason,
     })) as { id: string };
-    nowAt(emojiIds, e.id, made.id);
+    madeAgain(emojiIds, e.id, { op: "created", kind: "emoji", id: made.id, name: e.name });
     input.noteFile(fileKey.emoji(made.id), e.file!);
-    record({ op: "created", kind: "emoji", id: made.id, name: e.name });
     return { id: made.id };
   }
 
@@ -232,9 +249,8 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       files: [{ key: "file", name: `sticker.${file.type === "image/gif" ? "gif" : "png"}`, contentType: file.type, data: file.data }],
       reason,
     })) as { id: string };
-    input.onId(x.id, made.id);
+    madeAgain(undefined, x.id, { op: "created", kind: "sticker", id: made.id, name: x.name });
     input.noteFile(fileKey.sticker(made.id), x.file!);
-    record({ op: "created", kind: "sticker", id: made.id, name: x.name });
     return { id: made.id };
   }
 
@@ -255,9 +271,8 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       },
       reason,
     })) as { sound_id: string };
-    input.onId(x.id, made.sound_id);
+    madeAgain(undefined, x.id, { op: "created", kind: "sound", id: made.sound_id, name: x.name });
     input.noteFile(fileKey.sound(made.sound_id), x.file!);
-    record({ op: "created", kind: "sound", id: made.sound_id, name: x.name });
     return { id: made.sound_id };
   }
 
@@ -267,8 +282,11 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     const then = ((s.part === "emojis" ? copy.emojis : s.part === "stickers" ? copy.stickers : copy.sounds) as unknown as Raw[]).find((x) => x.id === s.copyId)!;
     const live = list.find((x) => x.id === s.liveId)!;
     const body: Body = {};
+    const limited = s.fields!.includes("roles") ? (then.roles as string[]) : [];
+    const only = limited.flatMap((r) => ids.role(r) ?? []).sort();
+    if (limited.length > 0 && only.length === 0) return { failed: "The roles it was limited to are gone, so it was left as it is: everyone could have used it." };
     for (const f of s.fields!) {
-      if (f === "roles") body.roles = (then.roles as string[]).flatMap((r) => ids.role(r) ?? []).sort();
+      if (f === "roles") body.roles = only;
       else if (f === "emoji") Object.assign(body, soundEmoji(then as { emoji_id: string | null; emoji_name: string | null }));
       else body[f] = then[f];
     }
@@ -290,18 +308,38 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     const body: Body = { type: c.type, position: c.position };
     for (const [field, value] of Object.entries(want.fields)) if (value !== null && !(Array.isArray(value) && value.length === 0)) body[field] = value;
     if (body.flags === 0) delete body.flags;
-    if (want.overwrites.list.length > 0) body.permission_overwrites = want.overwrites.list;
-    const made = (await rest.post(Routes.guildChannels(guildId), { body, reason })) as Raw;
-    const shape = channelOf(made);
+    // In a category the bot cannot see, Discord makes a channel only with the
+    // category's permissions, and the bot is locked out of its own channel.
+    // One made outside can be moved there, and keeps its permissions (both
+    // checked live 2026-12-24).
+    const unseen = c.parent_id && ids.hidden(c.parent_id) ? body.parent_id : undefined;
+    if (unseen !== undefined) delete body.parent_id;
+    // One that followed its category gets everything from there, the
+    // permissions a bot may not set itself included, by being made without
+    // any of its own.
+    const parent = typeof body.parent_id === "string" ? channels.get(body.parent_id) : undefined;
+    const whole = wantedChannel(c, undefined, ids, { ...here(), administrator: true }, readAt).overwrites.list;
+    if (!parent || !sameOverwrites(whole, parent.permission_overwrites) || whole.length === 0) body.permission_overwrites = want.overwrites.list;
+    const { channel: made, kept: closed } = await createChannel(rest, guildId, body, reason);
+    let shape = channelOf(made as unknown as Raw);
     channels.set(shape.id, shape);
-    nowAt(channelIds, c.id, shape.id);
-    record({ op: "created", kind: c.type === CATEGORY ? "category" : "channel", id: shape.id, name: c.name, channelType: shape.type });
+    madeAgain(channelIds, c.id, { op: "created", kind: c.type === CATEGORY ? "category" : "channel", id: shape.id, name: c.name, channelType: shape.type });
+    const outside: string[] = [];
+    if (unseen !== undefined) {
+      try {
+        shape = channelOf((await rest.patch(Routes.channel(shape.id), { body: { parent_id: unseen }, reason })) as Raw);
+        channels.set(shape.id, shape);
+      } catch (err) {
+        if (endsRun(err)) throw err;
+        outside.push("It is outside of its category: the bot cannot see that one, and Discord did not let it move the channel there.");
+      }
+    }
     // Discord drops a setting for somebody who is not in the server.
     const kept = new Set(shape.permission_overwrites.map((o) => o.id));
     const dropped = want.overwrites.list.filter((o) => o.type === 1 && !kept.has(o.id)).length;
     return {
       id: shape.id,
-      notes: [...want.notes, ...(dropped > 0 ? [`${dropped} permission setting${dropped === 1 ? "" : "s"} of people who left the server could not be put back.`] : [])],
+      notes: [...want.notes, ...outside, ...(closed ? [KEPT_ITS_CATEGORYS] : []), ...(dropped > 0 ? [`${dropped} permission setting${dropped === 1 ? "" : "s"} of people who left the server could not be put back.`] : [])],
     };
   }
 
@@ -364,9 +402,10 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       });
     };
     let refused: Refused[] = [];
+    const whole = here().administrator;
     try {
       // Who can get in comes before what it is called.
-      if (permissions && !scene.administrator) notes.push(...(await setPermissions(live, want.overwrites.list)));
+      if (permissions && !whole) notes.push(...(await setPermissions(live, want.overwrites.list)));
       else if (permissions) body.permission_overwrites = want.overwrites.list;
       if (Object.keys(body).length > 0) {
         const { answer, refused: no } = await patchBody(Routes.channel(live.id), body, "channel");
@@ -383,7 +422,9 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     } catch (err) {
       notes.push(...stuckWarning(stuckFrom(err)));
       save();
-      throw err;
+      // Its permissions went back and the rest did not: that is not nothing.
+      if (sameOverwrites(before.permission_overwrites, channels.get(live.id)!.permission_overwrites) || endsRun(err)) throw err;
+      return { partly: `Some of it went back. ${whyFailed(err, "The rest was not tried.")}`, notes };
     }
     save();
     return { ...partly(refused, Object.keys(body).length), notes };
@@ -396,7 +437,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     const list = [...channels.values()].sort(bySeenOrder);
     const there = new Map([...channelIds].filter(([, live]) => channels.has(live)));
     const body: Array<{ id: string; position: number }> = [];
-    for (const group of channelOrder(copy, { ...input.now, channels: list }, there)) {
+    for (const group of channelOrder(copy, { ...input.now, channels: list }, there, leftAlone)) {
       // The places the group has now, handed out in the new order. A place
       // held by a channel the bot cannot see stays that channel's.
       const places = group.wanted.map((id) => channels.get(id)!.position).sort((x, y) => x - y);
@@ -482,11 +523,12 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
         const was = then[f as keyof CopiedSettings] as string | null;
         const live = was === null ? null : ids.channel(was);
         if (live !== undefined) body[f] = live;
+        else notes.push(`The ${settingWord(f)} is not set: its channel was not made again.`);
       } else body[f] = then[f as keyof CopiedSettings];
     }
     // Turning Community on has set some of them already.
     for (const f of Object.keys(body)) if (canonical(body[f] || null) === canonical(guild[f] || null)) delete body[f];
-    if (Object.keys(body).length === 0) return { notes };
+    if (Object.keys(body).length === 0) return notes.length > 0 ? { failed: notes.join(" ") } : {};
     const done = await changeGuild(body);
     return { ...done, notes: [...(done.notes ?? []), ...notes] };
   }
@@ -529,13 +571,27 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     const live = s.liveId ? input.now.automod!.find((r) => r.id === s.liveId) : undefined;
     const want = wantedAutomod(rule, live, ids, listed);
     if (want.rule.actions.length === 0) return { failed: "The only thing it did was send alerts to a channel that is gone." };
+    const notes = [...want.notes];
+    // Discord may not take a channel the bot cannot see for the alerts. The
+    // rule is worth having without them.
+    const unseen = new Set([...input.hidden.values()]);
+    const quiet = want.rule.actions.filter((a) => !unseen.has(String(a.metadata?.channel_id ?? "")));
+    const send = async (put: (rule: typeof want.rule) => Promise<unknown>): Promise<Raw> => {
+      try {
+        return (await put(want.rule)) as Raw;
+      } catch (err) {
+        if (!(err instanceof DiscordAPIError) || err.status >= 500 || quiet.length === 0 || quiet.length === want.rule.actions.length) throw err;
+        const answer = (await put({ ...want.rule, actions: quiet })) as Raw;
+        notes.push("Its alerts are left out: they went to a channel the bot cannot see.");
+        return answer;
+      }
+    };
     if (!live) {
-      const made = automodOf((await rest.post(Routes.guildAutoModerationRules(guildId), { body: automodBody(want.rule, true), reason })) as Raw);
-      input.onId(rule.id, made.id);
-      record({ op: "created", kind: "automod", id: made.id, name: rule.name });
-      return { id: made.id, notes: want.notes };
+      const made = automodOf(await send((r) => rest.post(Routes.guildAutoModerationRules(guildId), { body: automodBody(r, true), reason })));
+      madeAgain(undefined, rule.id, { op: "created", kind: "automod", id: made.id, name: rule.name });
+      return { id: made.id, notes };
     }
-    const after = automodOf((await rest.patch(Routes.guildAutoModerationRule(guildId, live.id), { body: automodBody(want.rule, false), reason })) as Raw);
+    const after = automodOf(await send((r) => rest.patch(Routes.guildAutoModerationRule(guildId, live.id), { body: automodBody(r, false), reason })));
     if (live.id !== rule.id) input.onId(rule.id, live.id);
     record({
       op: "updated",
@@ -544,7 +600,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       name: rule.name,
       fields: Object.fromEntries(AUTOMOD_FIELDS.map((f) => [f, { before: live[f], after: after[f] }])),
     });
-    return { notes: want.notes };
+    return { notes };
   }
 
   async function giveRoles(s: Step): Promise<Done> {
@@ -618,9 +674,16 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       for (const child of children) channels.get(child)!.parent_id = null;
       return {};
     }
+    const lost = (file: unknown): Done => (file === null ? { notes: ["Its picture or sound could not be saved, so undo_change cannot bring it back."] } : {});
     if (s.part === "roles") {
       const snapshot = roles.find((r) => r.id === id)!;
       const members = await holdersOf(id);
+      const said =
+        members === null
+          ? ["Who had it could not be read, so undo cannot give it back to them."]
+          : members.length > MOST_GIVEN_BACK
+            ? [`${members.length} members had it; undo gives it back to the first ${MOST_GIVEN_BACK}.`]
+            : [];
       const overwrites = [...channels.values()].flatMap((c) => c.permission_overwrites.filter((o) => o.id === id).map((o) => ({ channel_id: c.id, allow: o.allow, deny: o.deny })));
       if (await gone(Routes.guildRole(guildId, id))) {
         record({
@@ -629,16 +692,16 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
           id,
           name: snapshot.name ?? id,
           snapshot: snapshot as unknown as Raw,
-          members: members === null ? null : members.slice(0, 1000),
+          members: members === null ? null : members.slice(0, MOST_GIVEN_BACK),
           memberCount: members?.length ?? null,
           below: rolesBelow(roles, id, guildId),
           overwrites,
-          ...(members === null ? { notes: ["Who had it could not be read, so undo cannot give it back to them."] } : {}),
+          ...(said.length > 0 ? { notes: said } : {}),
         });
       }
       roles = roles.filter((r) => r.id !== id);
       for (const c of channels.values()) c.permission_overwrites = c.permission_overwrites.filter((o) => o.id !== id);
-      return {};
+      return { notes: said };
     }
     if (s.part === "automod") {
       const rule = input.now.automod!.find((r) => r.id === id)!;
@@ -649,20 +712,20 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       const e = input.now.emojis!.find((x) => x.id === id)!;
       const image = (await captureEmoji(id, e.animated)) ?? null;
       if (await gone(Routes.guildEmoji(guildId, id))) record({ op: "deleted", kind: "emoji", id, name: e.name, animated: e.animated, roles: e.roles, image });
-      return {};
+      return lost(image);
     }
     if (s.part === "stickers") {
       const x = input.now.stickers!.find((y) => y.id === id)!;
       const file = (await captureSticker(id, x.format_type)) ?? null;
       if (await gone(Routes.guildSticker(guildId, id))) record({ op: "deleted", kind: "sticker", id, name: x.name, description: x.description, tags: x.tags, file });
-      return {};
+      return lost(file);
     }
     const x = input.now.sounds!.find((y) => y.id === id)!;
     const file = (await captureSound(id)) ?? null;
     if (await gone(Routes.guildSoundboardSound(guildId, id))) {
       record({ op: "deleted", kind: "sound", id, name: x.name, volume: x.volume, emojiId: x.emoji_id, emojiName: x.emoji_name, file });
     }
-    return {};
+    return lost(file);
   }
 
   // Sends a change in one request. When Discord refuses it for one of its
@@ -674,8 +737,8 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
     try {
       return { answer: await send(body), refused: [] };
     } catch (err) {
-      const held = describeRateLimit(err);
       const slow = fieldsOf.filter((f) => f === "name" || f === "topic");
+      const held = describeRateLimit(err, "The rest went through.");
       if (held && of === "channel" && slow.length > 0 && slow.length < fieldsOf.length) {
         const rest_ = Object.fromEntries(Object.entries(body).filter(([f]) => !(slow as string[]).includes(f)));
         const { answer, refused } = await patchBody(route, rest_, of);
@@ -688,8 +751,10 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
         try {
           answer = await send({ [field]: body[field] });
         } catch (one) {
-          if (!(one instanceof DiscordAPIError) || one.status !== 400) throw one;
-          refused.push({ field, why: one.message });
+          // What went through before this has to be recorded, so from there
+          // on nothing is thrown.
+          if (!answer && (!(one instanceof DiscordAPIError) || one.status !== 400) && !(one instanceof RateLimitError)) throw one;
+          refused.push({ field, why: one instanceof DiscordAPIError && one.status === 400 ? one.message : whyFailed(one, "") });
         }
       }
       if (refused.length === fieldsOf.length) throw err;
@@ -751,7 +816,11 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
       else if (isTimeout(err) || isDiscordServerError(err)) {
         trouble += 1;
         if (trouble >= SAME_IN_A_ROW) stopped = { why, kind: "trouble" };
-      } else if (err instanceof RateLimitError) blocked.set(kind, why);
+      } else if (err instanceof RateLimitError) {
+        // Most of Discord's limits on a channel are that channel's own: the
+        // next one may be open to everyone and must not wait for it.
+        if (!err.route.startsWith("/channels/:id")) blocked.set(kind, why);
+      }
       else {
         const same = inARow.get(kind);
         const n = same?.why === why ? same.n + 1 : 1;
@@ -766,6 +835,12 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
   }
   return { results, entries, ...(stopped ? { stopped } : {}), ids: { roles: roleIds, channels: channelIds, emojis: emojiIds } };
 }
+
+// Undo gives a role back to at most this many people.
+const MOST_GIVEN_BACK = 1000;
+
+// Trouble the next step would only meet again.
+const endsRun = (err: unknown): boolean => isTokenRejected(err) || isNetworkError(err) || isTimeout(err) || isDiscordServerError(err);
 
 interface Done {
   id?: string;
@@ -793,8 +868,8 @@ function partly(refused: readonly Refused[], of: number): Done {
   return of === refused.length ? { failed: said } : { partly: `All but this went back. ${said}` };
 }
 
-function whyFailed(err: unknown): string {
-  const held = describeRateLimit(err);
+function whyFailed(err: unknown, sofar?: string): string {
+  const held = describeRateLimit(err, sofar);
   if (held) return held;
   if (err instanceof DiscordAPIError) {
     if (err.status === 403) return `Discord refused (403, code ${err.code}): the bot is missing a permission for this, or it is above the bot's role.`;

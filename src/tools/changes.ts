@@ -31,6 +31,7 @@ import {
 import { highestRole } from "../discord/preflight.js";
 import { emojiOf, soundOf, stickerOf } from "../backup/read.js";
 import { canonical } from "../backup/copy.js";
+import { FolderTrouble, freeLock, keepLock, RUN_STALE_MS, takeLock } from "../backup/store.js";
 import { DOCUMENTS, readAutomod, readDocument, type DocumentKind, type Documents } from "../backup/write.js";
 import { gatewayKeepsCacheFresh } from "../discord/gateway.js";
 import { gateDestructive } from "../safety.js";
@@ -448,6 +449,15 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
       const failures: string[] = [];
       let stoppedAt: string | null = null;
       let busy: string | null = null;
+      // A restore under way goes on making things while this takes them away.
+      let locked = false;
+      try {
+        locked = takeLock(guildId, "restore", RUN_STALE_MS);
+        if (!locked) return fail("A restore or another undo of this server is running, so this call changed nothing. Wait for it to finish, then call undo_change again for a fresh preview.", { error_kind: "busy" });
+      } catch (err) {
+        // Where no such lock can be kept, there is no restore either.
+        if (!(err instanceof FolderTrouble)) throw err;
+      }
       try {
         for (const listed of records) {
           if (!lockForUndo(guildId, listed.buildId)) {
@@ -471,7 +481,11 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
             }
             record = current;
             const actions = planUndo(record, live).filter((a) => !selected || selected.has(a.entry));
-            results = await executeUndo(rest, guildId, record, actions, live, writeRecord, (oldId, newId) =>
+            const progress = (r: BuildRecord) => {
+              if (locked) keepLock(guildId, "restore");
+              writeRecord(r);
+            };
+            results = await executeUndo(rest, guildId, record, actions, live, progress, (oldId, newId) =>
               saveAlias(guildId, oldId, newId)
             );
           } finally {
@@ -495,6 +509,7 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
           }
         }
       } finally {
+        if (locked) freeLock(guildId, "restore");
         invalidateGuildCaches(guildId);
       }
 
@@ -517,11 +532,13 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
       return ok(
         `Undid ${records.length === 1 ? `change ${records[0].buildId}` : `${outcome.length - (stoppedAt ? 1 : 0)} of ${records.length} changes`}: ` +
           `${done} step(s) done, ${skipped} left as they were` +
-          (stoppedAt
-            ? `. Stopped at change ${stoppedAt}${busy ? "" : " after a failed step"}; ${left} change(s) are left. Call undo_change the same way again to finish.`
-            : restLeft > 0
-              ? `. ${restLeft} other item(s) of change ${records[0].buildId} are not undone; undo_change with change_id ${records[0].buildId} undoes them.`
-              : ". Nothing is left to undo."),
+          (stoppedAt && !busy && records.length === 1
+            ? `. ${failures.length} step(s) did not go through; the warnings say why. Call undo_change the same way again to finish.`
+            : stoppedAt
+              ? `. Stopped at change ${stoppedAt}${busy ? "" : " after a failed step"}; ${left} change(s) are left. Call undo_change the same way again to finish.`
+              : restLeft > 0
+                ? `. ${restLeft} other item(s) of change ${records[0].buildId} are not undone; undo_change with change_id ${records[0].buildId} undoes them.`
+                : ". Nothing is left to undo."),
         { changes: outcome },
         failures
       );

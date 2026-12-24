@@ -1,13 +1,13 @@
 # Toolsets
 
-discord-mcp ships 167 tools. Every one of them is described to your AI client
+discord-mcp ships 173 tools. Every one of them is described to your AI client
 before you type anything, which costs context on every request and gives the
 model more options to choose between than most sessions need. The full set is
-about 224 KB of JSON, roughly 56,000 tokens.
+about 230 KB of JSON, roughly 59,000 tokens.
 
 `DISCORD_MCP_TOOLS` narrows that to the groups you actually use.
 
-This is optional. Leave the variable unset and all 167 tools load, exactly as
+This is optional. Leave the variable unset and all 173 tools load, exactly as
 they always have.
 
 ## Using it
@@ -47,15 +47,16 @@ selected, minus the payload of `core` alone.
 
 | Group | Tools | Size | What it covers |
 |---|---|---|---|
-| `core` | 15 | 12.7 KB | Always on. Diagnostics, setup check, server and channel and role listings, message and member search, `find`, `catch_up`. |
-| `messaging` | 36 | 47,107 B | ~11,800 | 79% |
-| `moderation` | 17 | 20.4 KB | Bans, kicks, timeouts, prune, the audit log, raid actions, AutoMod rules. |
-| `structure` | 29 | 40.7 KB | Channels, roles, and permission overwrites, including locking, cloning, and archiving, undoing any recorded change, and the security review with its who-can-reach views. |
-| `builder` | 26 | 47,327 B | ~11,800 | 79% |
-| `threads` | 8 | 6.7 KB | Threads and their members. |
-| `forums` | 8 | 10.3 KB | Forum posts, replies, and tags. |
-| `community` | 31 | 31.0 KB | Invites, webhooks, events, stages, emojis, stickers, soundboard. |
-| `server` | 23 | 28.2 KB | Server settings, widget, welcome screen, rules screening, onboarding, templates, the bot's presence and profile, leaving a server, slash commands. |
+| `core` | 15 | 12.8 KB | Always on. Diagnostics, setup check, server and channel and role listings, message and member search, `find`, `catch_up`. |
+| `messaging` | 21 | 33.2 KB | Sending (with files), editing, replies, DMs, reactions, polls, pins, scheduled messages. |
+| `moderation` | 17 | 20.6 KB | Bans, kicks, timeouts, prune, the audit log, raid actions, AutoMod rules. |
+| `structure` | 29 | 42.7 KB | Channels, roles, and permission overwrites, including locking, cloning, and archiving, undoing any recorded change, and the security review with its who-can-reach views. |
+| `builder` | 11 | 33.5 KB | Planning a server from a brief or a template link, editing an existing one, executing plans, blueprints and diffs. |
+| `backups` | 6 | 7.0 KB | Backups of a whole server, daily ones included, what changed since one, and restoring it. |
+| `threads` | 8 | 6.9 KB | Threads and their members. |
+| `forums` | 8 | 10.5 KB | Forum posts, replies, and tags. |
+| `community` | 31 | 31.6 KB | Invites, webhooks, events, stages, emojis, stickers, soundboard. |
+| `server` | 23 | 28.7 KB | Server settings, widget, welcome screen, rules screening, onboarding, templates, the bot's presence and profile, leaving a server, slash commands. |
 | `realtime` | 4 | 2.9 KB | Live gateway event subscriptions. |
 
 ## What it saves
@@ -65,14 +66,14 @@ bytes each:
 
 | Setting | Tools | Payload | Tokens | Saved |
 |---|---|---|---|---|
-| unset (everything) | 167 | 227,162 B | ~56,800 | |
-| `core` only | 15 | 13,134 B | ~3,300 | 94% |
-| `messaging` | 36 | 46,875 B | ~11,700 | 79% |
-| `builder` | 26 | 46,772 B | ~11,700 | 79% |
-| `messaging,moderation` | 53 | 68,230 B | ~17,100 | 70% |
-| `messaging,moderation,structure` | 82 | 110,457 B | ~27,600 | 51% |
-| `DISCORD_MCP_READ_ONLY=true` | 60 | 47,948 B | ~12,000 | 79% |
-| read-only with `messaging,moderation` | 24 | 20,059 B | ~5,000 | 91% |
+| unset (everything) | 173 | 235,934 B | ~59,000 | |
+| `core` only | 15 | 13,100 B | ~3,300 | 94% |
+| `messaging` | 36 | 47,109 B | ~11,800 | 80% |
+| `builder` | 26 | 47,358 B | ~11,800 | 80% |
+| `messaging,moderation` | 53 | 68,232 B | ~17,100 | 71% |
+| `messaging,moderation,structure` | 82 | 111,986 B | ~28,000 | 53% |
+| `DISCORD_MCP_READ_ONLY=true` | 62 | 49,507 B | ~12,400 | 79% |
+| read-only with `messaging,moderation` | 24 | 20,025 B | ~5,000 | 92% |
 
 ## Choosing a set
 
@@ -100,7 +101,7 @@ In stdio mode the startup line on stderr also names the active groups, so you
 can confirm what a session loaded:
 
 ```
-discord-mcp v2.3.0 on stdio (toolsets: core, messaging, moderation)
+discord-mcp v2.5.0 on stdio (toolsets: core, messaging, moderation)
 ```
 
 ## Adding a tool

@@ -320,9 +320,11 @@ export function fakeServer({ pick = Math.random, admin = true, name = "Garden" }
     const category = (x) => { const c = s.channels.get(x); if (!c || c.type !== 4) no(400, 50035, "parent_id: Category does not exist"); };
     const checkOverwrites = (list, now) => {
       if (base() === ALL) return;
+      // Manage Permissions in a channel is for administrators alone.
+      const may = base() & ~P.ManageRoles;
       for (const o of list) {
         const was = now.find((x) => x.id === o.id);
-        if (((BigInt(o.allow) ^ BigInt(was?.allow ?? 0)) | (BigInt(o.deny) ^ BigInt(was?.deny ?? 0))) & ~base()) no(403, 50013, "Missing Permissions");
+        if (((BigInt(o.allow) ^ BigInt(was?.allow ?? 0)) | (BigInt(o.deny) ^ BigInt(was?.deny ?? 0))) & ~may) no(403, 50013, "Missing Permissions");
       }
     };
     // Settings for roles that are not there and people who are not here are
@@ -350,7 +352,10 @@ export function fakeServer({ pick = Math.random, admin = true, name = "Garden" }
         checkChannel(undefined, body);
         if (s.channels.size >= 500) no(400, 30013, "Maximum number of guild channels reached (500)");
         if (body.parent_id && [...s.channels.values()].filter((c) => c.parent_id === body.parent_id).length >= 50) no(400, 50035, "parent_id: Maximum number of channels in category reached (50)");
-        const list = cleanOverwrites(body.permission_overwrites ?? s.channels.get(body.parent_id)?.permission_overwrites ?? []);
+        // In a category the bot cannot see it may set nothing of its own.
+        if (body.parent_id && s.channels.has(body.parent_id) && !s.sees(s.channels.get(body.parent_id)) && body.permission_overwrites?.length) no(403, 50013, "Missing Permissions");
+        // None, or an empty list, and it gets its category's.
+        const list = cleanOverwrites(body.permission_overwrites?.length ? body.permission_overwrites : (s.channels.get(body.parent_id)?.permission_overwrites ?? []));
         checkOverwrites(body.permission_overwrites ?? [], []);
         const known = ["name", "type", "topic", "nsfw", "rate_limit_per_user", "bitrate", "user_limit", "rtc_region", "video_quality_mode", "default_auto_archive_duration", "default_thread_rate_limit_per_user", "default_reaction_emoji", "default_sort_order", "default_forum_layout", "flags", "parent_id", "position"];
         const c = s.addChannel({ ...Object.fromEntries(known.filter((k) => body[k] !== undefined).map((k) => [k, copyOf(body[k])])), permission_overwrites: list });
@@ -519,6 +524,8 @@ export function fakeServer({ pick = Math.random, admin = true, name = "Garden" }
       }
       return copyOf(s.widget);
     }
+    if (method === "GET" && path === `/guilds/${G}/audit-logs`) return { audit_log_entries: [], users: [], webhooks: [], integrations: [], threads: [], guild_scheduled_events: [], auto_moderation_rules: [], application_commands: [] };
+    if (method === "GET" && /^\/(guilds\/\d+\/(templates|webhooks|invites|integrations)|channels\/\d+\/(messages|webhooks|invites))$/.test(path)) return [];
     throw new Error(`fake Discord: no route for ${method} ${path}`);
   }
 
@@ -619,6 +626,7 @@ export async function toolsOver(server) {
   (await import("../dist/tools/community.js")).registerCommunityTools(registry, config);
   (await import("../dist/tools/expressions.js")).registerExpressionTools(registry, config);
   (await import("../dist/tools/structure.js")).registerStructureTools(registry, config);
+  (await import("../dist/tools/manage.js")).registerManageTools(registry, config);
   const read = (r) => ({ ...JSON.parse(r.content[0].text), isError: r.isError === true });
   const raw = async (name, args = {}) => read(await tools[name](args));
   // As a person agrees to it: the preview's token goes back with the call.
@@ -899,9 +907,16 @@ async function scenario(seed, pick, verbose) {
   const trouble = pick() < 0.4 ? 1 + Math.floor(pick() * 25) : 0;
   let writes = 0;
   if (trouble) {
-    const when = pick() < 0.5 ? "before" : "after";
-    story.push(`the connection goes ${when} change ${trouble}`);
-    s.trouble = (at) => { if (at === "before") writes += 1; return at === when && writes === trouble ? cut() : undefined; };
+    // The connection goes, Discord has a bad moment, or it has had enough
+    // of this kind of request for now.
+    const kind = ["cut", "cut after", "busy", "held"][Math.floor(pick() * 4)];
+    story.push(`at change ${trouble}: ${kind}`);
+    s.trouble = (at, method, path) => {
+      if (at === "before") writes += 1;
+      if (writes !== trouble || at !== (kind === "cut after" ? "after" : "before")) return undefined;
+      if (kind === "busy") return new DiscordAPIError({ code: 0, message: "Service Unavailable" }, 0, 503, method, path, {});
+      return kind === "held" ? held(method, path.replace(/\d{17,}/g, ":id"), 400_000) : cut();
+    };
   }
   story.push(`restore${remove_newer ? ", removing what is newer" : ""}`);
   const args = { backup: "good", ...(remove_newer ? { remove_newer } : {}) };
@@ -910,40 +925,63 @@ async function scenario(seed, pick, verbose) {
   if (s.counts.writes !== untouched) wrong("the preview changed something");
   const nothing = !first.data?.confirm_token;
   if (first.isError) wrong(`the preview failed: ${first.summary}`);
+  // What the server should be now, and is.
+  function afterwards() {
+    // What nobody can bring back: people who are gone, and what they had.
+    const expected = structuredClone(good);
+    const here = new Set([...s.members.values()].map((m) => m.user.username));
+    for (const c of Object.values(expected.channels)) c.permissions = c.permissions.filter((p) => !p.startsWith("person-") || here.has(p.split(" ")[0]));
+    for (const p of Object.keys(expected.members)) if (!here.has(p)) delete expected.members[p];
+    const above = new Set(s.roles.filter((r) => s.rank(r, s.botTop()) >= 0 || r.managed).map((r) => r.name));
+    const now = portrait(s, { without: new Set(raid) });
+      if (!members) { delete expected.members; delete now.members; }
+    else for (const p of Object.keys(expected.members)) expected.members[p] = expected.members[p].filter((r) => !above.has(r) || (now.members[p] ?? []).includes(r));
+    if (members) for (const p of Object.keys(now.members)) if (expected.members[p]) now.members[p] = now.members[p].filter((r) => expected.members[p].includes(r) || good.roles[r]);
+    if (!bans) { delete expected.bans; delete now.bans; }
+    // Banned without a reason, they are banned again with ours.
+    else now.bans = now.bans.map(([u, why]) => [u, /^discord-mcp restore/.test(why ?? "") ? null : why]);
+    if (!expected.server.community) for (const x of [expected, now]) for (const k of ["onboarding", "welcome", "screening"]) delete x[k];
+    return { expected, now, wrong: differences(expected, now) };
+  }
+
   const changes = [];
   let result = first;
+  // It says all is as in the backup only when it is.
+  const honest = () => {
+    if (!admin || !/ it is as in the backup/.test(result.summary)) return;
+    const [d] = afterwards().wrong;
+    if (d) wrong(`it says all is as in the backup, but ${d}`);
+  };
   if (!nothing) {
     result = await raw("restore_backup", { ...args, confirm_token: first.data.confirm_token });
     if (result.data?.change_id) changes.push(result.data.change_id);
+    honest();
     for (let go = 0; go < 6 && result.data?.continue_id && (result.data.left || trouble); go += 1) {
       story.push(`going on: ${result.summary.slice(0, 160)}`);
       moveTime(1000);
-      result = await raw("restore_backup", { continue_id: result.data.continue_id });
+      const on = { continue_id: result.data.continue_id };
+      result = await raw("restore_backup", on);
+      // Whether the last step got through is not always known, and then it is
+      // asked about again.
+      if (result.data?.confirm_token) {
+        if (!trouble) wrong(`going on asked again though nothing changed: ${result.summary}`);
+        asked += 1;
+        result = await raw("restore_backup", { ...on, confirm_token: result.data.confirm_token });
+      }
       if (result.data?.change_id) changes.push(result.data.change_id);
+      honest();
     }
   }
   s.trouble = undefined;
   if (verbose) story.push(JSON.stringify(first.data, null, 1), JSON.stringify(result, null, 1), ...s.log.slice(-60));
   if (result.isError && !(trouble && /Nothing was restored/.test(result.summary))) wrong(`the restore failed: ${result.summary}`);
 
-  // What nobody can bring back: people who are gone, and what they had.
-  const expected = structuredClone(good);
-  const here = new Set([...s.members.values()].map((m) => m.user.username));
-  for (const c of Object.values(expected.channels)) c.permissions = c.permissions.filter((p) => !p.startsWith("person-") || here.has(p.split(" ")[0]));
-  for (const p of Object.keys(expected.members)) if (!here.has(p)) delete expected.members[p];
-  const above = new Set(s.roles.filter((r) => s.rank(r, s.botTop()) >= 0 || r.managed).map((r) => r.name));
-  const now = portrait(s, { without: new Set(raid) });
-    if (!members) { delete expected.members; delete now.members; }
-  else for (const p of Object.keys(expected.members)) expected.members[p] = expected.members[p].filter((r) => !above.has(r) || (now.members[p] ?? []).includes(r));
-  if (members) for (const p of Object.keys(now.members)) if (expected.members[p]) now.members[p] = now.members[p].filter((r) => expected.members[p].includes(r) || good.roles[r]);
-  if (!bans) { delete expected.bans; delete now.bans; }
-  // Banned without a reason, they are banned again with ours.
-  else now.bans = now.bans.map(([u, why]) => [u, /^discord-mcp restore/.test(why ?? "") ? null : why]);
-  if (!expected.server.community) for (const x of [expected, now]) for (const k of ["onboarding", "welcome", "screening"]) delete x[k];
+  const { expected, now, wrong: left } = afterwards();
   if (admin) {
-    for (const d of differences(expected, now)) wrong(`after the restore, ${d}`);
+    for (const d of left) wrong(`after the restore, ${d}`);
     const refused = s.log.filter((l) => / refused: /.test(l) && !l.startsWith("GET"));
-    if (refused.length > 0) wrong(`Discord refused ${refused[0]}`);
+    // After trouble, a later step may ask for what is not there yet.
+    if (refused.length > 0 && !trouble) wrong(`Discord refused ${refused[0]}`);
     if (remove_newer) for (const x of raid) {
       if (s.channels.has(x) || s.roles.some((r) => r.id === x) || s.emojis.some((e) => e.id === x) || s.automod.some((r) => r.id === x)) wrong("something made since is still there");
     }
@@ -987,6 +1025,9 @@ async function scenario(seed, pick, verbose) {
   return problems.length > 0 ? { seed, problem: problems[0], more: problems.slice(1, 6), story } : undefined;
 }
 
+// How many runs were asked about again, for the report.
+export let asked = 0;
+
 export async function runMany(count, first = 1, options = {}) {
   const saved = process.env.DISCORD_MCP_DATA_DIR;
   const allow = process.env.DISCORD_MCP_ALLOW_PRIVATE_URLS;
@@ -1014,7 +1055,7 @@ export async function runMany(count, first = 1, options = {}) {
 
 // A server small enough to say what should happen to it.
 let small = 0;
-function smallServer(options = {}) {
+export function smallServer(options = {}) {
   const s = fakeServer({ pick: random(++small), ...options });
   const past = Date.now() - 30 * 86_400_000;
   const at = past;
@@ -1072,17 +1113,19 @@ export async function cases(check) {
       s.botRole.permissions = String(BigInt(everything) & ~P.ManageGuild);
       const { raw, call } = await toolsOver(s);
       const b = await raw("backup_server", { label: "blind", include_bans: true });
-      check(b.warnings.some((w) => /AutoMod rules are not in it: the bot needs Manage Server/.test(w)), `backup: a part it may not read is said to be missing (${b.warnings[0]})`);
+      check(b.warnings.some((w) => /^Not in it: the welcome screen, rules screening, AutoMod rules, and the server widget, since the bot needs Manage Server to read that\.$/.test(w)), `backup: parts it may not read are said to be missing (${b.warnings[0]})`);
+      check(b.warnings.some((w) => /A restore could not put all of this back yet: the bot is missing Manage Server.*permissions it may not hand out \(.*administrator/.test(w)), `backup: and so is what a restore would need (${b.warnings.at(-1)})`);
       s.botRole.permissions = everything;
       moveTime(60_000);
       const r = await raw("restore_backup", { backup: "blind", remove_newer: true });
-      check(!r.data.confirm_token && s.automod.length === 1 && text(r.data.notes).includes("AutoMod rules: not in this copy"), "restore: a part that is not in the backup is never taken for empty");
+      check(!r.data.confirm_token && s.automod.length === 1 && /AutoMod rules and the server widget are left as they are: not in this backup/.test(text(r.data.notes)), `restore: a part that is not in the backup is never taken for empty (${text(r.data)})`);
+      check(/The bot's own role is not as it was \(permissions\)/.test(text(r.data.not_as_in_backup)), "restore: what the bot cannot change on its own role is left to a person");
       const full = await raw("backup_server", { label: "full" });
       check(!full.isError, "backup: with the permission it is there");
       s.automod.length = 0;
       s.botRole.permissions = String(BigInt(everything) & ~P.ManageGuild);
       const now = await raw("restore_backup", { backup: "full" });
-      check(!now.data.confirm_token && text(now.data.notes).includes("missing Manage Server"), "restore: a part the bot may not change now is left alone, with what it needs");
+      check(!now.data.confirm_token && /AutoMod rules.*(missing|needs) Manage Server/.test(text(now.data.not_as_in_backup)), "restore: a part the bot may not change now is left alone, with what it needs");
       s.botRole.permissions = everything;
       const back = await call("restore_backup", { backup: "full" });
       check(!back.isError && s.automod[0]?.name === "no spam", "restore: and comes back once it may");
@@ -1097,7 +1140,7 @@ export async function cases(check) {
       staff.permission_overwrites = staff.permission_overwrites.filter((o) => o.id !== s.BOT);
       check(!s.sees(staff), "restore: (the bot cannot see #staff any more)");
       const r = await raw("restore_backup", { backup: "seen" });
-      check(!r.data.confirm_token && text(r.data.notes).includes("#staff is there but hidden from the bot now"), `restore: a channel hidden from the bot is not taken for deleted and made twice (${text(r.data.notes)})`);
+      check(!r.data.confirm_token && text(r.data.not_as_in_backup).includes("#staff is there but hidden from the bot now"), `restore: a channel hidden from the bot is not taken for deleted and made twice (${text(r.data.not_as_in_backup)})`);
       // One that was hidden when the backup was made is not newer than it.
       const other = smallServer({ admin: false });
       const t = await toolsOver(other.s);
@@ -1138,6 +1181,37 @@ export async function cases(check) {
       check(s.channels.has(general.id), "restore: (the rest stands)");
     }
 
+    // --- open in a closed category, and what only administrators may set
+    for (const admin of [true, false]) {
+      const who = admin ? "" : ", by a bot that is no administrator";
+      const { s, info, mods } = smallServer({ admin });
+      const past = Date.now() - 86_400_000;
+      const bot = { id: s.BOT, type: 1, allow: String(P.ViewChannel | P.ManageChannels), deny: "0" };
+      info.permission_overwrites = [{ id: s.G, type: 0, allow: "0", deny: String(P.ViewChannel) }, { id: mods.id, type: 0, allow: String(P.ViewChannel | P.ManageRoles), deny: "0" }, bot];
+      const open = s.addChannel({ at: past, name: "open", parent_id: info.id });
+      const synced = s.addChannel({ at: past, name: "synced", parent_id: info.id, permission_overwrites: structuredClone(info.permission_overwrites) });
+      const own = s.addChannel({ at: past, name: "own", parent_id: info.id, permission_overwrites: [bot, { id: mods.id, type: 0, allow: String(P.ViewChannel | P.ManageRoles), deny: "0" }] });
+      const { raw, call } = await toolsOver(s);
+      const named = (n) => [...s.channels.values()].filter((c) => c.name === n).at(-1);
+      const allows = (c) => (BigInt(c.permission_overwrites.find((o) => o.id === mods.id)?.allow ?? 0) & P.ManageRoles) !== 0n;
+      await raw("backup_server", { label: "ok" });
+      for (const c of [open, synced, own]) s.dropChannel(c.id);
+      const r = await call("restore_backup", { backup: "ok" });
+      check(!r.data.not_done && named("open").permission_overwrites.length === 0, `restore: a channel open to everyone in a closed category comes back open${who} (${text(named("open").permission_overwrites)})`);
+      check(named("synced").permission_overwrites.length === 3 && allows(named("synced")), `restore: one that followed its category follows it again, with all it had from there${who}`);
+      check(named("own") && allows(named("own")) === admin && (admin || /can do more than|gets less than in the backup \(manage_roles\)/.test(text(r.preview.data))), `restore: a permission only an administrator may set is left out and said${who}`);
+      const copies = [];
+      named("own").permission_overwrites.find((o) => o.id === mods.id).allow = String(P.ViewChannel | P.ManageRoles);
+      for (const n of ["open", "synced", "own"]) copies.push(await call("clone_channel", { channel: n, new_name: `${n}-copy` }));
+      check(copies.every((x) => !x.isError) && named("open-copy").permission_overwrites.length === 0 && allows(named("synced-copy")) && named("own-copy") && allows(named("own-copy")) === admin && (admin || /without manage_roles/.test(copies[2].summary)), `clone: the same goes for a copy${who} (${copies.map((x) => x.summary).join(" ")}; ${text(["open-copy", "synced-copy", "own-copy"].map((n) => named(n)?.permission_overwrites))})`);
+      if (admin) {
+        const plan = await call("plan_server_build", { blueprint: { roles: [], categories: [], channels: [] }, update_existing: true, remove: { channels: ["open-copy"] } });
+        const built = await raw("execute_build_plan", { plan_id: plan.data.plan_id });
+        await call("undo_change", { change_id: built.data.change_id });
+        check(named("open-copy").permission_overwrites.length === 0, "undo: a channel open to everyone in a closed category comes back open");
+      }
+    }
+
     // --- a stand-in with the same name
     {
       const { s, mods, bob } = smallServer();
@@ -1149,7 +1223,7 @@ export async function cases(check) {
       s.members.get(bob).roles.push(fake.id);
       const r = await raw("restore_backup", { backup: "ok" });
       const look = text(r.data.preview.look_at);
-      check(/The role \\"Mod\\" gets powers back/.test(look) && /1 member who has it now/.test(look) && /made since the copy and only has the same name, so check who has it/.test(look), `restore: a role somebody made under the old name is used, and who would get its powers is said (${look})`);
+      check(/The role \\"Mod\\" gets powers back/.test(look) && /1 member who has it now/.test(look) && /is not the one from the backup: that one is gone, and this one was made since with the same name; 1 member has it\. It would be let in where the old one was: #staff\./.test(look), `restore: a role somebody made under the old name is used, and who would get its powers is said (${look})`);
     }
     {
       const { s, bob } = smallServer();
@@ -1158,11 +1232,15 @@ export async function cases(check) {
       moveTime(60_000);
       const door = s.addRole({ name: "x", permissions: String(P.Administrator), position: 1 });
       s.members.get(bob).roles.push(door.id);
+      const guildNameThen = s.guild.name;
       const quiet = await raw("restore_backup", { backup: "ok" });
       check(!quiet.data.confirm_token && text(quiet.data).includes("the role \\\"x\\\""), "restore: with nothing else to do, what is newer is named");
+      const calledTheSame = (await raw("list_backups", {})).data.backups[0].server_was_called;
       s.guild.name = "changed";
+      moveTime(60_000);
+      check(calledTheSame === undefined && (await raw("list_backups", {})).data.backups[0].server_was_called === `"${guildNameThen}"`, "backups: a server renamed since is listed with what it was called");
       const r = await raw("restore_backup", { backup: "ok" });
-      check(/"x\\?" was made since the copy and stays: it can administrator|made since the copy and stays/.test(text(r.data.preview.look_at)) && /1 member has it/.test(text(r.data.preview.look_at)), `restore: a newer role with powers that stays is pointed out, with how many have it (${text(r.data.preview.look_at)})`);
+      check(/"x\\\\?" was made since the copy and stays: it is an administrator role and allows everything, and /.test(text(r.data.preview.look_at)) && /Made since and staying: the role "x"; with remove_newer they go, all but what leave names\./.test(r.summary) && /1 member has it/.test(text(r.data.preview.look_at)), `restore: a newer role with powers that stays is pointed out, with how many have it (${text(r.data.preview.look_at)})`);
     }
 
     // --- the yes covers what was shown, and nothing else
@@ -1218,7 +1296,7 @@ export async function cases(check) {
       Object.assign(general, { name: "nuked", topic: "nuked", permission_overwrites: [{ id: s.G, type: 0, allow: "0", deny: String(P.ViewChannel) }] });
       s.trouble = (when, method, path, o) => (when === "before" && method === "PATCH" && path === `/channels/${general.id}` && ("name" in o.body || "topic" in o.body) ? held("PATCH", "/channels/:id", 480_000) : undefined);
       const r = await call("restore_backup", { backup: "ok" });
-      check(general.permission_overwrites.length === 0 && general.name === "nuked" && /name: Discord is holding/.test(text(r.data.not_done)) && r.data.continue_id, `restore: while Discord holds a channel's name back, who can see it still goes back (${text(r.data.not_done)})`);
+      check(general.permission_overwrites.length === 0 && general.name === "nuked" && /name: Discord is holding/.test(text(r.data.not_done)) && !/Nothing was done/.test(text(r.data)) && r.data.continue_id, `restore: while Discord holds a channel's name back, who can see it still goes back (${text(r.data.not_done)})`);
       s.trouble = undefined;
       const next = await raw("restore_backup", { continue_id: r.data.continue_id });
       check(!next.isError && general.name === "general" && next.data.confirm_token === undefined && /change_ids/.test(next.summary), "restore: and going on puts the name back without asking again");
@@ -1233,7 +1311,7 @@ export async function cases(check) {
       const r = await call("restore_backup", { backup: "ok" });
       s.trouble = (when, method, path, o) => (when === "before" && method === "PATCH" && path === `/channels/${general.id}` && "name" in o.body ? held("PATCH", "/channels/:id", 480_000) : undefined);
       const u = await call("undo_change", { change_id: r.data.change_id });
-      check(u.warnings.some((w) => /two name or topic changes/.test(w)) && general.name === "general" && general.permission_overwrites.length === 1, `undo: a name Discord holds back is said, and who can see the channel does not wait for it (${u.warnings})`);
+      check(u.warnings.some((w) => /two name or topic changes/.test(w) && /Its name did not go back yet; everything else about it did\./.test(w) && !/Nothing was done/.test(w)) && /1 step\(s\) did not go through; the warnings say why\. Call undo_change the same way again/.test(u.summary) && general.name === "general" && general.permission_overwrites.length === 1, `undo: a name Discord holds back is said, and who can see the channel does not wait for it (${u.warnings})`);
       s.trouble = undefined;
       await call("undo_change", { change_id: r.data.change_id });
       check(general.name === "nuked" && general.permission_overwrites.length === 1, "undo: and calling it again finishes");
@@ -1319,7 +1397,7 @@ export async function cases(check) {
       for (const f of readdirSync(files)) writeFileSync(join(files, f), picture("another"));
       b.s.dropEmoji(e.id);
       const swapped = await tb.call("restore_backup", { backup: "with pic" });
-      check(b.s.emojis.length === 0 && /missing from the backup/.test(text(swapped)), "restore: a saved picture that is not the one saved is not used");
+      check(b.s.emojis.length === 0 && /:pic: cannot be made again: its picture could not be saved, or the saved one is damaged/.test(text(swapped)), "restore: a saved picture that is not the one saved is not used");
     }
 
     // --- keeping
@@ -1376,7 +1454,7 @@ export async function cases(check) {
       check(newest.kind === "daily" && newest.copy.channels.find((c) => c.name === "rules").topic === "a day later" && !make.dailyDue(s.G), "daily: the first call that changes something waits for the day's copy, which is from before the change");
       moveTime(86_400_000);
       const [one, two] = await Promise.all([make.dailyBackup(rest, s.G), make.dailyBackup(rest, s.G)]);
-      check([one, two].filter(Boolean).length === 1, "daily: asked for twice at once it is made once");
+      check(one.id === two.id, "daily: asked for twice at once it is made once, and both wait for it");
       moveTime(86_400_000);
       s.guild.features = null;
       const real = s.request;
@@ -1435,7 +1513,7 @@ export async function cases(check) {
       const r = await raw("restore_backup", { backup: "ok" });
       const said = text(r.data.preview.cannot_or_will_not);
       check(/Partner bot\\" is not made again: it belongs to a bot that is no longer in the server/.test(said) && /server boosting/.test(said), "restore: roles of bots and boosting are left to Discord, with what brings them back");
-      check(/:ok: cannot be made again: its picture is not in the copy/.test(said) && /custom invite link was \\"garden\\"/.test(said), "restore: nor can a picture that was not saved, or the custom invite link");
+      check(/:ok: cannot be made again: its picture could not be saved, or the saved one is damaged/.test(said) && /custom invite link was \\"garden\\"/.test(said), "restore: nor can a picture that was not saved, or the custom invite link");
       check(/The role \\"Mod\\" is not as it was \(name\), but it is at or above the bot's own role/.test(said), `restore: a role above the bot is said to be out of reach (${said})`);
       check(/Channels come back empty/.test(r.summary) === text(r.data.preview.changes).includes("Made again: the category"), "restore: channels coming back empty is said up front");
     }
@@ -1490,7 +1568,7 @@ export async function cases(check) {
       s.request = async (m, p, o) => { if (m === "GET" && /auto-moderation/.test(p)) throw new DiscordAPIError({ code: 0, message: "Internal Server Error" }, 0, 500, m, p, {}); return real(m, p, o); };
       s.guild.name = "NUKED";
       const r = await raw("restore_backup", { backup: "ok" });
-      check(!text(r.data.preview.changes).includes("words") && /AutoMod rules: cannot be compared \(Discord did not answer/.test(text(r.data.preview.cannot_or_will_not)) && s.automod.includes(rule), `restore: a part Discord does not answer for is left alone, not taken for gone (${text(r.data.preview.cannot_or_will_not)})`);
+      check(!text(r.data.preview.changes).includes("words") && /AutoMod rules are left as they are: cannot be compared, since Discord did not answer/.test(text(r.data.preview.cannot_or_will_not)) && s.automod.includes(rule), `restore: a part Discord does not answer for is left alone, not taken for gone (${text(r.data.preview.cannot_or_will_not)})`);
       s.request = real;
     }
 

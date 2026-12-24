@@ -2,12 +2,21 @@ import { quoted } from "../discord/names.js";
 import { Routes } from "discord-api-types/v10";
 import type { REST } from "@discordjs/rest";
 import type { GuildChannelLite } from "../discord/guildData.js";
-import { belowRole, compareRolesLowToHigh, describePermissions, type RoleLite } from "../discord/preflight.js";
+import {
+  ALL_PERMISSIONS,
+  belowRole,
+  compareRolesLowToHigh,
+  computeGuildPermissions,
+  describePermissions,
+  settableInChannel,
+  type RoleLite,
+} from "../discord/preflight.js";
 import { describeRateLimit } from "../discord/client.js";
 import { isImageField } from "../discord/images.js";
 import { entryChannelType, itemLabel, type BuildRecord, type ItemKind, type Overwrite, type RecordEntry } from "./records.js";
 import { holdCandidates, stuckFrom, stuckWarning, syncedWith, withSyncedHeld } from "./categorySync.js";
 import { permissionWriteOrder } from "./writeOrder.js";
+import { KEPT_ITS_CATEGORYS, makeChannel } from "./makeChannel.js";
 import { canonical, EDITABLE_FLAGS, type CopiedAutomodRule } from "../backup/copy.js";
 import { automodOf } from "../backup/read.js";
 import { applyRoleOrder, automodBody, isDocument, writeDocument, type Documents } from "../backup/write.js";
@@ -566,9 +575,13 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
       });
       return;
     }
-    const clash = live.channels.find(
-      (c) => c.type === snapshotType && (c.name ?? "") === e.name && (c.parent_id ?? null) === ((e.snapshot.parent_id as string | null) ?? null)
-    );
+    // Something else may have made it again since, a restore for one, and its
+    // category with it: both are looked for where they are now.
+    const again = resolveAlias(live.aliases, e.id);
+    const parent = typeof e.snapshot.parent_id === "string" ? resolveAlias(live.aliases, e.snapshot.parent_id) : null;
+    const clash =
+      (again === e.id ? undefined : channelById.get(again)) ??
+      live.channels.find((c) => c.type === snapshotType && (c.name ?? "") === e.name && (c.parent_id ?? null) === parent);
     if (clash) {
       (e.kind === "category" ? recreateCategories : recreateChannels).push({
         type: "skip",
@@ -711,13 +724,24 @@ export async function executeUndo(
     if (!live.memberRoles || !roles) return;
     live.memberRoles[member] = has ? [...new Set([...roles, role])] : roles.filter((r) => r !== role);
   };
-  // Channels whose overwrites a restore puts back: a recreated role's
-  // overwrites there come from the restore, which has the earlier state.
+  // Whose overwrites in which channel a restore puts back: a recreated
+  // role's overwrite there comes from the restore, which has the earlier
+  // state. A role deleted before the channel was changed is not in it.
   const restoredOverwrites = new Set(
     record.entries.flatMap((e) =>
-      e.op === "updated" && e.overwrites && !isFinished(e) ? [resolveAlias(aliasMap, e.id)] : []
+      e.op === "updated" && e.overwrites && !isFinished(e)
+        ? [...e.overwrites.before, ...e.overwrites.after].map((o) => `${mapId(e.id)}:${mapId(o.id)}`)
+        : []
     )
   );
+  // Right above the ones a role was above, those that are there.
+  const placeRole = async (id: string, below: readonly string[]) => {
+    const under = new Set(below.map(mapId));
+    const order = [...live.roles].filter((r) => r.id !== guildId && r.id !== id).sort(compareRolesLowToHigh).map((r) => r.id);
+    const at = order.reduce((last, x, i) => (under.has(x) ? i + 1 : last), 0);
+    const put = await applyRoleOrder(rest, guildId, live.roles, live.botRoles ?? [], [...order.slice(0, at), id, ...order.slice(at)], reason);
+    if (put?.roles) live.roles = put.roles;
+  };
   // Writes overwrites on a channel; on a category, with the channels synced
   // with it held, so they do not change along with it.
   const onChannel = async (channelId: string, write: () => Promise<void>): Promise<string[]> => {
@@ -765,16 +789,22 @@ export async function executeUndo(
       continue;
     }
     const e = record.entries[action.entry];
+    // Why a channel's name or topic has to wait, when it does.
+    let held: unknown;
+    let waits: string | undefined;
     try {
       if (action.type === "recreate" && e.op === "deleted" && e.kind === "role") {
         const s = e.snapshot;
         const resumed = resumeTarget(e, (id) => existingRoles.has(id));
+        // A bot can give a role only what it has itself.
+        const may = live.botRoles ? computeGuildPermissions(live.botRoles, guildId, live.roles) : ALL_PERMISSIONS;
+        const beyond = BigInt(String(s.permissions ?? "0")) & ~may & ALL_PERMISSIONS;
         const created = resumed
           ? (live.roles.find((r) => r.id === resumed) as RoleLite)
           : ((await rest.post(Routes.guildRoles(guildId), {
               body: {
                 name: s.name ?? e.name,
-                permissions: String(s.permissions ?? "0"),
+                permissions: (BigInt(String(s.permissions ?? "0")) & ~beyond).toString(),
                 color: Number(s.color ?? 0),
                 hoist: Boolean(s.hoist),
                 mentionable: Boolean(s.mentionable),
@@ -789,15 +819,11 @@ export async function executeUndo(
         // by that name and leaving the rest undone.
         markCreated(action.entry, created.id);
         const notes: string[] = [];
+        if (!resumed && beyond !== 0n) notes.push(`Without ${describePermissions(beyond).join(", ")}, which the bot does not have itself.`);
         if (!resumed) {
           try {
             if (e.below) {
-              // Right above the ones it was above, those that are there.
-              const under = new Set(e.below.map(mapId));
-              const order = [...live.roles].filter((r) => r.id !== guildId && r.id !== created.id).sort(compareRolesLowToHigh).map((r) => r.id);
-              const at = order.reduce((last, id, i) => (under.has(id) ? i + 1 : last), 0);
-              const put = await applyRoleOrder(rest, guildId, live.roles, live.botRoles ?? [], [...order.slice(0, at), created.id, ...order.slice(at)], reason);
-              if (put?.roles) live.roles = put.roles;
+              await placeRole(created.id, e.below);
             } else {
               await rest.patch(Routes.guildRoles(guildId), {
                 body: [{ id: created.id, position: Number(s.position ?? 1) }],
@@ -824,16 +850,17 @@ export async function executeUndo(
         if (gone) notes.push(`${gone} member(s) who had it have left the server.`);
         let restored = 0;
         for (const o of e.overwrites) {
-          if (!existingChannels.has(o.channel_id) || restoredOverwrites.has(o.channel_id)) continue;
+          const at = mapId(o.channel_id);
+          if (!existingChannels.has(at) || restoredOverwrites.has(`${at}:${e.id}`) || restoredOverwrites.has(`${at}:${created.id}`)) continue;
           notes.push(
-            ...(await onChannel(o.channel_id, async () => {
-              await rest.put(Routes.channelPermission(o.channel_id, created.id), {
+            ...(await onChannel(at, async () => {
+              await rest.put(Routes.channelPermission(at, created.id), {
                 body: { type: 0, allow: o.allow, deny: o.deny },
                 reason,
               });
             }))
           );
-          setOverwrite(o.channel_id, created.id, { id: created.id, type: 0, allow: o.allow, deny: o.deny });
+          setOverwrite(at, created.id, { id: created.id, type: 0, allow: o.allow, deny: o.deny });
           restored += 1;
         }
         if (restored) notes.push(`Its permission settings in ${restored} channel(s) are back.`);
@@ -909,16 +936,32 @@ export async function executeUndo(
           if (existingChannels.has(mapped)) body.parent_id = mapped;
           else notes.push("Its category no longer exists, so it is recreated without one.");
         }
-        const overwrites = ((s.permission_overwrites as Overwrite[] | undefined) ?? [])
+        // A role deleted before the channel was took its settings there along;
+        // they are kept with the role.
+        const wentBefore = record.entries.slice(0, action.entry).flatMap((x) =>
+          x.op === "deleted" && x.kind === "role" ? x.overwrites.filter((o) => o.channel_id === e.id).map((o) => ({ id: x.id, type: 0, allow: o.allow, deny: o.deny })) : []
+        );
+        const snapshot = [...((s.permission_overwrites as Overwrite[] | undefined) ?? [])];
+        for (const o of wentBefore) if (!snapshot.some((x) => x.id === o.id)) snapshot.push(o);
+        const overwrites = snapshot
           .map((o) => ({ ...o, id: Number(o.type) === 0 ? mapId(o.id) : o.id }))
           .filter((o) => Number(o.type) !== 0 || o.id === guildId || existingRoles.has(o.id));
-        const dropped = ((s.permission_overwrites as Overwrite[] | undefined) ?? []).length - overwrites.length;
+        const dropped = snapshot.length - overwrites.length;
         if (dropped > 0) notes.push(`${dropped} permission setting(s) for roles that no longer exist are left out.`);
-        body.permission_overwrites = overwrites;
+        // One permission the bot may not set, and Discord would refuse the
+        // whole channel.
+        const allowed = live.botRoles ? settableInChannel(computeGuildPermissions(live.botRoles, guildId, live.roles)) : ALL_PERMISSIONS;
+        let beyond = 0n;
+        body.permission_overwrites = overwrites.map((o) => {
+          const [allow, deny] = [BigInt(o.allow), BigInt(o.deny)];
+          beyond |= (allow | deny) & ~allowed;
+          return { ...o, allow: (allow & allowed).toString(), deny: (deny & allowed).toString() };
+        });
+        if (beyond !== 0n) notes.push(`Without ${describePermissions(beyond).join(", ")} in its permissions, which the bot may not set.`);
         const resumed = resumeTarget(e, (id) => existingChannels.has(id));
-        const created = resumed
-          ? (existingChannels.get(resumed) as GuildChannelLite)
-          : ((await rest.post(Routes.guildChannels(guildId), { body, reason })) as GuildChannelLite);
+        const making = resumed ? undefined : await makeChannel(rest, guildId, body, reason);
+        if (making?.kept) notes.push(KEPT_ITS_CATEGORYS);
+        const created = making?.channel ?? (existingChannels.get(resumed!) as GuildChannelLite);
         setAlias(e.id, created.id);
         putChannel(created);
         markCreated(action.entry, created.id);
@@ -951,6 +994,10 @@ export async function executeUndo(
       } else if (action.type === "restore" && action.kind === "role_order") {
         const put = await applyRoleOrder(rest, guildId, live.roles, live.botRoles ?? [], action.fields.order as string[], reason);
         if (put?.roles) live.roles = put.roles;
+        // The order is from after these were deleted, so it moved them.
+        for (const [i, was] of record.entries.entries()) {
+          if (i < action.entry && was.op === "deleted" && was.kind === "role" && was.below && existingRoles.has(mapId(was.id))) await placeRole(mapId(was.id), was.below);
+        }
         finish(action.entry, "done", action.name, action.lines);
       } else if (action.type === "restore" && isDocument(action.kind)) {
         const kind = action.kind;
@@ -982,8 +1029,6 @@ export async function executeUndo(
         // are taken out, and what happened instead is said.
         let lines = action.lines.slice(1);
         const instead: string[] = [];
-        // Why a channel's name or topic has to wait, when it does.
-        let held: unknown;
         if (typeof fields.parent_id === "string") {
           const mapped = mapId(fields.parent_id);
           if (existingChannels.has(mapped)) fields.parent_id = mapped;
@@ -1032,6 +1077,7 @@ export async function executeUndo(
                 const slow = ["name", "topic"].filter((f) => f in settings);
                 if (!describeRateLimit(err) || slow.length === 0) throw err;
                 held = err;
+                waits = `Its ${slow.join(" and ")} did not go back yet; everything else about it did.`;
                 for (const f of slow) delete (settings as Record<string, unknown>)[f];
                 if (Object.keys(settings).length > 0) await rest.patch(Routes.channel(action.id), { body: settings, reason });
               }
@@ -1124,7 +1170,7 @@ export async function executeUndo(
       }
     } catch (err) {
       const message =
-        (describeRateLimit(err) ?? (err instanceof Error ? err.message : String(err))) + stuckNote(err);
+        (describeRateLimit(err, waits) ?? (err instanceof Error ? err.message : String(err))) + stuckNote(err);
       // Keeps the id of an item already recreated, so the next run resumes.
       const made = record.entries[action.entry].undo?.newId;
       finish(

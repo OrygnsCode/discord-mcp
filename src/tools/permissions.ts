@@ -19,6 +19,7 @@ import {
   describePermissions,
   listPermissionNames,
   type OverwriteLite,
+  settableInChannel,
 } from "../discord/preflight.js";
 import { resolveOne } from "../discord/resolve.js";
 import {
@@ -606,6 +607,19 @@ export function registerPermissionTools(
         return fail(`Unknown permission name(s): ${unknown.join(", ")}.`, {
           valid_names: listPermissionNames(),
         });
+      }
+      // Discord answers these with a bare "Missing Permissions".
+      // What it has in the channel counts as well as what it has server-wide.
+      const beyond = (allowParsed.bits | denyParsed.bits) & ~settableInChannel(perms | (await botPermissions(rest, guildId)));
+      if (beyond !== 0n) {
+        const names = describePermissions(beyond).join(", ");
+        const onlyRoles = beyond === P.ManageRoles;
+        return fail(
+          onlyRoles
+            ? "Discord lets only a bot with Administrator allow or deny manage_roles in a channel. Leave it out, or do that one by hand. Nothing was changed."
+            : `The bot does not have ${names} itself, and Discord lets a bot allow or deny only permissions it has. Give the bot's role ${names} first, or leave ${beyond & (beyond - 1n) ? "them" : "it"} out. Nothing was changed.`,
+          { error_kind: "permission", missing: describePermissions(beyond) }
+        );
       }
 
       const resolved = await resolveOverwriteTarget(rest, guildId, target);

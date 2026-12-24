@@ -38,7 +38,7 @@ export function fakeDiscord({ pick = Math.random, admin = true, latency = 6 } = 
   const sam = { user: { id: SAM, username: "sam" }, roles: [] };
   const role = (name, permissions, position, extra = {}) => ({ id: id(), name, permissions: String(permissions), position, color: 0, hoist: false, managed: false, mentionable: false, ...extra });
   const everyone = { ...role("@everyone", P.ViewChannel | P.SendMessages, 0), id: G };
-  const botRole = role("Bot", admin ? P.Administrator : P.ViewChannel | P.ManageChannels | P.ManageRoles | P.SendMessages | P.ManageMessages, 5, { managed: true, tags: { bot_id: BOT } });
+  const botRole = role("Bot", admin ? P.Administrator : P.ViewChannel | P.ManageChannels | P.ManageRoles | P.SendMessages | P.ManageMessages | P.AddReactions | P.EmbedLinks, 5, { managed: true, tags: { bot_id: BOT } });
   const staff = role("Staff", 0n, 2);
   const helpers = role("Helpers", 0n, 1);
   const roles = [everyone, staff, helpers, botRole];
@@ -424,7 +424,7 @@ export async function run(seed) {
   for (let step = 0; step < 8 && problems.length === 0; step += 1) {
     const together = mode === "between" || (mode !== "categories" && pick() < 0.5) ? 1 : 2 + Math.floor(pick() * 4);
     // Time between one thing and the next: mostly seconds.
-    ahead += Math.floor(pick() * (pick() < 0.2 ? 40_000 : 6_000));
+    ahead += Math.floor(pick() * (pick() < 0.2 ? 40_000 : 6_000)); gateway.heard();
     if (mode === "between") for (let i = Math.floor(pick() * 3); i > 0; i -= 1) await elsewhere();
     alone = together === 1;
     const archives = () => [...channels.values()].filter((c) => c.type === 4 && c.name === "Archive").map((c) => c.id);
@@ -448,7 +448,7 @@ export async function run(seed) {
   }
   if (others && problems.length === 0) {
     // Half a minute later at most, other people's changes are in it too.
-    ahead += 30_001;
+    ahead += 30_001; gateway.heard();
     const wrong = difference(await getChannels(rest, G), discord.visible());
     if (wrong) problems.push(`after half a minute: ${wrong}`);
   }
@@ -597,8 +597,8 @@ export async function cases(check) {
         const cat = discord.add("Rooms", 4);
         const rooms = texts(discord, 12);
         discord.listen(hear);
-        const bad = await inOrder(rooms, async (c) => { ahead += 20_000; return call("update_channel", { channel: c.name, topic: `about ${c.name}`, category: cat.name }); });
-        await inOrder([1, 2, 3], async (i) => { ahead += 15_000; return call("create_role", { name: `r${i}` }); });
+        const bad = await inOrder(rooms, async (c) => { ahead += 20_000; gateway.heard(); return call("update_channel", { channel: c.name, topic: `about ${c.name}`, category: cat.name }); });
+        await inOrder([1, 2, 3], async (i) => { ahead += 15_000; gateway.heard(); return call("create_role", { name: `r${i}` }); });
         check(bad.length === 0 && discord.counts.list === 1, `live: 12 edits and 3 new roles over almost five minutes read the list once (${discord.counts.list}) ${bad[0] ?? ""}`);
         // Somebody else renames one, makes one, deletes one.
         rooms[0].name = "theirs"; discord.touch(rooms[0]);
@@ -628,13 +628,16 @@ export async function cases(check) {
         check(discord.counts.list === now, `live: nor do permission changes read it (${discord.counts.list - now})`);
         await getChannels(rest, discord.G, "fresh");
         check(discord.counts.list === now + 1, "live: asked for fresh, it is still read");
-        ahead += 301_000;
+        ahead += 301_000; gateway.heard();
         await getChannels(rest, discord.G);
         check(discord.counts.list === now + 2, "live: and after five minutes it is read again anyway");
-        gateway.assume(rest, { status: "connecting" });
-        ahead += 31_000;
+        ahead += 60_000;
         await getChannels(rest, discord.G);
-        check(discord.counts.list === now + 3, "live: with the connection down it is good for half a minute, as without one");
+        check(discord.counts.list === now + 3, "live: a connection that went quiet, as after a sleep, is not relied on though it says it is there");
+        gateway.assume(rest, { status: "connecting" });
+        ahead += 31_000; gateway.heard();
+        await getChannels(rest, discord.G);
+        check(discord.counts.list === now + 4, "live: with the connection down it is good for half a minute, as without one");
         gateway.assume(rest, { status: "connected", since: "", intents: {} });
         {
           // Somebody else's change to a channel, told between Discord's

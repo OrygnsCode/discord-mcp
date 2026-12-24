@@ -85,6 +85,33 @@ and nothing outside the plan is touched.
 Shows every step the undo would take and asks first. It checks the server
 again when it runs.
 
+## Back up a server
+
+> Back up this server, and keep a daily backup from now on.
+
+Saves the settings, roles, channels with every permission, emoji, stickers,
+sounds, onboarding, the welcome screen, and AutoMod rules to your computer.
+Daily backups are made while discord-mcp runs, before the first change of the
+day. Say so if they should also keep who is banned and which roles each
+member has.
+
+## Get a server back after a raid
+
+> Someone wrecked my server last night. What changed since the last good
+> backup?
+
+Lists what was deleted, what is different and how, and what is new. Then:
+
+> Restore the backup from yesterday morning.
+
+Shows everything it would put back and asks first. Deleted channels come back
+empty, with their settings and permissions but without their messages. What
+was made since stays, unless you ask for it to go:
+
+> And remove everything that was made since.
+
+Without a backup, changes your AI made itself can still be undone; see above.
+
 ## Schedule posts and events
 
 > Every Monday at 9am Eastern, post "This week's check-in thread is up!" in

@@ -1,5 +1,5 @@
 import { PermissionFlagsBits as P } from "discord-api-types/v10";
-import { computeChannelPermissions, type RoleLite } from "../discord/preflight.js";
+import { computeChannelPermissions, settableInChannel, type RoleLite } from "../discord/preflight.js";
 import { maxBitrateKbps } from "../tools/channelSettings.js";
 import {
   canonical,
@@ -29,8 +29,11 @@ import {
 
 export interface Ids {
   role(id: string): string | undefined;
+  // One that is there but out of the bot's sight has its id too: it can be
+  // pointed at, though not changed or put in place.
   channel(id: string): string | undefined;
   emoji(id: string): string | undefined;
+  hidden(id: string): boolean;
 }
 
 export interface Scene {
@@ -81,7 +84,7 @@ export function wantedRole(role: CopiedRole, now: CopiedRole | undefined, scene:
 
 // --- channels ---
 
-const NEEDED = P.ViewChannel | P.ManageChannels | P.ManageRoles;
+const NEEDED = P.ViewChannel | P.ManageChannels;
 
 export function effective(list: readonly Overwrite[]): Map<string, Overwrite> {
   return new Map(list.filter((o) => o.allow !== "0" || o.deny !== "0").map((o) => [o.id, o]));
@@ -98,13 +101,25 @@ export function sameOverwrites(a: readonly Overwrite[], b: readonly Overwrite[])
   return true;
 }
 
+// What stays other than in the copy, since the bot may not set it: which
+// permissions of whom would be missing or stay.
+export interface Withheld {
+  id: string;
+  type: number;
+  // Not denied though the copy denies it, or still allowed though the copy
+  // does not allow it: more open than it was.
+  opens: bigint;
+  // The other way round.
+  closes: bigint;
+}
+
 export interface WantedOverwrites {
   list: Overwrite[];
   // Settings of the copy that cannot be put back, and why.
   rolesGone: number;
   peopleGone: number;
   // Permissions the bot does not have, so may not set.
-  withheld: bigint;
+  withheld: Withheld[];
   // The bot was let in, since it would have shut itself out.
   letIn: boolean;
 }
@@ -112,7 +127,7 @@ export interface WantedOverwrites {
 export function wantedOverwrites(copy: readonly Overwrite[], now: readonly Overwrite[], ids: Ids, scene: Scene): WantedOverwrites {
   let rolesGone = 0;
   let peopleGone = 0;
-  let withheld = 0n;
+  const withheld: Withheld[] = [];
   const list: Overwrite[] = [];
   for (const o of copy) {
     if (o.type === 1) {
@@ -130,22 +145,27 @@ export function wantedOverwrites(copy: readonly Overwrite[], now: readonly Overw
   }
   let out = list;
   if (!scene.administrator) {
-    // Bits the bot lacks stay as they are on the channel: Discord would
-    // refuse the whole setting otherwise.
-    const mine = scene.permissions;
+    // Bits the bot may not set stay as they are on the channel: Discord
+    // would refuse the whole setting otherwise.
+    const mine = settableInChannel(scene.permissions);
     const current = new Map(now.map((o) => [o.id, o]));
     const mix = (want: bigint, have: bigint) => (want & mine) | (have & ~mine);
+    const short = (o: Overwrite, want: { allow: bigint; deny: bigint }, gets: { allow: bigint; deny: bigint }) => {
+      const opens = (want.deny & ~gets.deny) | (gets.allow & ~want.allow);
+      const closes = (want.allow & ~gets.allow) | (gets.deny & ~want.deny);
+      if (opens !== 0n || closes !== 0n) withheld.push({ id: o.id, type: o.type, opens, closes });
+    };
     out = [];
     for (const o of list) {
       const have = current.get(o.id);
       const [allow, deny] = [mix(BigInt(o.allow), BigInt(have?.allow ?? 0)), mix(BigInt(o.deny), BigInt(have?.deny ?? 0))];
-      withheld |= (BigInt(o.allow) ^ allow) | (BigInt(o.deny) ^ deny);
+      short(o, { allow: BigInt(o.allow), deny: BigInt(o.deny) }, { allow, deny });
       if (allow !== 0n || deny !== 0n || (o.allow === "0" && o.deny === "0")) out.push({ ...o, allow: allow.toString(), deny: deny.toString() });
     }
     for (const have of current.values()) {
       if (list.some((o) => o.id === have.id)) continue;
       const [allow, deny] = [BigInt(have.allow) & ~mine, BigInt(have.deny) & ~mine];
-      withheld |= allow | deny;
+      short(have, { allow: 0n, deny: 0n }, { allow, deny });
       if (allow !== 0n || deny !== 0n) out.push({ ...have, allow: allow.toString(), deny: deny.toString() });
     }
   }
@@ -156,7 +176,7 @@ export function wantedOverwrites(copy: readonly Overwrite[], now: readonly Overw
     const sees = (l: readonly Overwrite[]) =>
       (computeChannelPermissions(scene.bot.id, [...scene.bot.roles], scene.guildId, [...scene.roles], l.map((o) => ({ ...o }))) & P.ViewChannel) !== 0n;
     if (!sees(out)) {
-      const bits = NEEDED & scene.permissions;
+      const bits = NEEDED & settableInChannel(scene.permissions);
       const own = out.find((o) => o.id === scene.bot.id);
       const allow = (BigInt(own?.allow ?? 0) | bits).toString();
       const deny = (BigInt(own?.deny ?? 0) & ~bits).toString();

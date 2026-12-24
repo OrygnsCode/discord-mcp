@@ -139,7 +139,7 @@ If you would rather not use the wizard:
 | `DISCORD_MCP_GUILD` | Optional default server id so tools can omit the server. Unset, a bot in one server uses that one, and with several the tool asks which. |
 | `DISCORD_MCP_SAFE_MODE` | Default on. Destructive tools preview and require a confirm token first. Set to `false` (or `off`, `0`, `no`) only for trusted automation; any other value keeps it on. |
 | `DISCORD_MCP_CONFIRM` | `auto` (default) confirms destructive actions in a dialog when the app can show one, by the preview token otherwise. `token` always uses the token, for setups with nobody to answer a dialog. `dialog` refuses destructive actions in apps that cannot show one. |
-| `DISCORD_MCP_READ_ONLY` | Off by default. `true` loads only the 60 tools that change nothing, and scheduled messages wait for an install that may send them. |
+| `DISCORD_MCP_READ_ONLY` | Off by default. `true` loads only the 62 tools that change nothing, and scheduled messages wait for an install that may send them. |
 | `DISCORD_MCP_ALLOWED_SERVERS` | Optional. Server ids, separated by commas, that the tools may act in; every other server is refused. A default server, if set, must be one of them. |
 | `DISCORD_MCP_TELEMETRY` | Default on for an installed copy: the anonymous daily usage report described in [privacy.md](privacy.md). `off` turns it off, and so does `DO_NOT_TRACK=1`. |
 | `DISCORD_MCP_UPDATE_CHECK` | Default on for an installed copy and the Claude Desktop bundle: once a day it asks the npm registry for the latest version, and your AI is asked to mention a newer one, at most once a day; `run_setup_check` says so too. Set `false` to never ask. |
@@ -149,7 +149,7 @@ If you would rather not use the wizard:
 | `DISCORD_MCP_FILES_DIR` | Optional. A folder whose images and sounds can be uploaded by file name: emoji, stickers, and soundboard sounds, role icons, the server icon and banner, and the bot's avatar and banner (the `_file` parameters). Off unless set; nothing else on this machine is read, a name that points outside the folder is refused, and a file counts only if its first bytes show an image or a sound. Message attachments still take links only. |
 | `DISCORD_MCP_GATEWAY` | Default on with a token: the bot shows online and live events work. `off` for REST only. |
 | `DISCORD_MCP_HOME` | Optional. One directory to hold `.env`, `bots.json`, and saved data. When set, it is the only place the token is read from. Defaults to the package root for a source checkout, `.orygn/discord-mcp` in your user folder for an installed copy. |
-| `DISCORD_MCP_DATA_DIR` | Where saved blueprints and scheduled messages live. Default: a `.discord-mcp` folder inside `DISCORD_MCP_HOME` when that is set; otherwise `.discord-mcp` next to the package for a source checkout, `.orygn/discord-mcp` in your user folder for an installed copy. |
+| `DISCORD_MCP_DATA_DIR` | Where backups, saved blueprints, and scheduled messages live. Default: a `.discord-mcp` folder inside `DISCORD_MCP_HOME` when that is set; otherwise `.discord-mcp` next to the package for a source checkout, `.orygn/discord-mcp` in your user folder for an installed copy. |
 | `DISCORD_MCP_PORT` | HTTP port, default 3414. |
 | `DISCORD_MCP_HTTP_HOST` | HTTP bind address, default 127.0.0.1. |
 | `DISCORD_MCP_HTTP_TOKEN` | Bearer token for the HTTP transport. Required to bind beyond localhost. |

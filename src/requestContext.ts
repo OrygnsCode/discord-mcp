@@ -15,7 +15,7 @@ interface RequestScope {
   // The low-level server's view of the app, from the 2025-era initialize
   // handshake. Undefined on instances that never saw one.
   clientCapabilities?: () => ClientCapabilities | undefined;
-  // Whether the tool being called can change anything.
+  // Whether the tool being called can change something in a server.
   changes?: boolean;
 }
 

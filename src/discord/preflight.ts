@@ -56,6 +56,14 @@ export function belowRole(
   return top !== undefined && compareRolesLowToHigh(role, top) < 0;
 }
 
+// What a bot with these server-wide permissions may allow or deny in a
+// channel: only what it has itself, and never Manage Permissions (called
+// Manage Roles in the API), which Discord keeps to administrators there. It
+// refuses the whole setting otherwise (checked live 2026-12-23).
+export function settableInChannel(permissions: bigint): bigint {
+  return (permissions & PermissionFlagsBits.Administrator) !== 0n ? ALL_PERMISSIONS : permissions & ~PermissionFlagsBits.ManageRoles;
+}
+
 // Why a role is not below the bot's highest, for a refusal. `top` is the
 // bot's highest role.
 export function notBelowBot(role: { id: string; position: number; name?: string }, top: { id: string; position: number; name?: string } | undefined): string {

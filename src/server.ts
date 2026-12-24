@@ -1,6 +1,7 @@
 import { McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { runInRequest } from "./requestContext.js";
 import { answeringUnknown, strictParams } from "./unknownArguments.js";
+import { TOOLSETS } from "./toolsets.js";
 import { serverInstructions } from "./instructions.js";
 import { safeModeEnabled } from "./safety.js";
 import { VERSION, type ServerConfig } from "./config.js";
@@ -98,7 +99,7 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
           if (!allowed.has(name)) return stub;
           const last = rest.length - 1;
           if (typeof rest[last] === "function") {
-            const run = inRequest(rest[last] as (...a: unknown[]) => unknown, !readsOnly(last > 0 ? rest[0] : undefined));
+            const run = inRequest(rest[last] as (...a: unknown[]) => unknown, changesServer(name, last > 0 ? rest[0] : undefined));
             // The definition comes first and the callback last. With both
             // there, a parameter the tool does not have gets an answer
             // (see unknownArguments.ts); the tool itself is untouched.
@@ -124,6 +125,11 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
     },
   });
 }
+
+// These make copies as they need them. The day's own copy must not come first
+// there: making room for it could take away the very one asked for.
+const BACKUP_TOOLS: ReadonlySet<string> = new Set(TOOLSETS.backups);
+export const changesServer = (name: string, definition: unknown): boolean => !readsOnly(definition) && !BACKUP_TOOLS.has(name);
 
 // The hints every tool carries for the apps that show or gate them, set
 // the same way for all of them (MCP's meanings):

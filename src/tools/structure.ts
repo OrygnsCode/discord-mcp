@@ -24,9 +24,12 @@ import {
   computeChannelPermissions,
   computeGuildPermissions,
   belowRole,
+  describePermissions,
   highestRole,
+  settableInChannel,
   type RoleLite,
 } from "../discord/preflight.js";
+import { KEPT_ITS_CATEGORYS, makeChannel } from "../builder/makeChannel.js";
 import { movableRoles } from "../backup/write.js";
 import { resolveOne, noSingleMatch } from "../discord/resolve.js";
 import { describeRateLimit } from "../discord/client.js";
@@ -194,10 +197,22 @@ export function registerStructureTools(
       // An original that follows its category: the copy, with the bot's own
       // override added, no longer matches it, so later changes to the
       // category's permissions do not reach the copy. Said.
-      const leftCategory = missing !== 0n && !!src.parent_id && followsCategory(src, await getChannels(rest, guildId));
+      const follows = !!src.parent_id && followsCategory(src, await getChannels(rest, guildId));
+      // One permission the bot may not set, and Discord would refuse the
+      // copy. An original that follows its category has them from there: made
+      // without any of its own, the copy gets the same.
+      const allowed = settableInChannel(computeGuildPermissions(botMember.roles, guildId, roles));
+      const beyond = overwrites.reduce((bits, o) => bits | ((BigInt(o.allow) | BigInt(o.deny)) & ~allowed), 0n);
+      const asCategory = follows && missing === 0n && beyond !== 0n;
+      if (beyond !== 0n && !asCategory) {
+        overwrites = overwrites.map((o) => ({ ...o, allow: (BigInt(o.allow) & allowed).toString(), deny: (BigInt(o.deny) & allowed).toString() }));
+      }
+      const leftCategory = follows && (missing !== 0n || (beyond !== 0n && !asCategory));
       const since = beforeChange();
-      const created = (await rest.post(Routes.guildChannels(guildId), {
-        body: {
+      const { channel: copy, kept } = await makeChannel(
+        rest,
+        guildId,
+        {
           name: new_name ?? `${src.name}-copy`,
           type: src.type,
           ...(src.parent_id ? { parent_id: src.parent_id } : {}),
@@ -208,10 +223,11 @@ export function registerStructureTools(
           ...(src.nsfw ? { nsfw: true } : {}),
           ...(full.bitrate ? { bitrate: full.bitrate } : {}),
           ...(full.user_limit ? { user_limit: full.user_limit } : {}),
-          ...(overwrites.length > 0 ? { permission_overwrites: overwrites } : {}),
+          ...(asCategory ? {} : { permission_overwrites: overwrites }),
         },
-        reason: "Cloned via discord-mcp",
-      })) as APIGuildChannel;
+        "Cloned via discord-mcp"
+      );
+      const created = copy as unknown as APIGuildChannel;
       await keepChannel(rest, guildId, since, created, overwrites.length > 0);
       const recorded = await recordChange(rest, guildId, "clone_channel", [
         { op: "created", kind: created.type === 4 ? "category" : "channel", id: created.id, name: created.name ?? "", channelType: created.type },
@@ -222,6 +238,8 @@ export function registerStructureTools(
             ? ` The original keeps the bot from managing it; the copy lets the bot alone manage it, so it can be changed and undone.` +
               (leftCategory ? " So the copy no longer follows its category's permissions." : "")
             : "") +
+          (beyond !== 0n && !asCategory ? ` The copy is without ${describePermissions(beyond).join(", ")} in its permissions, which the bot may not set.` : "") +
+          (kept ? ` ${KEPT_ITS_CATEGORYS}` : "") +
           undoNote(recorded),
         {
         id: created.id,

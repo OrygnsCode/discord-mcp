@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { PermissionFlagsBits as P } from "discord-api-types/v10";
 import { sameOverwriteList } from "../builder/categorySync.js";
+import { settableInChannel } from "../discord/preflight.js";
 import { quoted } from "../discord/names.js";
 
 // Moving a channel into a category: whether it follows that category's
@@ -227,7 +228,7 @@ export function decideMove(
     const overwrites = (parent.permission_overwrites ?? []).map(({ id, type, allow, deny }) => ({ id, type, allow, deny }));
     const admin = (botPermissions & P.Administrator) !== 0n;
     const needed = overwrites.reduce((bits, o) => bits | BigInt(o.allow) | BigInt(o.deny), 0n);
-    const canSet = admin || ((botPermissions & P.ManageRoles) !== 0n && (needed & ~botPermissions) === 0n);
+    const canSet = admin || ((botPermissions & P.ManageRoles) !== 0n && (needed & ~settableInChannel(botPermissions)) === 0n);
     if (canSet) {
       const opens = hiddenFromEveryone(channel.permission_overwrites, guildId) && !hiddenFromEveryone(parent.permission_overwrites, guildId);
       return {

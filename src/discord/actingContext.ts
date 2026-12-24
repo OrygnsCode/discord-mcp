@@ -94,8 +94,15 @@ export function noteHold(ms: number, now: number = Date.now()): void {
   if (store && ms > 0) (store.holds ??= []).push([now, now + ms]);
 }
 
+// The request just noted is not waited for after all: it was refused at once.
+export function dropHold(ms: number): void {
+  const holds = storage.getStore()?.holds;
+  const last = holds?.at(-1);
+  if (last && last[1] - last[0] === ms) holds!.pop();
+}
+
 // How long this call has waited for Discord's limits: requests held at the
-// same time count once, and one that was given up on counts until then.
+// same time count once.
 export function heldFor(now: number = Date.now()): number {
   let total = 0;
   let reached = 0;

@@ -46,10 +46,17 @@ export function isGatewayBot(rest: REST): boolean {
   return gatewayRest !== undefined && rest === gatewayRest;
 }
 
+// When the connection last showed that it is alive: an event, or Discord's
+// answer to a heartbeat, which comes every 41 seconds. After a sleep or a
+// change of network it says "connected" for a minute and more while nothing
+// arrives, and a list kept current by it would be out of date.
+let heardAt = 0;
+const HEARD_WITHIN_MS = 45_000;
+
 // Whether cached structure for this bot is kept current by gateway events:
 // it is the bot holding the gateway connection, and that connection is up.
 export function gatewayKeepsCacheFresh(rest: REST): boolean {
-  return isGatewayBot(rest) && state.status === "connected";
+  return isGatewayBot(rest) && state.status === "connected" && Math.abs(Date.now() - heardAt) < HEARD_WITHIN_MS;
 }
 
 keptCurrentBy(gatewayKeepsCacheFresh);
@@ -103,6 +110,11 @@ export const __testing = {
   assume(rest: REST | undefined, next: GatewayState): void {
     gatewayRest = rest;
     state = next;
+    heardAt = Date.now();
+  },
+  // A heartbeat that was answered.
+  heard(): void {
+    heardAt = Date.now();
   },
 };
 
@@ -137,7 +149,11 @@ export async function startGateway(config: ServerConfig): Promise<void> {
       },
     });
 
+    manager.on(WebSocketShardEvents.HeartbeatComplete, () => {
+      heardAt = Date.now();
+    });
     manager.on(WebSocketShardEvents.Dispatch, (payload) => {
+      heardAt = Date.now();
       handleVoiceDispatch(payload.t, payload.d);
       handleHiddenChannelDispatch(payload.t, payload.d);
       handleCacheDispatch(payload.t, payload.d, selfId, rest);
@@ -145,6 +161,7 @@ export async function startGateway(config: ServerConfig): Promise<void> {
       if (draft) eventBus.record(draft);
     });
     manager.on(WebSocketShardEvents.Ready, (data) => {
+      heardAt = Date.now();
       selfId = data.user.id;
       state = {
         status: "connected",
@@ -154,6 +171,7 @@ export async function startGateway(config: ServerConfig): Promise<void> {
       console.error("discord-mcp gateway connected, bot presence is online");
     });
     manager.on(WebSocketShardEvents.Resumed, () => {
+      heardAt = Date.now();
       const next = stateAfterResume(state, portalIntents as IntentStatus);
       if (next !== state) console.error("discord-mcp gateway reconnected");
       state = next;

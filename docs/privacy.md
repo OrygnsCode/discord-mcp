@@ -10,6 +10,12 @@ Claude Desktop bundle.
 Two small things go elsewhere, both described in full below, and both can be
 turned off: a daily usage report, and a daily check for a newer version.
 
+Backups of a server stay on your machine too, in the data folder. They hold
+its settings, roles, channels, and permissions, with emoji, stickers, and
+sounds, and never messages. Who is banned, and which roles members have, is
+kept only if you turn that on. `delete_backup` deletes one, and deleting the
+`backups` folder deletes them all.
+
 What the tools return (messages, member names, and so on) goes to your AI
 app, and from there to whichever AI service the app uses, under that
 service's terms.

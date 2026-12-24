@@ -3,6 +3,7 @@ import type { ServerConfig } from "../config.js";
 import { assertRouteMatchesLinks } from "./messageLinks.js";
 import { forgetLists } from "./guildData.js";
 import { attachRateLimitObserver } from "./rateLimit.js";
+import { dropHold } from "./actingContext.js";
 import { noteDiscordReached } from "../usageStats.js";
 import { BUNDLE_SETTINGS, packagedAs } from "../packaging.js";
 
@@ -40,8 +41,14 @@ export function rejectsRateLimit(data: Pick<RateLimitData, "timeToReset" | "retr
   return Math.max(data.timeToReset ?? 0, data.retryAfter ?? 0) > MAX_RATE_LIMIT_WAIT_MS;
 }
 
+function refusesToWait(data: RateLimitData): boolean {
+  const refused = rejectsRateLimit(data);
+  if (refused) dropHold(Number(data.timeToReset ?? data.retryAfter ?? 0));
+  return refused;
+}
+
 // A rate-limit refusal in words, or null for any other error.
-export function describeRateLimit(err: unknown): string | null {
+export function describeRateLimit(err: unknown, sofar = "Nothing was done."): string | null {
   if (!(err instanceof RateLimitError)) return null;
   const waitMs = Math.max(err.timeToReset ?? 0, err.retryAfter ?? 0, err.sublimitTimeout ?? 0);
   const minutes = Math.max(1, Math.ceil(waitMs / 60_000));
@@ -56,7 +63,7 @@ export function describeRateLimit(err: unknown): string | null {
       : emojiUpload
         ? ", most likely its limit of about 50 emoji uploads per server an hour"
         : "") +
-    ". Nothing was done. Try again after that."
+    `. ${sofar ? `${sofar} ` : ""}Try again after that.`
   );
 }
 
@@ -177,7 +184,7 @@ export function getRestForToken(token: string, wait: (ms: number) => Promise<voi
     // an interval, and its default is never. An interval of 1 reports every
     // one, for get_rate_limit_status. Its own retries (3, on any verb) are
     // off: reads are retried below, writes never.
-    rest = new REST({ version: "10", rejectOnRateLimit: rejectsRateLimit, invalidRequestWarningInterval: 1, retries: 0 }).setToken(token);
+    rest = new REST({ version: "10", rejectOnRateLimit: refusesToWait, invalidRequestWarningInterval: 1, retries: 0 }).setToken(token);
     const client = rest;
     // Every verb goes through request(), so this one check covers them all.
     const send = rest.request.bind(rest);

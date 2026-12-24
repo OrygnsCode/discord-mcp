@@ -5,6 +5,36 @@ The format follows Keep a Changelog, and the project follows semantic
 versioning. Version 1.0.0 marked the public launch; releases since follow
 semver.
 
+## 2.5.0 (unreleased)
+
+### Added
+
+- Backups. Your AI can save how a whole server is set up and put it back
+  after a raid, a bad bot, or a mistake: roles, channels, permissions,
+  emoji, stickers, sounds, settings, onboarding, AutoMod, and more. A
+  restore shows you everything it would change first, and can be undone.
+  Messages in deleted channels can't be brought back.
+- Daily backups, once you turn them on for a server. A backup is also saved
+  by itself before a restore and before a build that deletes things.
+- compare_backup shows what changed in a server since a backup.
+- Undo now covers onboarding, the welcome screen, rules screening, the
+  widget, AutoMod rules, role order, and renamed emoji, stickers, and
+  sounds.
+
+### Fixed
+
+- Undoing the deletion of several roles puts each one back in its old
+  place.
+- A forum brought back by undo still needs a tag on posts if it did before.
+- When Discord won't let a channel be renamed again yet, undo still puts
+  everything else back.
+
+### Changed
+
+- Working on many channels in a row is faster: the channel list stays up to
+  date by itself instead of being read again.
+- When Discord's limits made a call slow, the answer says so.
+
 ## 2.4.1 (2026-12-18)
 
 ### Fixed

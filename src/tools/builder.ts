@@ -39,7 +39,7 @@ import {
 } from "../discord/guildData.js";
 import { gatewayKeepsCacheFresh, isGatewayBot } from "../discord/gateway.js";
 import { hiddenChannelsIn } from "../discord/hiddenChannels.js";
-import { ALL_PERMISSIONS, computeGuildPermissions } from "../discord/preflight.js";
+import { ALL_PERMISSIONS, computeGuildPermissions, settableInChannel } from "../discord/preflight.js";
 import { ok, fail } from "../envelope.js";
 import {
   confirmInstruction,
@@ -599,7 +599,7 @@ export function registerBuilderTools(
         live.roles,
         live.channels,
         {
-          settable: live.botPermissions === ALL_PERMISSIONS ? undefined : live.botPermissions,
+          settable: live.botPermissions === ALL_PERMISSIONS ? undefined : settableInChannel(live.botPermissions),
           channelUses: live.channelUses,
           bot: { id: live.botUserId, roles: live.botRoles },
           onStep: (entries) => {

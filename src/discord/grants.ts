@@ -106,6 +106,11 @@ export function describePowers(bits: bigint, scope: "server" | "channel" = "serv
   return [...(verbs.length ? [`${joinWords(verbs)} members`] : []), ...pick(SERVER_WORDS)];
 }
 
+// The same as a clause: "can kick members", or what Administrator does.
+export function powerClause(bits: bigint): string {
+  return (bits & P.Administrator) !== 0n ? "is an administrator role and allows everything" : `can ${joinWords(describePowers(bits))}`;
+}
+
 export function joinWords(words: string[]): string {
   if (words.length <= 1) return words[0] ?? "";
   if (words.length === 2) return `${words[0]} and ${words[1]}`;

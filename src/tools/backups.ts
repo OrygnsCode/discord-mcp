@@ -7,16 +7,18 @@ import { loadAliases, saveAlias, saveRecord, type RecordEntry } from "../builder
 import { quoted } from "../discord/names.js";
 import { invalidateGuildCaches } from "../discord/guildData.js";
 import { fail, ok } from "../envelope.js";
-import { gateDestructive, gateKeeping, keptFor } from "../safety.js";
+import { confirmMode, confirmsInDialog, gateDestructive, gateKeeping, keptFor, safeModeEnabled } from "../safety.js";
 import { PARTS, settingWord, type Part, type ServerCopy } from "../backup/copy.js";
-import { backupBefore, makeBackup } from "../backup/make.js";
-import { planDigest, planRestore, stepWords, type Plan, type Step } from "../backup/plan.js";
+import { backupBefore, forgetTrouble, lastTrouble, makeBackup, whyNoCopies } from "../backup/make.js";
+import { agreedTo, covers, planDigest, planRestore, sameShown, shownOf, stepWords, type Plan, type Step } from "../backup/plan.js";
 import { runSteps } from "../backup/run.js";
 import { lookAt } from "../backup/scene.js";
 import {
+  BackupRefused,
   backupSettings,
   deleteBackup,
   fileKeeper,
+  FolderTrouble,
   freeLock,
   getBackup,
   getRun,
@@ -26,14 +28,19 @@ import {
   latestRun,
   listBackups,
   newRunId,
+  noteUse,
+  readBackups,
   readFile,
+  RUN_STALE_MS,
   saveBackupSettings,
   saveRun,
   takeLock,
   type Backup,
+  type BackupSettings,
   type RestoreRun,
 } from "../backup/store.js";
-import { holds, holdsLine, missingFrom, planLine, restoreWords, sinceWords } from "../backup/words.js";
+import type { ReadResult } from "../backup/read.js";
+import { holds, holdsLine, missingFrom, neededForRestore, planLine, restoreWords, sinceWords } from "../backup/words.js";
 import { CONFIRM_STEPS } from "./grantGate.js";
 import { looseName } from "./changes.js";
 import { confirmTokenParam, dryRunParam, enter, guarded, guildParam, ToolProblem } from "./common.js";
@@ -45,9 +52,6 @@ const RESTORE_TOKEN_TTL_MS = 30 * 60_000;
 // A restore answers after this long at most and goes on with the next call:
 // apps give up on an answer that takes minutes.
 const RUN_FOR_MS = 150_000;
-// A run that has not moved for this long is taken to be over. One step can
-// wait up to five minutes for a limit of Discord's (discord/client.ts).
-const RUN_STALE_MS = 6 * 60_000;
 
 const when = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
 
@@ -61,10 +65,13 @@ function madeBy(b: Backup): string {
   return "by hand";
 }
 
-function digest(b: Backup) {
+function digest(b: Backup, nameNow?: string) {
+  const then = b.copy.settings.name;
   return {
     backup_id: b.id,
     ...(b.label ? { label: b.label } : {}),
+    // A server renamed since says which copy is from before that.
+    ...(nameNow !== undefined && typeof then === "string" && then !== nameNow ? { server_was_called: quoted(then) } : {}),
     created_at: b.created_at,
     ...(b.same_until ? { still_the_same_at: b.same_until } : {}),
     made: madeBy(b),
@@ -98,16 +105,17 @@ function findBackup(guildId: string, wanted: string): Backup {
 
 const partsParam = z.array(z.enum(PARTS)).min(1).optional();
 
-// What to leave alone, matched against everything a plan could name.
+// What to leave alone, matched against everything a plan could name, by the
+// name it has now or had then. Kept by id: names are what a restore changes.
 function leaveSet(leave: string[] | undefined, copy: ServerCopy, now: ServerCopy, people: ReadonlyMap<string, string>): { set?: Set<string>; unknown: string[] } {
   if (!leave?.length) return { unknown: [] };
-  const known = new Map<string, string>();
-  const add = (key: string, value = key) => known.set(looseName(key), value);
+  const known = new Map<string, string[]>();
+  const add = (key: string, value = key) => known.set(looseName(key), [...(known.get(looseName(key)) ?? []), value]);
   for (const c of [copy, now]) {
     for (const list of [c.roles, c.channels, c.emojis, c.stickers, c.sounds, c.automod]) {
       for (const item of list ?? []) {
         add(item.id);
-        add(item.name, item.name.toLowerCase());
+        add(item.name, item.id);
       }
     }
     for (const f of Object.keys(c.settings)) {
@@ -119,17 +127,28 @@ function leaveSet(leave: string[] | undefined, copy: ServerCopy, now: ServerCopy
   }
   for (const [id, name] of people) {
     add(id);
-    add(name, name.toLowerCase());
+    add(name, id);
   }
   const set = new Set<string>();
   const unknown: string[] = [];
   for (const l of leave) {
-    const hit = known.get(looseName(l));
-    if (hit === undefined) unknown.push(l);
-    else set.add(hit);
+    const hits = known.get(looseName(l));
+    if (hits === undefined) unknown.push(l);
+    else for (const hit of hits) set.add(hit);
   }
   return { set, unknown };
 }
+
+const limitReached = (guildId: string, guildName: string) => {
+  const hand = listBackups(guildId).filter((b) => b.kind === "hand");
+  const oldest = hand[hand.length - 1]!;
+  return fail(
+    `${quoted(guildName)} has ${hand.length} backups made by hand already, the most kept. Delete one with delete_backup first; ` +
+      `the oldest is ${oldest.id}${oldest.label ? ` (${quoted(oldest.label)})` : ""} from ${when(oldest.created_at)}. Nothing was saved.`,
+    { error_kind: "limit", oldest: digest(oldest) }
+  );
+};
+const labelTaken = (label: string) => fail(`There is a backup labelled ${quoted(label)} already. Use another label. Nothing was saved.`, { error_kind: "validation" });
 
 export function registerBackupTools(server: McpServer, config: ServerConfig): void {
   server.registerTool(
@@ -152,22 +171,23 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
     guarded(async ({ guild, label, include_bans, include_member_roles }) => {
       const { rest, guildId, guildName } = await enter(config, guild);
       const hand = listBackups(guildId).filter((b) => b.kind === "hand");
-      if (hand.length >= KEPT.hand) {
-        const oldest = hand[hand.length - 1]!;
-        return fail(
-          `${quoted(guildName)} has ${hand.length} backups made by hand already, the most kept. Delete one with delete_backup first; ` +
-            `the oldest is ${oldest.id}${oldest.label ? ` (${quoted(oldest.label)})` : ""} from ${when(oldest.created_at)}. Nothing was saved.`,
-          { error_kind: "limit", oldest: digest(oldest) }
-        );
+      if (label?.toLowerCase() === "latest") return fail("latest already means the newest backup, whatever its label. Use another label. Nothing was saved.", { error_kind: "validation" });
+      if (hand.length >= KEPT.hand) return limitReached(guildId, guildName);
+      if (label && hand.some((b) => b.label?.toLowerCase() === label.toLowerCase())) return labelTaken(label);
+      let needs: string | undefined;
+      const seen = (read: ReadResult) => (needs = neededForRestore(read.copy, read));
+      let backup: Backup;
+      try {
+        backup = await makeBackup(rest, guildId, { kind: "hand", ...(label ? { label } : {}), bans: include_bans, memberRoles: include_member_roles, seen });
+      } catch (err) {
+        // Others were saved while this one was being read.
+        if (!(err instanceof BackupRefused)) throw err;
+        return err.because === "limit" ? limitReached(guildId, guildName) : labelTaken(label!);
       }
-      if (label && hand.some((b) => b.label?.toLowerCase() === label.toLowerCase())) {
-        return fail(`There is a backup labelled ${quoted(label)} already. Use another label. Nothing was saved.`, { error_kind: "validation" });
-      }
-      const backup = await makeBackup(rest, guildId, { kind: "hand", ...(label ? { label } : {}), bans: include_bans, memberRoles: include_member_roles });
       return ok(
         `Backed up ${quoted(guildName)}: ${holdsLine(backup.copy)}. Its ID is ${backup.id}; restore_backup puts it back.`,
         digest(backup),
-        missingFrom(backup.copy)
+        [...missingFrom(backup.copy), ...(needs ? [needs] : [])]
       );
     })
   );
@@ -184,23 +204,29 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
     },
     guarded(async ({ guild }) => {
       const { guildId, guildName } = await enter(config, guild);
-      const all = listBackups(guildId);
+      const { backups: all, unreadable } = readBackups(guildId);
       const s = backupSettings(guildId);
       const run = latestRun(guildId);
+      const off = s.daily ? whyNoCopies() : undefined;
+      const trouble = lastTrouble(guildId);
       return ok(
-        `${all.length} backup${all.length === 1 ? "" : "s"} of ${quoted(guildName)}. Daily backups are ${s.daily ? "on" : "off"}.`,
+        `${all.length} backup${all.length === 1 ? "" : "s"} of ${quoted(guildName)}. Daily backups are ${s.daily ? `on${off ? `, but none are made: ${off}` : ""}` : "off"}.`,
         {
-          backups: all.map(digest),
+          backups: all.map((b) => digest(b, guildName)),
           daily: {
             on: s.daily,
+            ...(off ? { not_made: off } : {}),
             with_bans: s.bans,
             with_member_roles: s.member_roles,
             ...(s.last_daily ? { last: s.last_daily } : {}),
-            ...(s.last_problem ? { last_problem: s.last_problem } : {}),
+            ...(trouble ? { last_problem: trouble } : {}),
           },
           ...(run && run.state !== "finished" && getRun(guildId, run.id) ? { unfinished_restore: { continue_id: run.id, backup_id: run.backup, done: run.done, of: run.total } } : {}),
         },
-        s.last_problem ? [`The last daily backup did not work: ${s.last_problem.what}`] : []
+        [
+          ...(trouble ? [`The last daily backup did not work: ${trouble.what}`] : []),
+          ...(unreadable > 0 ? [`${unreadable} backup file${unreadable === 1 ? "" : "s"} of this server cannot be read, and ${unreadable === 1 ? "is" : "are"} not in the list. It may be open in another program, damaged, or from a newer version.`] : []),
+        ]
       );
     })
   );
@@ -222,16 +248,20 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
     guarded(async ({ guild, backup, parts }) => {
       const { rest, guildId, guildName } = await enter(config, guild);
       const b = findBackup(guildId, backup ?? "latest");
+      noteUse(guildId, b.id);
       const only = parts ? new Set<Part>(parts) : undefined;
       const { input } = await lookAt(rest, guildId, b.copy, { ...(only ? { parts: only } : {}), fresh: false, counts: false });
       const plan = planRestore({ ...input, looking: true });
       const { deleted, changed, made } = sinceWords(plan);
       const n = deleted.length + changed.length + made.length;
+      const also = plan.beyond;
+      const notes = plan.notes.filter((x) => !also.includes(x));
       return ok(
-        n === 0
+        n + also.length === 0
           ? `Nothing changed in ${quoted(guildName)} since the backup of ${when(b.created_at)}.`
-          : `Since the backup of ${when(b.created_at)}, in ${quoted(guildName)}: ${deleted.length} deleted, ${changed.length} changed, ${made.length} new.`,
-        { backup_id: b.id, created_at: b.created_at, deleted, changed, made_since: made, ...(plan.notes.length ? { notes: plan.notes } : {}) }
+          : `Since the backup of ${when(b.created_at)}, in ${quoted(guildName)}: ${deleted.length} deleted, ${changed.length} changed, ${made.length} new.` +
+            (also.length > 0 ? ` To know as well: ${also.slice(0, 3).join(" ")}${also.length > 3 ? ` And ${also.length - 3} more, in also.` : ""}` : ""),
+        { backup_id: b.id, created_at: b.created_at, deleted, changed, made_since: made, ...(also.length ? { also } : {}), ...(notes.length ? { notes } : {}) }
       );
     })
   );
@@ -266,6 +296,9 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
       const { rest, guildId, guildName } = await enter(config, guild);
       let earlier: RestoreRun | undefined;
       if (continue_id !== undefined) {
+        if (backup !== undefined || parts !== undefined || leave !== undefined || remove_newer !== undefined) {
+          return fail("continue_id goes on with what was agreed to, so nothing else can be passed with it. For something else, call restore_backup with the backup and without continue_id. Nothing was changed.", { error_kind: "validation" });
+        }
         earlier = getRun(guildId, continue_id.trim());
         if (!earlier) return fail("There is no restore to go on with under that ID: it finished, or it is more than two hours old. Call restore_backup with the backup for a fresh preview.", { error_kind: "not_found" });
         if (earlier.state === "finished") return ok("That restore is finished. compare_backup shows whether anything still differs.", { backup_id: earlier.backup, done: earlier.done, of: earlier.total, change_ids: earlier.change_ids });
@@ -275,7 +308,7 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
           all.length === 0
             ? `There is no backup of ${quoted(guildName)}, so there is nothing to restore. undo_change can reverse changes made through these tools, and backup_server saves a backup for next time.`
             : "Which backup? Pick one from before the trouble started; the newest may already have it.",
-          { error_kind: "validation", backups: all.map(digest) }
+          { error_kind: "validation", backups: all.map((b) => digest(b, guildName)) }
         );
       }
       const chosen = {
@@ -285,110 +318,134 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
         remove_newer: earlier ? earlier.remove_newer === true : remove_newer === true,
       };
       const b = findBackup(guildId, chosen.backup);
+      noteUse(guildId, b.id);
       const only = chosen.parts ? new Set<Part>(chosen.parts) : undefined;
-      const { read, input } = await lookAt(rest, guildId, b.copy, only ? { parts: only } : {});
-      const kept = leaveSet(chosen.leave, b.copy, read.copy, input.people);
-      if (kept.unknown.length > 0 && !earlier) {
-        return fail(`Nothing here is called ${kept.unknown.map((u) => quoted(u)).join(" or ")}, in the backup or in the server. Nothing was changed.`, { error_kind: "not_found" });
-      }
-      const plan = planRestore({ ...input, removeNewer: chosen.remove_newer, ...(kept.set ? { leave: kept.set } : {}) });
-      let steps = plan.steps;
-      const of = `the backup of ${when(b.created_at)}${b.label ? ` (${quoted(b.label)})` : ""}`;
-      const staying = plan.newer.map((n) => n.label);
 
-      let run: RestoreRun;
-      if (earlier) {
-        const agreed = new Set(earlier.agreed);
-        const fresh = steps.filter((s) => !agreed.has(s.key));
-        steps = steps.filter((s) => agreed.has(s.key));
-        run = { ...earlier, state: "running" };
-        if (steps.length === 0) {
-          saveRun(guildId, { ...earlier, state: "finished" });
-          return ok(
-            `Nothing is left of that restore: everything agreed to is as in ${of}.` +
-              (fresh.length > 0 ? ` ${fresh.length} other thing(s) differ now; call restore_backup with the backup to see them.` : "") +
-              undoWords(earlier.change_ids),
-            { backup_id: b.id, change_ids: earlier.change_ids, ...(fresh.length > 0 ? { other_differences: fresh.map(stepWords) } : {}) }
-          );
+      // A call that may go ahead has the server to itself from before it
+      // reads it: a plan made while another restore was still at work would
+      // make everything twice.
+      const mayRun = !dry_run && (confirm_token !== undefined || earlier !== undefined || !safeModeEnabled());
+      if (mayRun) {
+        try {
+          if (!takeLock(guildId, "restore", RUN_STALE_MS)) return alreadyRunning(guildId);
+        } catch (err) {
+          if (!(err instanceof FolderTrouble)) throw err;
+          return fail(`Nothing was restored: ${err.message}. A restore keeps its progress there, so that it can be undone.`, { error_kind: "storage" });
         }
-      } else {
-        if (steps.length === 0) {
-          return ok(
-            `${quoted(guildName)} is already as in ${of}, so there is nothing to put back.` +
-              (staying.length > 0 ? ` ${staying.length} thing(s) were made since and stay; remove_newer deletes them.` : ""),
-            { backup_id: b.id, made_since: staying, ...(plan.notes.length ? { notes: plan.notes } : {}) }
-          );
-        }
-        const args = {
-          guild: guildId,
-          backup: b.id,
-          parts: chosen.parts ? [...chosen.parts].sort() : null,
-          leave: kept.set ? [...kept.set].sort() : null,
-          remove_newer: chosen.remove_newer,
-        };
-        const showing = planDigest(plan);
-        // The server moved since the preview: what would run is not what was
-        // shown, so there is a new preview instead.
-        const seen = keptFor(confirm_token, "restore_backup", args);
-        const moved = seen !== undefined && seen !== showing;
-        const sections = restoreWords(plan, b.copy);
-        const details = {
-          backup: { backup_id: b.id, created_at: b.created_at, ...(b.label ? { label: b.label } : {}) },
-          changes: Object.fromEntries(sections.map((s) => [s.part, s.lines])),
-          ...(plan.risks.length ? { look_at: plan.risks } : {}),
-          ...(plan.notes.length ? { cannot_or_will_not: plan.notes } : {}),
-          ...(staying.length ? { made_since_and_staying: staying } : {}),
-        };
-        const makesChannels = steps.some((s) => s.part === "channels" && s.do === "create");
-        const summary =
-          `Would restore ${quoted(guildName)} from ${of}: ${planLine(steps)}.` +
-          (makesChannels ? " Channels come back empty: their messages, threads, and invites are gone." : "") +
-          (plan.risks.length > 0 ? ` To look at first: ${plan.risks.join(" ")}` : "");
-        const gate = gateKeeping({
-          tool: "restore_backup",
-          args,
-          dryRun: dry_run,
-          confirmToken: moved ? undefined : confirm_token,
-          previewSummary: moved ? `The server changed since that preview, so nothing was restored; this is how it stands now. ${summary}` : summary,
-          note: "The preview lists every change; show the user the ones under look_at in full.",
-          dialogSummary: `Restore ${quoted(guildName)} from ${of}: ${planLine(steps)}.${makesChannels ? " Channels come back empty." : ""}`,
-          dialogLines: [...plan.risks, ...sections.flatMap((s) => s.lines)],
-          previewDetails: details,
-          ttlMs: RESTORE_TOKEN_TTL_MS,
-          keep: showing,
-        });
-        if (gate.answer) return gate.answer;
-        if (gate.kept !== undefined && gate.kept !== showing) {
-          return fail("The server changed while the question was open, so this is no longer what was agreed to, and nothing was restored. Call restore_backup again for a fresh preview.", { error_kind: "confirm" });
-        }
-        run = {
-          id: newRunId(),
-          backup: b.id,
-          ...(chosen.parts ? { parts: chosen.parts } : {}),
-          ...(chosen.leave ? { skip: chosen.leave } : {}),
-          ...(chosen.remove_newer ? { remove_newer: true } : {}),
-          agreed: steps.map((s) => s.key),
-          started_at: new Date(Date.now()).toISOString(),
-          state: "running",
-          done: 0,
-          total: steps.length,
-          change_ids: [],
-        };
-      }
-
-      if (!takeLock(guildId, "restore", RUN_STALE_MS)) {
-        const other = latestRun(guildId);
-        return fail(
-          `A restore of this server is running already${other ? ` (${other.done} of ${other.total} steps done)` : ""}, so nothing was started. ` +
-            "Wait a minute, then look with compare_backup.",
-          { error_kind: "busy", ...(other ? { continue_id: other.id } : {}) }
-        );
       }
       try {
-        return await carryOut({ rest, guildId, guildName, b, plan, steps, input, read, run, first: earlier === undefined, of, staying });
+        const choices = backupSettings(guildId);
+        const { read, input } = await lookAt(rest, guildId, b.copy, { ...(only ? { parts: only } : {}), ...(mayRun ? { also: { bans: choices.bans, memberRoles: choices.member_roles } } : {}) });
+        const kept = earlier ? { set: chosen.leave ? new Set(chosen.leave) : undefined, unknown: [] } : leaveSet(chosen.leave, b.copy, read.copy, input.people);
+        if (kept.unknown.length > 0) {
+          return fail(`Nothing here is called ${kept.unknown.map((u) => quoted(u)).join(" or ")}, in the backup or in the server. Nothing was changed.`, { error_kind: "not_found" });
+        }
+        const options = { removeNewer: chosen.remove_newer, ...(kept.set ? { leave: kept.set } : {}) };
+        const plan = planRestore({ ...input, ...options });
+        let steps = plan.steps;
+        const of = `the backup of ${when(b.created_at)}${b.label ? ` (${quoted(b.label)})` : ""}`;
+        const staying = plan.newer.map((n) => n.label);
+
+        // What was agreed to runs without asking again only as long as it
+        // still is what was agreed to, on a server nobody touched since.
+        let goesOn = false;
+        if (earlier) {
+          const agreed = steps.filter((s) => covers(earlier.agreed, s, plan.remade));
+          const other = steps.filter((s) => !agreed.includes(s));
+          // One that was agreed to in part (its color, say) and differs in more
+          // than that now is still to be done, and has to be asked about.
+          if (!steps.some((s) => s.key in earlier.agreed)) {
+            if (mayRun) tryTo(() => saveRun(guildId, { ...earlier, state: "finished" }));
+            return ok(
+              `Nothing is left of that restore: everything agreed to is as in ${of}.` +
+                (other.length > 0 ? ` ${other.length} other thing(s) differ now; call restore_backup with the backup to see them.` : "") +
+                undoWords(earlier.change_ids),
+              { backup_id: b.id, change_ids: earlier.change_ids, ...(other.length > 0 ? { other_differences: other.map(stepWords) } : {}), ...notAsIn(plan) }
+            );
+          }
+          goesOn = agreed.length > 0 && standinRoles(plan, b.copy).every((id) => earlier.standins?.includes(id)) && earlier.left !== undefined && earlier.left === leftDigest(agreed) && !(confirmMode() === "dialog" && !confirmsInDialog());
+          if (goesOn) steps = agreed;
+        } else if (steps.length === 0) {
+          return ok(
+            (plan.beyond.length === 0
+              ? `${quoted(guildName)} is already as in ${of}, so there is nothing to put back.`
+              : `There is nothing this can put back in ${quoted(guildName)} from ${of}, but not everything is as in it: ${plan.beyond.slice(0, 2).join(" ")}${plan.beyond.length > 2 ? ` And ${plan.beyond.length - 2} more, in not_as_in_backup.` : ""}`) +
+              (staying.length > 0 ? ` ${staying.length} thing(s) were made since and stay; remove_newer deletes them.` : ""),
+            { backup_id: b.id, made_since: staying, ...notAsIn(plan), ...(plan.notes.some((n) => !plan.beyond.includes(n)) ? { notes: plan.notes.filter((n) => !plan.beyond.includes(n)) } : {}) }
+          );
+        }
+
+        if (!goesOn || dry_run) {
+          const args = {
+            guild: guildId,
+            backup: b.id,
+            parts: chosen.parts ? [...chosen.parts].sort() : null,
+            leave: kept.set ? [...kept.set].sort() : null,
+            remove_newer: chosen.remove_newer,
+            ...(earlier ? { continue_id: earlier.id } : {}),
+          };
+          const shown = goesOn ? { ...plan, steps } : plan;
+          const showing = shownOf(shown);
+          // The server moved since the preview: what would run is not what was
+          // shown, so there is a new preview instead.
+          const seen = keptFor(confirm_token, "restore_backup", args);
+          const moved = seen !== undefined && !sameShown(seen, showing);
+          const sections = restoreWords(shown, b.copy);
+          const details = {
+            backup: { backup_id: b.id, created_at: b.created_at, ...(b.label ? { label: b.label } : {}) },
+            changes: Object.fromEntries(sections.map((s) => [s.part, s.lines])),
+            ...(plan.risks.length ? { look_at: plan.risks } : {}),
+            ...(plan.notes.some((n) => !plan.risks.includes(n)) ? { cannot_or_will_not: plan.notes.filter((n) => !plan.risks.includes(n)) } : {}),
+            ...(staying.length ? { made_since_and_staying: staying } : {}),
+          };
+          const makesChannels = steps.some((s) => s.part === "channels" && s.do === "create");
+          const summary =
+            (earlier ? (goesOn ? `${earlier.done} step(s) of that restore are done. Going on ` : "Something about what is left of that restore changed since it stopped, or it was cut off, so this needs another yes. It ") : "") +
+            `${earlier ? "would" : "Would"} restore ${quoted(guildName)} from ${of}: ${planLine(steps)}.` +
+            (makesChannels ? " Channels come back empty: their messages, threads, and invites are gone." : "") +
+            (staying.length > 0 ? ` Made since and staying: ${staying.slice(0, 8).join(", ")}${staying.length > 8 ? `, and ${staying.length - 8} more` : ""}; with remove_newer they go, all but what leave names.` : "") +
+            (plan.risks.length > 0 ? ` To look at first: ${plan.risks.join(" ")}` : "");
+          const gate = gateKeeping({
+            tool: "restore_backup",
+            args,
+            dryRun: dry_run,
+            confirmToken: moved ? undefined : confirm_token,
+            previewSummary: moved ? `The server changed since that preview, so nothing was restored; this is how it stands now. ${summary}` : summary,
+            note: "The preview lists every change; show the user the ones under look_at in full.",
+            dialogSummary: `Restore ${quoted(guildName)} from ${of}: ${planLine(steps)}.${makesChannels ? " Channels come back empty." : ""}`,
+            dialogLines: [...plan.risks, ...sections.flatMap((s) => s.lines)],
+            previewDetails: details,
+            ttlMs: RESTORE_TOKEN_TTL_MS,
+            keep: showing,
+          });
+          if (gate.answer) return gate.answer;
+          if (gate.kept !== undefined && !sameShown(gate.kept, showing)) {
+            return fail("The server changed while the question was open, so this is no longer what was agreed to, and nothing was restored. Call restore_backup again for a fresh preview.", { error_kind: "confirm" });
+          }
+          // Every way here holds the lock already, but nothing may run without.
+          if (!mayRun) return alreadyRunning(guildId);
+        }
+        const run: RestoreRun = {
+          id: earlier?.id ?? newRunId(),
+          backup: b.id,
+          ...(chosen.parts ? { parts: chosen.parts } : {}),
+          ...(kept.set ? { skip: [...kept.set] } : {}),
+          ...(chosen.remove_newer ? { remove_newer: true } : {}),
+          agreed: goesOn ? earlier!.agreed : agreedTo(steps),
+          standins: goesOn ? earlier!.standins : standinRoles(plan, b.copy),
+          started_at: new Date(Date.now()).toISOString(),
+          state: "running",
+          done: earlier?.done ?? 0,
+          total: goesOn ? earlier!.total : (earlier?.done ?? 0) + steps.length,
+          change_ids: earlier?.change_ids ?? [],
+          ...(earlier?.safety_copy ? { safety_copy: earlier.safety_copy } : {}),
+        };
+        return await carryOut({ rest, guildId, guildName, b, plan, options, steps, input, read, run, first: earlier === undefined, of });
       } finally {
-        freeLock(guildId, "restore");
-        invalidateGuildCaches(guildId);
+        if (mayRun) {
+          freeLock(guildId, "restore");
+          invalidateGuildCaches(guildId);
+        }
       }
     })
   );
@@ -447,29 +504,44 @@ export function registerBackupTools(server: McpServer, config: ServerConfig): vo
       }
       const { rest, guildId, guildName, bot } = await enter(config, guild);
       const before = backupSettings(guildId);
-      const s = saveBackupSettings(guildId, {
-        ...(daily !== undefined ? { daily, bot: bot.name } : {}),
-        ...(include_bans !== undefined ? { bans: include_bans } : {}),
-        ...(include_member_roles !== undefined ? { member_roles: include_member_roles } : {}),
-        ...(daily ? { last_problem: undefined } : {}),
-      });
+      let s: BackupSettings;
+      try {
+        s = saveBackupSettings(guildId, {
+          ...(daily !== undefined ? { daily, bot: bot.name } : {}),
+          ...(include_bans !== undefined ? { bans: include_bans } : {}),
+          ...(include_member_roles !== undefined ? { member_roles: include_member_roles } : {}),
+          ...(daily ? { last_problem: undefined } : {}),
+        });
+      } catch (err) {
+        return fail(`Nothing was changed: the choice could not be saved on this computer (${err instanceof Error ? err.message : String(err)}).`, { error_kind: "storage" });
+      }
+      if (daily) forgetTrouble(guildId);
+      const off = s.daily ? whyNoCopies() : undefined;
       const also = joinAlso(s.bans, s.member_roles);
       // The first one now, so that there is one, and so that anything
       // that does not work is said to the person who asked.
       const warnings: string[] = [];
       let first: Backup | undefined;
-      if (daily && !before.daily) {
-        first = await makeBackup(rest, guildId, { kind: "daily" });
+      if (off) warnings.push(`Daily backups are on for this server, but ${off}, so none are made until that is changed.`);
+      if (daily && !before.daily && !off) {
+        first = await makeBackup(rest, guildId, {
+          kind: "daily",
+          seen: (read) => {
+            const needs = neededForRestore(read.copy, read);
+            if (needs) warnings.push(needs);
+          },
+        });
         saveBackupSettings(guildId, { last_daily: new Date(Date.now()).toISOString() });
-        warnings.push(...missingFrom(first.copy));
+        warnings.unshift(...missingFrom(first.copy));
       }
       return ok(
         `Daily backups of ${quoted(guildName)} are ${s.daily ? "on" : "off"}` +
           (s.daily ? `, ${also}` : "") +
+          (off ? `, but none are made: ${off}` : "") +
           "." +
           (first ? ` The first one is made: ${first.id}.` : "") +
           (daily === false && before.daily ? " The backups there are stay." : ""),
-        { daily: s.daily, with_bans: s.bans, with_member_roles: s.member_roles, ...(first ? { first: digest(first) } : {}) },
+        { daily: s.daily, ...(off ? { not_made: off } : {}), with_bans: s.bans, with_member_roles: s.member_roles, ...(first ? { first: digest(first) } : {}) },
         warnings
       );
     })
@@ -502,23 +574,46 @@ function outcomeLists(did: ReadonlyArray<{ step: Step; id?: string; notes: strin
   };
 }
 
+const tryTo = (act: () => void): boolean => {
+  try {
+    act();
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const standinRoles = (plan: Plan, copy: ServerCopy): string[] => copy.roles.filter((r) => plan.remade.has(r.id)).map((r) => r.id);
+const leftDigest = (steps: Step[]) => planDigest({ steps, gist: [] });
+const notAsIn = (plan: Plan) => (plan.beyond.length > 0 ? { not_as_in_backup: plan.beyond } : {});
+
+function alreadyRunning(guildId: string) {
+  const other = latestRun(guildId);
+  const run = other?.state === "running" ? other : undefined;
+  return fail(
+    `A restore or an undo of this server is running already${run ? ` (${run.done} of ${run.total} steps done)` : ""}, so nothing was started. ` +
+      "Wait a minute, then look with compare_backup.",
+    { error_kind: "busy", ...(run ? { continue_id: run.id } : {}) }
+  );
+}
+
 interface Carrying {
   rest: REST;
   guildId: string;
   guildName: string;
   b: Backup;
   plan: Plan;
+  options: { removeNewer: boolean; leave?: ReadonlySet<string> };
   steps: Step[];
   input: Awaited<ReturnType<typeof lookAt>>["input"];
   read: Awaited<ReturnType<typeof lookAt>>["read"];
   run: RestoreRun;
   first: boolean;
   of: string;
-  staying: string[];
 }
 
 async function carryOut(c: Carrying) {
-  const { rest, guildId, guildName, b, plan, steps, input, read } = c;
+  const { rest, guildId, guildName, b, plan, options, steps, input, read } = c;
   let run = c.run;
   const warnings: string[] = [];
   if (c.first) {
@@ -531,19 +626,22 @@ async function carryOut(c: Carrying) {
   let saved = 0;
   let savedAt = 0;
   let recorded = true;
+  // Trouble with the disk must not hide what was done to the server, so
+  // nothing here throws over it.
+  const base = run.done;
+  let noted = tryTo(() => saveRun(guildId, run));
   const keep = (entries: readonly RecordEntry[]) => {
-    try {
-      saveRecord({ buildId: changeId, guildId, botUserId: read.copy.bot, createdAt, tool: "restore_backup", entries: [...entries] });
-      saved = entries.length;
-      savedAt = Date.now();
-      recorded = true;
-    } catch {
-      recorded = false;
+    recorded = tryTo(() => saveRecord({ buildId: changeId, guildId, botUserId: read.copy.bot, createdAt, tool: "restore_backup", entries: [...entries] }));
+    if (!recorded) return;
+    saved = entries.length;
+    savedAt = Date.now();
+    // Known from the first step on: a run that is cut off is undone by it.
+    if (!run.change_ids.includes(changeId)) {
+      run = { ...run, change_ids: [...run.change_ids, changeId] };
+      noted = tryTo(() => saveRun(guildId, run));
     }
   };
   const files = fileKeeper(guildId);
-  const base = run.done;
-  saveRun(guildId, run);
   const outcome = await runSteps({
     rest,
     guildId,
@@ -553,6 +651,8 @@ async function carryOut(c: Carrying) {
     liveRoles: input.liveRoles,
     pairs: plan.pairs,
     scene: input.scene,
+    hidden: input.hidden,
+    ...(options.leave ? { leave: options.leave } : {}),
     steps,
     reason: `discord-mcp restore ${b.id}`,
     file: (sha) => readFile(guildId, sha),
@@ -563,54 +663,62 @@ async function carryOut(c: Carrying) {
       if (entries.length < 100 || Date.now() - savedAt > 1000) keep(entries);
     },
     onId: (oldId, newId) => {
-      // Whatever still names one of the ids this item had before finds it.
-      const aliases = loadAliases(guildId);
-      let last = oldId;
-      for (let hops = 0; hops < 20 && aliases[last] && aliases[last] !== newId; hops += 1) last = aliases[last]!;
-      if (last !== oldId && last !== newId) saveAlias(guildId, last, newId);
-      saveAlias(guildId, oldId, newId);
+      tryTo(() => {
+        // Whatever still names one of the ids this item had before finds it.
+        const aliases = loadAliases(guildId);
+        let last = oldId;
+        for (let hops = 0; hops < 20 && aliases[last] && aliases[last] !== newId; hops += 1) last = aliases[last]!;
+        if (last !== oldId && last !== newId) saveAlias(guildId, last, newId);
+        if (aliases[oldId] !== newId) saveAlias(guildId, oldId, newId);
+      });
     },
     onStep: (done) => {
       keepLock(guildId, "restore");
-      if (done % 5 === 0) saveRun(guildId, { ...run, done: base + done });
+      if (done % 5 === 0) noted = tryTo(() => saveRun(guildId, { ...run, done: base + done }));
     },
     until: Date.now() + RUN_FOR_MS,
   });
-  if (outcome.entries.length > saved) keep(outcome.entries);
-  files.save();
+  if (outcome.entries.length > saved || !recorded) if (outcome.entries.length > 0) keep(outcome.entries);
+  tryTo(() => files.save());
   invalidateGuildCaches(guildId);
 
   const did = outcome.results.filter((r) => r.status === "done" || r.status === "partly");
   const failed = outcome.results.filter((r) => r.status === "failed" || r.status === "partly");
-  const left = outcome.results.filter((r) => r.status === "not_tried");
+  const waiting = outcome.results.filter((r) => r.status === "not_tried");
   const change = outcome.entries.length > 0 && recorded ? changeId : undefined;
+  if (!recorded) warnings.push("What this did could not be recorded in full, so undo_change cannot reverse all of it.");
+
+  // Read again and held against the copy: what the steps claim is one
+  // thing, what the server looks like is another. A step can also have gone
+  // through without something an earlier one failed to make, and has to be
+  // done again once that is there.
+  let after: Plan | undefined;
+  try {
+    const again = await lookAt(rest, guildId, b.copy, { ...(input.parts ? { parts: input.parts } : {}), counts: false });
+    after = planRestore({ ...again.input, ...options });
+  } catch {
+    // Without a connection there is nothing to look at, which is said already.
+    if (outcome.stopped?.kind !== "trouble") warnings.push("The server could not be read again afterwards to check it against the backup.");
+  }
+  const left = after?.steps.filter((s) => covers(run.agreed, s, after!.remade));
+  const other = after?.steps.filter((s) => !left!.includes(s)) ?? [];
+  const unfinished = new Set([...failed, ...waiting].map((r) => r.step.key));
+  const differs = left?.filter((s) => !unfinished.has(s.key)).map(stepWords);
+  const goesOn = outcome.stopped !== undefined || failed.length > 0;
   run = {
     ...run,
     done: base + did.length,
-    state: outcome.stopped || failed.length > 0 ? "stopped" : "finished",
-    // Going on does only what is left: what is done and changed again since
-    // was changed by somebody who meant to.
-    agreed: [...failed, ...left].map((r) => r.step.key),
-    change_ids: [...run.change_ids, ...(change ? [change] : [])],
+    state: goesOn ? "stopped" : "finished",
+    ...(goesOn && left ? { left: leftDigest(left) } : { left: undefined }),
   };
-  saveRun(guildId, run);
-  if (!recorded) warnings.push("What this did could not be recorded, so undo_change cannot reverse it.");
-
-  // Read again and held against the copy: what the steps claim is one
-  // thing, what the server looks like is another.
-  let differs: string[] | undefined;
-  if (!outcome.stopped) {
-    try {
-      const again = await lookAt(rest, guildId, b.copy, { ...(input.parts ? { parts: input.parts } : {}), counts: false });
-      const fine = new Set(did.filter((r) => r.status === "done").map((r) => r.step.key));
-      differs = planRestore(again.input).steps.filter((s) => fine.has(s.key)).map(stepWords);
-    } catch {
-      warnings.push("The server could not be read again afterwards to check it against the backup.");
-    }
-  }
+  noted = tryTo(() => saveRun(guildId, run));
 
   const undo = undoWords(run.change_ids);
   const problems = failed.map((r) => `${stepWords(r.step)}: ${r.notes[0] ?? "refused"}`);
+  const staying = plan.newer.map((n) => n.label);
+  const notes = plan.notes.filter((n) => !after?.beyond.includes(n));
+  const goOn = goesOn && noted ? { continue_id: run.id } : {};
+  const how = noted ? `Call restore_backup with continue_id ${run.id}` : "Call restore_backup with the backup again";
   const data = {
     backup_id: b.id,
     ...(change ? { change_id: change } : {}),
@@ -618,30 +726,39 @@ async function carryOut(c: Carrying) {
     ...(run.safety_copy ? { backup_from_before: run.safety_copy } : {}),
     ...outcomeLists(did),
     ...(problems.length ? { not_done: failed.map((r) => ({ what: stepWords(r.step), why: r.notes, ...(r.status === "partly" ? { partly: true } : {}) })) } : {}),
-    ...(left.length ? { left: left.length } : {}),
+    ...(waiting.length ? { left: waiting.length } : {}),
     ...(differs?.length ? { still_different: differs } : {}),
-    ...(plan.notes.length ? { notes: plan.notes } : {}),
-    ...(c.staying.length ? { made_since_and_staying: c.staying } : {}),
+    ...(other.length ? { other_differences: other.map(stepWords) } : {}),
+    ...(after ? notAsIn(after) : {}),
+    ...(notes.length ? { notes } : {}),
+    ...(staying.length ? { made_since_and_staying: staying } : {}),
+    ...goOn,
   };
   warnings.push(...problems);
   if (did.length === 0) {
-    return fail(`Nothing was restored: ${outcome.stopped?.why ?? problems[0] ?? "every step was refused"}`, { ...data, ...(left.length || failed.length ? { continue_id: run.id } : {}) });
+    return fail(`Nothing was restored: ${outcome.stopped?.why ?? problems[0] ?? "every step was refused"}`, data);
   }
-  const again = left.length > 0 || failed.length > 0 ? { continue_id: run.id } : {};
+  const waits = differs?.length ? ` ${differs.length} more thing(s) wait for those; still_different says which.` : "";
   if (outcome.stopped) {
     return ok(
-      `Restored part of ${quoted(guildName)} from ${c.of}: ${planLine(did.map((r) => r.step))}. ${left.length + failed.length} step(s) are left, since ${outcome.stopped.why.replace(/\.$/, "")}. ` +
-        `Call restore_backup with continue_id ${run.id} ${outcome.stopped.kind === "time" ? "now" : "later"} to go on; it was agreed to already, so it does not ask again.${undo}`,
-      { ...data, ...again },
+      `Restored part of ${quoted(guildName)} from ${c.of}: ${planLine(did.map((r) => r.step))}. ${waiting.length + failed.length} step(s) are left, since ${outcome.stopped.why.replace(/\.$/, "")}.${waits} ` +
+        `${how} ${outcome.stopped.kind === "time" ? "now" : "later"} to go on; it was agreed to already, so it asks again only if something changed in between.${undo}`,
+      data,
       warnings
     );
   }
+  const checked = (): string => {
+    if (!after) return "";
+    if (differs!.length > 0) return ` ${differs!.length} thing(s) still differ; still_different says which.`;
+    const rest = after.beyond.length > 0 ? ` ${after.beyond.length} thing(s) are not as in the backup, which this could not or did not change; not_as_in_backup says which.` : "";
+    const since = other.length > 0 ? ` ${other.length} other thing(s) differ now; other_differences says which.` : "";
+    return rest || since ? ` Checked afterwards: what it changed is as in the backup.${rest}${since}` : " Checked afterwards: it is as in the backup.";
+  };
   return ok(
     `Restored ${quoted(guildName)} from ${c.of}: ${planLine(did.map((r) => r.step))}.` +
-      (failed.length > 0 ? ` ${failed.length} step(s) did not go through in full; the warnings say why, and restore_backup with continue_id ${run.id} tries them again.` : "") +
-      (differs === undefined || failed.length > 0 ? "" : differs.length === 0 ? " Checked afterwards: it is as in the backup." : ` ${differs.length} thing(s) still differ; still_different says which.`) +
+      (failed.length > 0 ? ` ${failed.length} step(s) did not go through in full; the warnings say why.${waits} ${how} to try them again.` : checked()) +
       undo,
-    { ...data, ...again },
+    data,
     warnings
   );
 }

@@ -9,6 +9,7 @@ import {
   parsePermissionNames,
   PERMISSION_PRESETS,
   ALL_PERMISSIONS,
+  settableInChannel,
   type RoleLite,
 } from "../discord/preflight.js";
 import {
@@ -451,7 +452,7 @@ export function buildPlan(
       // Discord only lets a bot allow or deny permissions it has itself.
       // Without View Channel there is no privacy to set at all; anything
       // else missing is left as it is and said so.
-      const missing = overwriteBits & ~can;
+      const missing = overwriteBits & ~settableInChannel(can);
       if ((missing & P.ViewChannel) !== 0n) {
         errors.push(
           `The bot lacks View Channel in ${label}, so it cannot change who can see it.`

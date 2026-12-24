@@ -72,14 +72,16 @@ docker compose up -d
 
 ## Persistent data
 
-Saved blueprints and scheduled messages are stored as JSON files under the
-data directory, which can be moved with `DISCORD_MCP_DATA_DIR`. The default
+Server backups, saved blueprints, and scheduled messages are stored as files
+under the data directory, which can be moved with `DISCORD_MCP_DATA_DIR`. The default
 is a `.discord-mcp` folder inside `DISCORD_MCP_HOME` when that is set;
 otherwise a `.discord-mcp` folder next to the package for a source checkout,
 or `.orygn/discord-mcp` in the user folder for an installed copy. In the image it
 is `/app/.discord-mcp`, which also holds build plans and the change records
 undo works from. It survives a container restart but not a new container from
-an updated image, so mount a volume there to keep it; `compose.yaml` does.
+an updated image, so mount a volume there to keep it; `compose.yaml` does. A backup of a
+large server is a few dozen kilobytes, plus its emoji, stickers, sounds, and
+pictures once each, up to 200 MB per server.
 
 To keep all config and data in one place, set `DISCORD_MCP_HOME` to a directory
 and mount it as a volume: `.env`, `bots.json`, and saved data all live there.

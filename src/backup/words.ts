@@ -1,7 +1,10 @@
-import { describePowers, joinWords, POWER_PERMISSIONS } from "../discord/grants.js";
+import { joinWords, powerClause, POWER_PERMISSIONS } from "../discord/grants.js";
 import { quoted } from "../discord/names.js";
+import { ALL_PERMISSIONS, belowRole, describePermissions, highestRole, settableInChannel, type RoleLite } from "../discord/preflight.js";
 import { PART_WORDS, PARTS, type Part, type ServerCopy } from "./copy.js";
-import { changedWords, putBackWords, type Plan, type Step } from "./plan.js";
+import { happened, NEEDS, putBackWords, type Plan, type Step } from "./plan.js";
+import type { ReadResult } from "./read.js";
+import { sameOverwrites } from "./want.js";
 
 // A plan as a person reads it: every change with what it changes, and the
 // things that are simply made again named together.
@@ -29,8 +32,8 @@ export function restoreWords(plan: Plan, copy: ServerCopy): Section[] {
     else if (made.length > 0) {
       const name = (s: Step) => {
         const role = part === "roles" ? copy.roles.find((r) => r.id === s.copyId) : undefined;
-        const powers = role ? describePowers(BigInt(role.permissions) & POWER_PERMISSIONS) : [];
-        return powers.length > 0 ? `${short(s)} (can ${joinWords(powers)})` : short(s);
+        const powers = role ? BigInt(role.permissions) & POWER_PERMISSIONS : 0n;
+        return powers !== 0n ? `${short(s)} (${powerClause(powers)})` : short(s);
       };
       lines.push(`Made again: ${some(made.map(name))}.`);
     }
@@ -64,7 +67,8 @@ function madeChannels(steps: Step[], copy: ServerCopy): string[] {
   const under = new Map<string | null, Step[]>();
   for (const s of steps) {
     const c = copy.channels.find((x) => x.id === s.copyId)!;
-    const key = c.type === 4 ? c.id : c.parent_id;
+    // Outside of a category that is gone, or that the bot never saw.
+    const key = c.type === 4 ? c.id : s.under === undefined ? null : c.parent_id;
     under.set(key, [...(under.get(key) ?? []), s]);
   }
   return [...under].map(([id, list]) => {
@@ -77,16 +81,12 @@ function madeChannels(steps: Step[], copy: ServerCopy): string[] {
 
 // What happened to the server since the copy, from the same plan.
 export function sinceWords(plan: Plan): { deleted: string[]; changed: string[]; made: string[] } {
-  const deleted: string[] = [];
-  const changed: string[] = [];
-  for (const s of plan.steps) {
-    if (s.do === "create") deleted.push(s.label);
-    else if (s.do === "change") changed.push(s.part === "settings" ? (s.differs ?? []).map((d) => cap(changedWords(d))).join("; ") : `${cap(s.label)}: ${(s.differs ?? []).map(changedWords).join("; ")}`);
-    else if (s.do === "order" && (s.differs ?? []).length > 0) changed.push(`${cap(s.label)} is another one. In the copy, ${(s.differs ?? []).map((d) => d.what).join("; ")}`);
-    else if (s.do === "give") changed.push(`${s.label} lost ${s.roles!.length} role${s.roles!.length === 1 ? "" : "s"}`);
-    else if (s.do === "ban") changed.push(`${s.label} is not banned any more`);
-  }
-  return { deleted, changed, made: plan.newer.map((n) => n.label) };
+  const all = plan.steps.map(happened);
+  return {
+    deleted: all.flatMap((h) => h.deleted ?? []),
+    changed: all.flatMap((h) => h.changed ?? []),
+    made: plan.newer.map((n) => n.label),
+  };
 }
 
 const THINGS: Record<Part, [string, string]> = {
@@ -161,9 +161,45 @@ export function holdsLine(copy: ServerCopy): string {
 
 // What is not in a copy, or short in it.
 export function missingFrom(copy: ServerCopy): string[] {
-  return PARTS.flatMap((p) => [
-    ...(copy.unread[p] ? [`${cap(PART_WORDS[p])} ${PLURAL_WORDS.has(p) ? "are" : "is"} not in it: ${copy.unread[p]}.`] : []),
-    ...(copy.short[p] ? [`${cap(PART_WORDS[p])}: ${copy.short[p]}.`] : []),
-  ]);
+  const by = new Map<string, Part[]>();
+  for (const p of PARTS) if (copy.unread[p]) by.set(copy.unread[p], [...(by.get(copy.unread[p]) ?? []), p]);
+  return [
+    ...[...by].map(([why, parts]) => `Not in it: ${joinWords(parts.map((p) => PART_WORDS[p]))}, since ${why}.`),
+    ...PARTS.flatMap((p) => (copy.short[p] ? [`${cap(PART_WORDS[p])}: ${copy.short[p]}.`] : [])),
+  ];
 }
-const PLURAL_WORDS: ReadonlySet<Part> = new Set(["settings", "roles", "channels", "emojis", "stickers", "sounds", "automod", "bans", "member_roles"]);
+
+// What the bot would need before it could put all of a copy back. Said when
+// the copy is made: the day it is needed is a bad day to find out.
+export function neededForRestore(copy: ServerCopy, read: Pick<ReadResult, "permissions" | "guild" | "botRoles">): string | undefined {
+  const administrator = read.permissions === ALL_PERMISSIONS;
+  const roles = (read.guild.roles as RoleLite[] | undefined) ?? [];
+  const top = highestRole(read.botRoles, roles);
+  const out: string[] = [];
+  if (!administrator) {
+    const lacks = [...new Set(PARTS.filter((p) => p !== "bans" || copy.bans).filter((p) => p !== "member_roles" || copy.member_roles).flatMap((p) => NEEDS[p].filter(([bit]) => (read.permissions & bit) === 0n).map(([, name]) => name)))];
+    if (lacks.length > 0) out.push(`the bot is missing ${joinWords(lacks)}`);
+    // Permissions roles and channels use that the bot may not set. A channel
+    // that follows its category has them from there.
+    const may = settableInChannel(read.permissions);
+    const parents = new Map(copy.channels.map((c) => [c.id, c]));
+    let bits = 0n;
+    let places = 0;
+    const count = (beyond: bigint) => {
+      if (beyond === 0n) return;
+      bits |= beyond;
+      places += 1;
+    };
+    for (const r of copy.roles) if (!r.managed) count(BigInt(r.permissions) & ~read.permissions & ALL_PERMISSIONS);
+    for (const c of copy.channels) {
+      const parent = c.parent_id ? parents.get(c.parent_id) : undefined;
+      if (parent && sameOverwrites(parent.permission_overwrites, c.permission_overwrites)) continue;
+      count(c.permission_overwrites.reduce((all, o) => all | BigInt(o.allow) | BigInt(o.deny), 0n) & ~may);
+    }
+    if (places > 0) out.push(`${places} role${places === 1 ? " or channel uses" : "s or channels use"} permissions it may not hand out (${describePermissions(bits).join(", ")})`);
+  }
+  const above = roles.filter((r) => r.id !== copy.guild && !r.managed && !belowRole(r, top)).map((r) => quoted(r.name));
+  if (above.length > 0) out.push(`${above.length === 1 ? "one role is" : `${above.length} roles are`} not below the bot's own (${above.slice(0, 5).join(", ")}${above.length > 5 ? ", and more" : ""})`);
+  if (out.length === 0) return undefined;
+  return `A restore could not put all of this back yet: ${joinWords(out)}. Better to fix that before a restore is needed: give the bot's role those permissions, and move it to the top of the role list.`;
+}

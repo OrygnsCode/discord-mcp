@@ -13400,6 +13400,40 @@ try {
   check(digestMessage({ ...m, poll: { question: { text: "Best snack?" }, answers: [] } }).poll === "Best snack?" && !("poll" in digestMessage({ ...m, content: "hi" })), "messages: a poll reads as its question, not as an empty message");
 }
 
+// --- what a bot may set in a channel ---
+{
+  const { settableInChannel, ALL_PERMISSIONS } = await import("../dist/discord/preflight.js");
+  const { PermissionFlagsBits: P } = await import("discord-api-types/v10");
+  const has = P.ViewChannel | P.ManageRoles | P.SendMessages;
+  check(settableInChannel(has) === (P.ViewChannel | P.SendMessages), "channel permissions: a bot may set what it has, but not manage_roles");
+  check(settableInChannel(P.Administrator) === ALL_PERMISSIONS && settableInChannel(ALL_PERMISSIONS) === ALL_PERMISSIONS, "channel permissions: an administrator may set any");
+}
+
+// --- how many tools the docs say there are ---
+{
+  const { readFileSync } = await import("node:fs");
+  const { effectiveTools } = await import("../dist/server.js");
+  const { selectToolsets, TOOLSETS, CORE_TOOLS } = await import("../dist/toolsets.js");
+  const toolsets = selectToolsets(undefined);
+  const all = toolsets.tools.size;
+  const reads = effectiveTools({ bots: [], toolsets, readOnly: true }).size;
+  const doc = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8").replace(/\s+/g, " ");
+  const said = [];
+  const numbers = (name, pattern, want) => {
+    const found = [...doc(name).matchAll(pattern)].map((m) => Number(m[1]));
+    if (found.length === 0 || found.some((n) => n !== want)) said.push(`${name}: ${found.join(", ") || "nothing"}, not ${want}`);
+  };
+  for (const name of ["README.md", "docs/getting-started.md"]) numbers(name, /only the (\d+) tools that change nothing/g, reads);
+  numbers("README.md", /(?:Unset loads all|contract of all) (\d+)/g, all);
+  numbers("docs/README.md", /instead of all (\d+)/g, all);
+  numbers("docs/toolsets.md", /(?:discord-mcp ships|unset and all) (\d+) tools/g, all);
+  numbers("docs/toolsets.md", /READ_ONLY=true` \| (\d+) \|/g, reads);
+  numbers("docs/tool-catalog.md", /(?:Totals:|Unset loads all|\d+ of the) (\d+)/g, all);
+  numbers("docs/tool-catalog.md", /readOnlyHint: true`: (\d+) of/g, reads);
+  for (const [group, names] of [["core", CORE_TOOLS], ...Object.entries(TOOLSETS)]) numbers("docs/toolsets.md", new RegExp(`\\| \`${group}\` \\| (\\d+) \\| [\\d.]+ KB`, "g"), names.length);
+  check(said.length === 0, `docs: the number of tools is right everywhere (${said.join("; ") || `${all}, ${reads} of them read-only`})`);
+}
+
 // --- a name without its decoration ---
 {
   const { bareName } = await import("../dist/tools/common.js");
@@ -13436,8 +13470,44 @@ try {
     };
     check(/made this call wait 12 seconds/.test(await said(12_000)), "waits: a call Discord made wait says for how long");
     check((await said(2_000)) === "", "waits: a short one is not worth saying");
+    // The library itself, with only the network under it a stand-in: a
+    // request that is refused rather than held is not waited for.
+    const { Routes } = await import("discord-api-types/v10");
+    const G = "1552771840000000000";
+    const spent = () => new Response("{}", { status: 200, headers: { "content-type": "application/json", "x-ratelimit-limit": "3", "x-ratelimit-remaining": "0", "x-ratelimit-reset-after": "3", "x-ratelimit-bucket": "b" } });
+    const own = getRestForToken("unit-refused");
+    own.options.makeRequest = async () => spent();
+    await own.get(Routes.guildRoleMemberCounts(G));
+    await own.get(Routes.guildRoleMemberCounts(G)).catch(() => undefined);
+    let refused = false;
+    const r = await guarded(async () => {
+      await own.get(Routes.guildRoleMemberCounts(G)).catch(() => { refused = true; });
+      ahead += 30_000;
+      return ok("Done.");
+    })({});
+    check(refused && JSON.parse(r.content[0].text).warnings.length === 0, `waits: one that was refused at once is not said to have been waited for (${JSON.parse(r.content[0].text).warnings})`);
   } finally {
     Date.now = real;
+  }
+}
+
+// --- a connection that says it is there ---
+{
+  const { gatewayKeepsCacheFresh, __testing } = await import("../dist/discord/gateway.js");
+  const rest = {};
+  const real = Date.now;
+  let ahead = 0;
+  Date.now = () => real() + ahead;
+  try {
+    __testing.assume(rest, { status: "connected", since: "", intents: {} });
+    check(gatewayKeepsCacheFresh(rest) && !gatewayKeepsCacheFresh({}), "gateway: a list is kept current for the bot that is connected");
+    ahead = 42_000;
+    check(gatewayKeepsCacheFresh(rest), "gateway: from one heartbeat to the next");
+    ahead = 60_000;
+    check(!gatewayKeepsCacheFresh(rest), "gateway: but not once a heartbeat went unanswered, as after a sleep");
+  } finally {
+    Date.now = real;
+    __testing.assume(undefined, { status: "off", reason: "not started" });
   }
 }
 
@@ -13453,6 +13523,7 @@ try {
 {
   const { cases, runMany } = await import("./backup-model.mjs");
   await cases(check);
+  await (await import("./backup-trouble.mjs")).trouble(check);
   const [wrong] = await runMany(60);
   check(!wrong, `backups: 60 random servers wrecked and restored, against a Discord that keeps state ${wrong ? `(seed ${wrong.seed}: ${wrong.problem})` : ""}`);
 }

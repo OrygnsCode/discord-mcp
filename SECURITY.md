@@ -103,14 +103,17 @@ non-root user and never bakes a token in.
 ### MCP05 Command Injection and Execution
 
 discord-mcp runs no shell commands and builds no queries from untrusted
-input. The one place untrusted input could reach the host is the two
-file-backed stores (saved blueprints and scheduled messages). The audit
+input. The one place untrusted input could reach the host is the
+file-backed stores (saved blueprints, scheduled messages, build plans,
+change records, and server backups). The audit
 found and fixed a path-traversal flaw here: a tool argument used as a
 record id flowed into a filesystem path, so a crafted id such as
-`../../something` could have deleted a file outside the store. Both stores
-now validate that every id is exactly sixteen lowercase hex characters
-before any path is built, and the delete paths refuse a malformed id
-without touching the filesystem. Covered by unit tests.
+`../../something` could have deleted a file outside the store. Every store
+validates its ids against one exact pattern before any path is built, and
+the delete paths refuse a malformed id without touching the filesystem. A
+backup is also refused when it was made of another server, and a saved
+picture or sound is used only while its content still matches its name.
+Covered by unit tests.
 
 ### MCP06 Prompt Injection via Contextual Payloads
 

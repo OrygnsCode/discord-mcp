@@ -27,6 +27,7 @@ import {
   type SugarChange,
 } from "./overwrites.js";
 import { permissionWriteOrder } from "./writeOrder.js";
+import { KEPT_ITS_CATEGORYS, makeChannel } from "./makeChannel.js";
 import { holdCandidates, stuckFrom, stuckWarning, withSyncedHeld, type ChannelLike, type Held } from "./categorySync.js";
 
 // The executor walks a validated plan in dependency order: roles, then
@@ -460,10 +461,8 @@ export async function executePlan(
           ...(details.nsfw ? { nsfw: true } : {}),
           ...(overwrites !== null ? { permission_overwrites: overwrites as never } : {}),
         };
-        const created = (await rest.post(Routes.guildChannels(guildId), {
-          body,
-          reason: BUILD_REASON,
-        })) as GuildChannelLite;
+        const { channel: created, kept } = await makeChannel(rest, guildId, body as unknown as Record<string, unknown>, BUILD_REASON);
+        if (kept) warnings.push(`${step.name}: ${KEPT_ITS_CATEGORYS}`);
         overwritesOf.set(created.id, created.permission_overwrites ?? overwrites ?? base);
         parentOf.set(created.id, parentId ?? null);
         typeOf.set(created.id, details.type_code);

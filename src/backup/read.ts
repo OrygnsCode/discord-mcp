@@ -305,8 +305,8 @@ export function widgetOf(w: Raw): CopiedWidget {
 
 // Why a part could not be read, in words that finish "not copied:".
 function whyUnread(err: unknown, needs: string): string {
-  if (err instanceof DiscordAPIError && (err.status === 403 || err.status === 404)) return `the bot needs ${needs} to read it`;
-  return "Discord did not answer when it was read";
+  if (err instanceof DiscordAPIError && (err.status === 403 || err.status === 404)) return `the bot needs ${needs} to read that`;
+  return "Discord did not answer";
 }
 
 const SETTLED = Symbol("not there");
@@ -344,7 +344,7 @@ export async function readServer(rest: REST, guildId: string, options: ReadOptio
   // refusals.
   const managed = async <T>(name: Part, read: () => Promise<T>, none?: { codes: number[]; value: T }): Promise<T | typeof SETTLED> => {
     if (!manages) {
-      unread[name] = "the bot needs Manage Server to read it";
+      unread[name] = "the bot needs Manage Server to read that";
       return SETTLED;
     }
     return part(name, "Manage Server", read, none);
@@ -430,7 +430,7 @@ async function readBans(
   people: Map<string, string>
 ): Promise<ServerCopy["bans"]> {
   if (!allowed) {
-    unread.bans = "the bot needs Ban Members to read them";
+    unread.bans = "the bot needs Ban Members to read that";
     return undefined;
   }
   const out: NonNullable<ServerCopy["bans"]> = [];
@@ -490,7 +490,7 @@ async function readMemberRoles(
   } catch (err) {
     unread.member_roles =
       err instanceof DiscordAPIError && err.status === 403
-        ? "the bot needs the Server Members intent, turned on in the Discord Developer Portal, to read them"
+        ? "the bot needs the Server Members intent, turned on in the Discord Developer Portal, to read that"
         : whyUnread(err, "the Server Members intent");
     return undefined;
   }

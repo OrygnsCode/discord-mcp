@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { PermissionFlagsBits as P } from "discord-api-types/v10";
-import { channelLabel, describePowers, joinWords, POWER_PERMISSIONS } from "../discord/grants.js";
+import { channelLabel, describePowers, joinWords, powerClause, POWER_PERMISSIONS } from "../discord/grants.js";
 import { plainText, quoted } from "../discord/names.js";
-import { belowRole, describePermissions, type RoleLite } from "../discord/preflight.js";
-import { hiddenFromEveryone, sortGroup } from "../tools/categoryMove.js";
+import { emojiSlots, soundSlots, stickerSlots } from "../discord/limits.js";
+import { ALL_PERMISSIONS, belowRole, computeGuildPermissions, describePermissions, type RoleLite } from "../discord/preflight.js";
+import { sortGroup } from "../tools/categoryMove.js";
 import {
   canonical,
   CATEGORY,
@@ -35,9 +36,11 @@ import {
   wantedOnboarding,
   wantedRole,
   wantedWelcome,
+  type Fields,
   type Ids,
   type Listed,
   type Scene,
+  type Withheld,
 } from "./want.js";
 
 // What it takes to make a server like its copy again, worked out without
@@ -56,6 +59,8 @@ export type Doing = "create" | "change" | "order" | "remove" | "give" | "ban";
 // copy has. For permissions, what putting it back gives and takes.
 export interface Difference {
   what: string;
+  // The same thing in the same words whatever its state, where `what` is not.
+  about?: string;
   now?: string;
   copy?: string;
   gives?: string[];
@@ -84,18 +89,30 @@ export interface Step {
   under?: string;
   // Roles to give a member back, by their ids in the copy.
   roles?: string[];
+  // How the item stands now, as a digest: a yes is for changing that, and not
+  // for what somebody wrote there in the meantime.
+  seen?: string;
 }
 
 export interface Plan {
   steps: Step[];
   // What a person should look at before agreeing.
   risks: string[];
+  // The same without what changes by itself, such as how many members have a
+  // role, and those numbers, by role.
+  gist: string[];
+  counts: Record<string, number>;
   // What this cannot do, or leaves alone, and why.
   notes: string[];
+  // Those of them that are about something that is not as in the copy and
+  // will not be. With any of these, not all is as in the backup.
+  beyond: string[];
   // Made since the copy and staying.
   newer: Array<{ part: Part; id: string; label: string }>;
   // Id in the copy to id on the server, for what is there.
   pairs: Pairs;
+  // Which of them are only by the same name: made since, by somebody.
+  remade: ReadonlySet<string>;
 }
 
 export interface Pairs {
@@ -117,11 +134,17 @@ export interface PlanInput {
   liveRoles: readonly RoleLite[];
   // Where items made again by an earlier undo or restore are now.
   aliases: Readonly<Record<string, string>>;
-  // Channels of the copy that exist but are hidden from the bot now.
-  hidden: ReadonlySet<string>;
+  // Channels of the copy that exist but are hidden from the bot now, with
+  // their ids on the server.
+  hidden: ReadonlyMap<string, string>;
   // Channels with messages in them.
   withMessages: ReadonlySet<string>;
   people: ReadonlyMap<string, string>;
+  // With more bans than are read: those of the copy that were looked up one
+  // by one and are lifted.
+  lifted?: ReadonlySet<string>;
+  // Who of the people to ban again is in the server, where known.
+  present?: ReadonlySet<string>;
   // How many members have each role, where known.
   holders?: Readonly<Record<string, number>>;
   hasFile: (sha: string | undefined) => boolean;
@@ -129,7 +152,8 @@ export interface PlanInput {
   removeNewer?: boolean;
   // Only to see what differs: what the bot may change does not matter.
   looking?: boolean;
-  // Items to leave as they are: ids, and names in lower case.
+  // Items to leave as they are, by id in the copy or on the server, and
+  // settings by name.
   leave?: ReadonlySet<string>;
 }
 
@@ -229,6 +253,8 @@ function colorWords(c: CopiedRole["colors"]): string {
   return [c.primary_color, c.secondary_color, c.tertiary_color].filter((x) => x !== null).map((x) => hex(x)).join(" to ");
 }
 
+const seenAs = (...parts: unknown[]): string => createHash("sha256").update(canonical(parts)).digest("hex").slice(0, 12);
+
 function permissionDifference(what: string, now: string, copy: string): Difference {
   const [a, b] = [BigInt(now), BigInt(copy)];
   return { what, gives: describePermissions(b & ~a), takes: describePermissions(a & ~b) };
@@ -292,100 +318,145 @@ export function planRestore(input: PlanInput): Plan {
   const { copy, now, scene, aliases } = input;
   const readAt = Date.parse(copy.read_at);
   const wants = (part: Part) => !input.parts || input.parts.has(part);
-  const left = (item: { id: string; name?: string }, liveId?: string) =>
-    input.leave !== undefined &&
-    (input.leave.has(item.id) || (liveId !== undefined && input.leave.has(liveId)) || (item.name !== undefined && input.leave.has(item.name.toLowerCase())));
+  const left = (item: { id: string }, liveId?: string) => input.leave !== undefined && (input.leave.has(item.id) || (liveId !== undefined && input.leave.has(liveId)));
   const steps: Step[] = [];
   const risks: string[] = [];
+  const gist: string[] = [];
+  const counts: Record<string, number> = {};
+  const risk = (text: string, same = text) => {
+    risks.push(text);
+    gist.push(same);
+  };
   const notes: string[] = [];
+  // Said about something that is not as in the copy and stays that way, by
+  // the item it is about.
+  const beyond = new Map<string, string>();
+  const stays = (key: string, text: string) => {
+    notes.push(text);
+    beyond.set(key, text);
+  };
   const newer: Plan["newer"] = [];
-  const pairs = pairUp(copy, now, aliases);
+  const { remade, ...pairs } = pairUp(copy, now, aliases);
   const everyone = scene.guildId;
+  // What the bot can do once the roles are as in the copy. Whoever wrecked a
+  // server may have given everyone Administrator, the bot with it, and that
+  // is gone by the time the channels are due.
+  const asIs: Scene = input.looking ? { ...scene, administrator: true, permissions: ALL_PERMISSIONS } : scene;
+  let acting: Scene = asIs;
+
+  // Everything that differs, whoever may change it. What the steps below
+  // leave of it is said at the end.
+  const truth: Pick<Plan, "steps"> = input.looking ? { steps } : planRestore({ ...input, looking: true, removeNewer: false });
+
+  // Parts left alone, by why.
+  const leftAlone = new Map<string, Part[]>();
+  const alone = (why: string, part: Part) => leftAlone.set(why, [...(leftAlone.get(why) ?? []), part]);
 
   // Parts the copy lacks, or the server would not show now.
+  const whole = new Set<Part>();
   const usable = (part: Part): boolean => {
     if (!wants(part)) return false;
     const inCopy = part === "settings" || part === "roles" || part === "channels" || copy[part as keyof ServerCopy] !== undefined;
     const optional = part === "bans" || part === "member_roles";
     if (!inCopy) {
       const why = copy.unread[part];
-      if (why) notes.push(`${cap(PART_WORDS[part])}: not in this copy (${why}), so left as ${PLURAL.has(part) ? "they are" : "it is"}.`);
-      else if (optional && input.parts) notes.push(`${cap(PART_WORDS[part])}: not in this copy, which was made without them.`);
+      if (why) alone(`not in this backup, since ${why}`, part);
+      else if (optional && input.parts) alone("not in this backup, which was made without them", part);
+      return false;
+    }
+    if (now.unread[part]) {
+      alone(`cannot be compared, since ${now.unread[part]}`, part);
       return false;
     }
     // Said up front rather than refused one step at a time, and nothing else
     // may count on something here being made.
-    const missing = input.looking || scene.administrator ? [] : NEEDS[part].filter(([bit]) => (scene.permissions & bit) === 0n).map(([, name]) => name);
+    const missing = input.looking || acting.administrator ? [] : NEEDS[part].filter(([bit]) => (acting.permissions & bit) === 0n);
     if (missing.length > 0) {
-      notes.push(`${cap(PART_WORDS[part])}: left as ${PLURAL.has(part) ? "they are" : "it is"}, since the bot is missing ${joinWords(missing)}.`);
-      return false;
-    }
-    if (now.unread[part]) {
-      notes.push(`${cap(PART_WORDS[part])}: cannot be compared (${now.unread[part]}), so left as ${PLURAL.has(part) ? "they are" : "it is"}.`);
+      // Only worth saying when there is something to put back there.
+      if (truth.steps.some((s) => s.part === part)) {
+        const once = missing.some(([bit]) => (scene.permissions & bit) !== 0n) ? " once the roles are as in the backup" : "";
+        alone(`not as in the backup, but the bot is missing ${joinWords(missing.map(([, name]) => name))}${once}`, part);
+      }
       return false;
     }
     if (copy.short[part]) notes.push(`${cap(PART_WORDS[part])}: ${copy.short[part]}.`);
     return true;
   };
 
+  const nowChannels = new Map(now.channels.map((c) => [c.id, c]));
   // What each item of the copy will be on the server. Something that will
   // be made has a placeholder; something that will not has nothing.
   const planned = { roles: new Map(pairs.roles), channels: new Map(pairs.channels), emojis: new Map(pairs.emojis) };
   const ids: Ids = {
     role: (id) => (id === everyone ? everyone : planned.roles.get(id)),
-    channel: (id) => planned.channels.get(id),
+    channel: (id) => planned.channels.get(id) ?? input.hidden.get(id) ?? (nowChannels.has(id) && !listed.channel(id) ? id : undefined),
     emoji: (id) => planned.emojis.get(id),
+    hidden: (id) => !planned.channels.has(id) && input.hidden.has(id),
   };
   const listed: Listed = {
     role: ((set) => (id: string) => set.has(id))(new Set(copy.roles.map((r) => r.id))),
     channel: ((set) => (id: string) => set.has(id))(new Set(copy.channels.map((c) => c.id))),
   };
   const nowRoles = new Map(now.roles.map((r) => [r.id, r]));
-  const nowChannels = new Map(now.channels.map((c) => [c.id, c]));
   const position = new Map(input.liveRoles.map((r) => [r.id, r.position]));
-  const manageable = (id: string) => scene.guildId === id || belowRole({ id, position: position.get(id) ?? 0 }, input.botTop);
+  const manageable = (id: string) => input.looking || scene.guildId === id || belowRole({ id, position: position.get(id) ?? 0 }, input.botTop);
   const roleName = (id: string) => (id === everyone ? "@everyone" : quoted(copy.roles.find((r) => planned.roles.get(r.id) === id)?.name ?? nowRoles.get(id)?.name ?? id));
 
-  // Discord lets a bot set only permissions it has itself. Which ones it
-  // would have needed, and in how many places.
-  let lacking = 0n;
-  let places = 0;
-  const lacks = (bits: bigint) => {
-    if (bits === 0n) return;
-    lacking |= bits;
-    places += 1;
+  // Discord lets a bot set only permissions it has itself, so some may stay
+  // as they are. Said with where and which way: whether more people can do
+  // something than in the copy is what matters most.
+  const short = { opens: new Map<string, string[]>(), closes: new Map<string, string[]>() };
+  const lacks = (where: string, who: string, w: Pick<Withheld, "opens" | "closes">) => {
+    for (const way of ["opens", "closes"] as const) {
+      if (w[way] === 0n) continue;
+      const what = `${who} ${way === "opens" ? "can do more than" : "gets less than"} in the backup (${describePermissions(w[way]).join(", ")})`;
+      short[way].set(what, [...(short[way].get(what) ?? []), where]);
+    }
   };
 
   // ----- roles
   const doesRoles = usable("roles");
   const roleSteps: Step[] = [];
+  // Changes that take something away from the bot itself, for the end.
+  const roleStepsLast: Step[] = [];
   if (doesRoles) {
-    for (const role of [...copy.roles].reverse()) {
+    const botAt = copy.roles.findIndex((r) => r.id === input.botTop?.id);
+    const then = new Map<string, string>();
+    for (const [at, role] of [...copy.roles.entries()].reverse()) {
       const liveId = role.id === everyone ? everyone : pairs.roles.get(role.id);
       const live = liveId ? nowRoles.get(liveId) : undefined;
       if (left(role, liveId)) continue;
       const label = roleLabel(role.name);
+      const key = `role:${role.id}`;
+      const lost = (had: bigint, gets: bigint, comes: string) => {
+        const why = "the bot does not have that itself, and Discord lets a bot set only what it has";
+        const [less, more] = [had & ~gets, gets & ~had];
+        if (less !== 0n) stays(`${key}:less`, `${cap(label)} ${comes} without ${describePermissions(less).join(", ")}, which it had in the backup: ${why}.`);
+        if (more === 0n) return;
+        const text = `${cap(label)} keeps ${describePermissions(more).join(", ")}, which it did not have in the backup: ${why}. Somebody with those permissions has to take it away.`;
+        stays(`${key}:more`, text);
+        if ((more & POWER_PERMISSIONS) !== 0n) risk(text);
+      };
       if (!live) {
-        if (role.managed) {
+        if (role.managed && !input.looking) {
           const whose = role.owner?.startsWith("bot:") ? "a bot that is no longer in the server; add the bot again and it comes with it" : role.owner === "boosters" ? "server boosting; Discord makes it with the first boost" : "an integration; adding that again brings it";
-          notes.push(`${cap(label)} is not made again: it belongs to ${whose}.`);
+          stays(key, `${cap(label)} is not made again: it belongs to ${whose}.`);
           continue;
         }
         planned.roles.set(role.id, PLACEHOLDER + role.id);
-        const want = wantedRole(role, undefined, scene);
-        const withheld = BigInt(role.permissions) & ~BigInt(want.permissions as string);
+        const want = wantedRole(role, undefined, asIs);
         const extra: string[] = [];
-        lacks(withheld);
+        lost(BigInt(role.permissions), BigInt(want.permissions as string), "comes back");
         if (role.icon && !("icon" in want)) extra.push("Without its icon: this server's boosts do not allow role icons now.");
         else if (role.icon && !input.hasFile(role.icon_file)) extra.push("Without its icon, which could not be saved.");
         if (role.colors.secondary_color !== null && (want.colors as CopiedRole["colors"]).secondary_color === null) extra.push("In one color: this server's boosts do not allow gradients now.");
-        roleSteps.push({ part: "roles", do: "create", key: `role:${role.id}`, label, copyId: role.id, ...(extra.length ? { notes: extra } : {}) });
+        if (botAt >= 0 && at > botAt) extra.push("It was above the bot's own role and comes back below it; a person can drag it up.");
+        roleSteps.push({ part: "roles", do: "create", key, label, copyId: role.id, ...(extra.length ? { notes: extra } : {}) });
         continue;
       }
-      const want = wantedRole(role, live, scene);
+      const want = wantedRole(role, live, asIs);
       const fields: string[] = [];
       const differs: Difference[] = [];
-      const extra: string[] = [];
       for (const field of ROLE_FIELDS) {
         if (!(field in want)) continue;
         const before = live[field as keyof CopiedRole];
@@ -393,7 +464,7 @@ export function planRestore(input: PlanInput): Plan {
         if (field === "icon") {
           if (role.icon && live.icon_file && live.icon_file === role.icon_file) continue;
           if (role.icon && !input.hasFile(role.icon_file)) {
-            notes.push(`${cap(label)}: its earlier icon could not be saved, so it cannot be put back.`);
+            stays(`${key}:icon`, `${cap(label)}: its earlier icon could not be saved, so it cannot be put back.`);
             continue;
           }
           differs.push({ what: "icon" });
@@ -405,34 +476,64 @@ export function planRestore(input: PlanInput): Plan {
         else differs.push({ what: "emoji", now: live.unicode_emoji ?? "none", copy: role.unicode_emoji ?? "none" });
         fields.push(field);
       }
-      const withheld = (BigInt(role.permissions) ^ BigInt(want.permissions as string)) & ~scene.permissions;
-      if (fields.length === 0 && withheld === 0n) continue;
+      const same = BigInt(role.permissions) === BigInt(want.permissions as string);
+      if (fields.length === 0 && same) continue;
       if (!manageable(live.id)) {
-        if (fields.length > 0) notes.push(`${cap(label)} is not as it was (${joinWords(differs.map((d) => d.what))}), but it is at or above the bot's own role, so the bot cannot change it. Move the bot's role above it first.`);
+        const what = joinWords([...new Set([...differs.map((d) => d.what), ...(same ? [] : ["permissions"])])]);
+        if (live.managed && scene.bot.roles.includes(live.id)) stays(key, `The bot's own role is not as it was (${what}). It cannot change that itself; a person can, in Server Settings.`);
+        else stays(key, `${cap(label)} is not as it was (${what}), but it is at or above the bot's own role, so the bot cannot change it. Move the bot's role above it first.`);
         continue;
       }
-      lacks(withheld);
+      lost(BigInt(role.permissions), BigInt(want.permissions as string), "stays");
       if (fields.length === 0) continue;
-      roleSteps.push({ part: "roles", do: "change", key: `role:${role.id}`, label, copyId: role.id, liveId: live.id, fields, differs, ...(extra.length ? { notes: extra } : {}) });
+      const step: Step = { part: "roles", do: "change", key, label, copyId: role.id, liveId: live.id, fields, differs, seen: seenAs(...fields.map((x) => live[x as keyof CopiedRole])) };
+      const takes = BigInt(live.permissions) & ~BigInt(want.permissions as string);
+      if (!input.looking && live.id !== everyone && scene.bot.roles.includes(live.id) && takes !== 0n) roleStepsLast.push(step);
+      else {
+        roleSteps.push(step);
+        if (fields.includes("permissions")) then.set(live.id, want.permissions as string);
+      }
       const powers = BigInt(want.permissions as string) & ~BigInt(live.permissions) & POWER_PERMISSIONS;
       if (powers !== 0n) {
         const n = input.holders?.[live.id];
-        const who = role.id === everyone ? "everyone in the server" : n === undefined ? "whoever has it" : `the ${n} member${n === 1 ? "" : "s"} who ${n === 1 ? "has" : "have"} it now`;
-        risks.push(
-          `${cap(label)} gets powers back: ${joinWords(describePowers(powers))}. That goes to ${who}.` +
-            (pairs.remade.has(role.id) ? " This role was made since the copy and only has the same name, so check who has it." : "")
-        );
+        if (n !== undefined && live.id !== everyone) counts[live.id] = n;
+        const text = (who: string) => `${cap(label)} gets powers back: ${joinWords(describePowers(powers))}. That goes to ${who}.`;
+        if (role.id === everyone) risk(text("everyone in the server"));
+        else risk(text(n === undefined ? "whoever has it" : `the ${n} member${n === 1 ? "" : "s"} who ${n === 1 ? "has" : "have"} it now`), text("whoever has it"));
       }
     }
-    const order = roleOrder(input, planned.roles, manageable);
+    if (then.size > 0 && !input.looking) {
+      const roles = scene.roles.map((r) => (then.has(r.id) ? { ...r, permissions: then.get(r.id)! } : r));
+      const permissions = computeGuildPermissions([...scene.bot.roles], everyone, roles);
+      acting = { ...scene, roles, permissions, administrator: permissions === ALL_PERMISSIONS };
+    }
+    const order = roleOrder(input, planned.roles, manageable, left);
+    const nameOf = (id: string) => (isPlaceholder(id) ? quoted(copy.roles.find((r) => PLACEHOLDER + r.id === id)?.name) : roleName(id));
     if (order.differs) {
       roleSteps.push({
         part: "roles",
         do: "order",
         key: "role-order",
         label: "the order of the roles",
-        differs: [{ what: `from the top: ${[...order.wanted].reverse().map((id) => (isPlaceholder(id) ? quoted(copy.roles.find((r) => PLACEHOLDER + r.id === id)?.name) : roleName(id))).join(", ")}` }],
+        differs: [{ what: `from the top: ${[...order.wanted].reverse().map(nameOf).join(", ")}` }],
       });
+    }
+    // The bot cannot move roles from its own up. Its own place does not
+    // count: moving it up is what makes a restore work.
+    if (!input.looking) {
+      const movable = new Set(order.wanted);
+      const after = [...order.wanted, ...now.roles.map((r) => r.id).filter((id) => id !== everyone && !movable.has(id))].filter((id) => id !== input.botTop?.id);
+      const known = copy.roles.flatMap((r) => (left(r, planned.roles.get(r.id)) ? [] : (planned.roles.get(r.id) ?? []))).filter((id) => after.includes(id));
+      const wanted = mergeOrder(known, after);
+      if (canonical(wanted) !== canonical(after)) {
+        const lifted = known.filter((id) => !movable.has(id) && wanted.slice(wanted.indexOf(id) + 1).some((x) => movable.has(x)));
+        stays(
+          "role-order:above",
+          lifted.length > 0
+            ? `${cap(joinWords(lifted.map(nameOf)))} ${lifted.length === 1 ? "is" : "are"} at or above the bot's own role now, so the bot cannot move ${lifted.length === 1 ? "it" : "them"} back down.`
+            : "The roles above the bot's own are in another order than in the backup, and the bot cannot move those."
+        );
+      }
     }
   }
 
@@ -446,13 +547,13 @@ export function planRestore(input: PlanInput): Plan {
       const step = { part: "emojis" as const, key: `emoji:${e.id}`, label: emojiLabel(e), copyId: e.id };
       const roles = e.roles.flatMap((r) => ids.role(r) ?? []).sort();
       if (!live) {
-        if (!input.hasFile(e.file)) {
-          notes.push(`${emojiLabel(e)} cannot be made again: its picture is not in the copy.`);
+        if (!input.hasFile(e.file) && !input.looking) {
+          stays(step.key, `${emojiLabel(e)} cannot be made again: its picture could not be saved, or the saved one is damaged.`);
           continue;
         }
         // Limited to roles that are all gone, it would be open to everyone.
-        if (e.roles.length > 0 && roles.length === 0) {
-          notes.push(`${emojiLabel(e)} is not made again: the roles it was limited to are gone.`);
+        if (e.roles.length > 0 && roles.length === 0 && !input.looking) {
+          stays(step.key, `${emojiLabel(e)} is not made again: the roles it was limited to are gone.`);
           continue;
         }
         planned.emojis.set(e.id, PLACEHOLDER + e.id);
@@ -465,11 +566,13 @@ export function planRestore(input: PlanInput): Plan {
         fields.push("name");
         differs.push({ what: "name", now: emojiLabel(live), copy: emojiLabel(e) });
       }
-      if (canonical(roles) !== canonical(live.roles) && (roles.length > 0 || e.roles.length === 0)) {
+      if (roles.length === 0 && e.roles.length > 0 && live.roles.length > 0) {
+        stays(`${step.key}:roles`, `Who can use ${emojiLabel(e)} stays as it is: the roles it was limited to are gone.`);
+      } else if (canonical(roles) !== canonical(live.roles)) {
         fields.push("roles");
         differs.push({ what: "who can use it", now: live.roles.length ? live.roles.map(roleName).join(", ") : "everyone", copy: roles.length ? roles.map((r) => (isPlaceholder(r) ? quoted(copy.roles.find((x) => PLACEHOLDER + x.id === r)?.name) : roleName(r))).join(", ") : "everyone" });
       }
-      if (fields.length > 0) expressionSteps.push({ ...step, do: "change", liveId: live.id, fields, differs });
+      if (fields.length > 0) expressionSteps.push({ ...step, do: "change", liveId: live.id, fields, differs, seen: seenAs(live.name, live.roles) });
     }
   }
   if (usable("stickers")) {
@@ -479,13 +582,13 @@ export function planRestore(input: PlanInput): Plan {
       if (left(s, live?.id)) continue;
       const step = { part: "stickers" as const, key: `sticker:${s.id}`, label: `the sticker ${quoted(s.name)}`, copyId: s.id };
       if (!live) {
-        if (input.hasFile(s.file)) expressionSteps.push({ ...step, do: "create" });
-        else notes.push(`${cap(step.label)} cannot be made again: its picture is not in the copy.`);
+        if (input.hasFile(s.file) || input.looking) expressionSteps.push({ ...step, do: "create" });
+        else stays(step.key, `${cap(step.label)} cannot be made again: its picture could not be saved, or the saved one is damaged.`);
         continue;
       }
       const changed = (["name", "description", "tags"] as const).filter((f) => live[f] !== s[f]);
       if (changed.length > 0) {
-        expressionSteps.push({ ...step, do: "change", liveId: live.id, fields: [...changed], differs: changed.map((f) => ({ what: f, now: quoted(live[f]), copy: quoted(s[f]) })) });
+        expressionSteps.push({ ...step, do: "change", liveId: live.id, fields: [...changed], differs: changed.map((f) => ({ what: f, now: quoted(live[f]), copy: quoted(s[f]) })), seen: seenAs(...changed.map((x) => live[x])) });
       }
     }
   }
@@ -496,8 +599,8 @@ export function planRestore(input: PlanInput): Plan {
       if (left(s, live?.id)) continue;
       const step = { part: "sounds" as const, key: `sound:${s.id}`, label: `the sound ${quoted(s.name)}`, copyId: s.id };
       if (!live) {
-        if (input.hasFile(s.file)) expressionSteps.push({ ...step, do: "create" });
-        else notes.push(`${cap(step.label)} cannot be made again: its file is not in the copy.`);
+        if (input.hasFile(s.file) || input.looking) expressionSteps.push({ ...step, do: "create" });
+        else stays(step.key, `${cap(step.label)} cannot be made again: its file could not be saved, or the saved one is damaged.`);
         continue;
       }
       const emoji = s.emoji_id ? ids.emoji(s.emoji_id) : undefined;
@@ -515,6 +618,7 @@ export function planRestore(input: PlanInput): Plan {
           do: "change",
           liveId: live.id,
           fields,
+          seen: seenAs(live.name, live.volume, live.emoji_id, live.emoji_name),
           differs: fields.map((f) => (f === "name" ? { what: f, now: quoted(live.name), copy: quoted(s.name) } : f === "volume" ? { what: f, now: String(live.volume), copy: String(s.volume) } : { what: "its emoji" })),
         });
       }
@@ -523,32 +627,49 @@ export function planRestore(input: PlanInput): Plan {
 
   // ----- the server's own settings, first the part others wait for
   const settings = usable("settings");
-  const turnsCommunityOn = settings && copy.settings.community && !now.settings.community && !leftSetting(input.leave, "community");
+  const wasCommunity = settings && copy.settings.community && !now.settings.community && !leftSetting(input.leave, "community");
+  // Discord turns it on only with both of its channels there.
+  const willBe = (id: string | null) =>
+    id !== null && (ids.channel(id) !== undefined || (wants("channels") && copy.channels.some((c) => c.id === id && CREATABLE_TYPES.has(c.type) && !left(c))));
+  const turnsCommunityOn = wasCommunity && (input.looking || (willBe(copy.settings.rules_channel_id) && willBe(copy.settings.public_updates_channel_id)));
+  if (wasCommunity && !turnsCommunityOn) stays("settings:community", "Community cannot be turned on again: its rules channel or updates channel is gone and not coming back.");
   const turnsCommunityOff = settings && !copy.settings.community && now.settings.community && !leftSetting(input.leave, "community");
   const communityThen = now.settings.community || turnsCommunityOn;
 
   // ----- channels
   const doesChannels = usable("channels");
   const channelSteps: Step[] = [];
-  const opened: string[] = [];
   // What the server can have by the time its channels are made.
-  const then: Scene = turnsCommunityOn ? { ...scene, features: [...scene.features, COMMUNITY] } : scene;
+  const then: Scene = turnsCommunityOn ? { ...acting, features: [...acting.features, COMMUNITY] } : acting;
+  // Whether everyone sees a channel: what @everyone may do in the server,
+  // then the channel's own word on it.
+  const everyoneMay = (role: { permissions: string } | undefined) => BigInt(role?.permissions ?? 0);
+  const everyoneNow = everyoneMay(nowRoles.get(everyone));
+  const everyoneThen = everyoneMay(doesRoles ? acting.roles.find((r) => r.id === everyone) : nowRoles.get(everyone));
+  const seenByAll = (base: bigint, list: readonly { id: string; allow: string; deny: string }[]) => {
+    if ((base & P.Administrator) !== 0n) return true;
+    const own = list.find((o) => o.id === everyone);
+    return (((base & ~BigInt(own?.deny ?? 0)) | BigInt(own?.allow ?? 0)) & P.ViewChannel) !== 0n;
+  };
+  // Where a role that only has the old one's name would get in.
+  const letsIn = new Map<string, string[]>();
   if (doesChannels) {
     // What will be there is settled first: a channel can be in a category
     // that comes later in the list.
     const absent = new Map<string, string[]>();
     for (const c of copy.channels) {
-      if (planned.channels.has(c.id) || left(c)) continue;
+      if (planned.channels.has(c.id) || left(c, input.hidden.get(c.id))) continue;
+      const key = `channel:${c.id}`;
       if (input.hidden.has(c.id)) {
-        notes.push(`${cap(channelLabel(c))} is there but hidden from the bot now, so it is left as it is. Give the bot View Channel on it first.`);
+        stays(key, `${cap(channelLabel(c))} is there but hidden from the bot now, so it is left as it is. Give the bot View Channel on it first.`);
         continue;
       }
-      if (!CREATABLE_TYPES.has(c.type)) {
-        notes.push(`${cap(channelLabel(c))} cannot be made again: Discord does not let bots make this kind of channel.`);
+      if (!CREATABLE_TYPES.has(c.type) && !input.looking) {
+        stays(key, `${cap(channelLabel(c))} cannot be made again: Discord does not let bots make this kind of channel.`);
         continue;
       }
-      if (COMMUNITY_TYPES.has(c.type) && c.type !== 5 && !communityThen) {
-        notes.push(`${cap(channelLabel(c))} cannot be made again: ${c.type === 13 ? "stage" : "media"} channels need a Community server, and this one is not.`);
+      if (COMMUNITY_TYPES.has(c.type) && c.type !== 5 && !communityThen && !input.looking) {
+        stays(key, `${cap(channelLabel(c))} cannot be made again: ${c.type === 13 ? "stage" : "media"} channels need a Community server, and this one is not.`);
         continue;
       }
       absent.set(c.id, []);
@@ -562,9 +683,17 @@ export function planRestore(input: PlanInput): Plan {
       const label = channelLabel(c);
       const parent = c.parent_id ? copy.channels.find((x) => x.id === c.parent_id) : undefined;
       const want = wantedChannel(c, live, ids, then, readAt);
-      const under = parent?.name;
+      const under = ids.channel(c.parent_id ?? "") !== undefined ? parent?.name : undefined;
       const extra = [...want.notes];
-      lacks(want.overwrites.withheld);
+      const whose = (o: { id: string; type: number }) =>
+        o.type === 1 ? (o.id === scene.bot.id ? "the bot" : quoted(input.people.get(o.id) ?? `member ${o.id}`)) : isPlaceholder(o.id) ? quoted(copy.roles.find((r) => PLACEHOLDER + r.id === o.id)?.name) : roleName(o.id);
+      for (const w of want.overwrites.withheld) lacks(label, whose(w), w);
+      for (const o of want.overwrites.list) {
+        const role = copy.roles.find((r) => remade.has(r.id) && pairs.roles.get(r.id) === o.id);
+        if (!role) continue;
+        const had = BigInt(live?.permission_overwrites.find((x) => x.id === o.id)?.allow ?? 0);
+        if ((BigInt(o.allow) & ~had) !== 0n) letsIn.set(role.id, [...(letsIn.get(role.id) ?? []), label]);
+      }
       if (!live) {
         channelSteps.push({ part: "channels", do: "create", key: `channel:${c.id}`, label, copyId: c.id, ...(under !== undefined ? { under } : {}), ...(extra.length ? { notes: extra } : {}) });
         continue;
@@ -575,7 +704,7 @@ export function planRestore(input: PlanInput): Plan {
         const before = field === "type" ? live.type : live[field as keyof CopiedChannel];
         if (sameField(field, value, before)) continue;
         fields.push(field);
-        differs.push(channelDifference(field, value, before, copy, now, planned));
+        differs.push(channelDifference(field, value, before, copy, now, planned, input.hidden));
       }
       if (!sameOverwrites(want.overwrites.list, live.permission_overwrites)) {
         fields.push("permission_overwrites");
@@ -584,25 +713,13 @@ export function planRestore(input: PlanInput): Plan {
         const who = [...new Set([...b.keys(), ...a.keys()])].filter((id) => a.get(id)?.allow !== b.get(id)?.allow || a.get(id)?.deny !== b.get(id)?.deny);
         for (const id of who) {
           const [x, y] = [a.get(id), b.get(id)];
-          const name =
-            (x ?? y)!.type === 1
-              ? id === scene.bot.id
-                ? "the bot"
-                : quoted(input.people.get(id) ?? `member ${id}`)
-              : isPlaceholder(id)
-                ? quoted(copy.roles.find((r) => PLACEHOLDER + r.id === id)?.name)
-                : roleName(id);
-          differs.push(settingsDifference(`permissions of ${name}`, x, y));
+          differs.push(settingsDifference(`permissions of ${whose((x ?? y)!)}`, x, y));
         }
-        if (hiddenFromEveryone(live.permission_overwrites, everyone) && !hiddenFromEveryone(want.overwrites.list, everyone)) opened.push(label);
       }
       if (fields.length === 0) continue;
-      channelSteps.push({ part: "channels", do: "change", key: `channel:${c.id}`, label, copyId: c.id, liveId: live.id, fields, differs, ...(under !== undefined ? { under } : {}), ...(extra.length ? { notes: extra } : {}) });
+      channelSteps.push({ part: "channels", do: "change", key: `channel:${c.id}`, label, copyId: c.id, liveId: live.id, fields, differs, seen: seenAs(...fields.map((x) => (x === "permission_overwrites" ? effectiveList(live.permission_overwrites) : live[x as keyof CopiedChannel]))), ...(under !== undefined ? { under } : {}), ...(extra.length ? { notes: extra } : {}) });
     }
-    if (opened.length > 0) {
-      risks.push(`${opened.length === 1 ? "This is" : "These are"} hidden from everyone now and would be open again: ${opened.join(", ")}.`);
-    }
-    const groups = channelOrder(copy, now, planned.channels);
+    const groups = channelOrder(copy, now, planned.channels, left);
     if (groups.length > 0) {
       const nameOf = (id: string) => (isPlaceholder(id) ? copy.channels.find((c) => PLACEHOLDER + c.id === id)!.name : (nowChannels.get(id)?.name ?? id));
       channelSteps.push({
@@ -615,31 +732,48 @@ export function planRestore(input: PlanInput): Plan {
     }
   }
 
+  if (!input.looking) {
+    // By what everyone sees before and after, whichever step does it: a
+    // channel can open up without being touched, when @everyone gets View
+    // Channel back.
+    const back = new Map(copy.channels.map((c) => [pairs.channels.get(c.id), c]));
+    const changing = new Map(channelSteps.filter((s) => s.do === "change").map((s) => [s.liveId, s]));
+    const opened = now.channels.filter((c) => {
+      const from = back.get(c.id);
+      const list = changing.has(c.id) && from ? wantedChannel(from, c, ids, then, readAt).overwrites.list : c.permission_overwrites;
+      return !seenByAll(everyoneNow, c.permission_overwrites) && seenByAll(everyoneThen, list);
+    });
+    const names = opened.map((c) => channelLabel(c));
+    if (names.length > 0) {
+      risk(`${names.length === 1 ? "This is" : "These are"} hidden from everyone now and would be open again: ${names.slice(0, 50).join(", ")}${names.length > 50 ? `, and ${names.length - 50} more` : ""}.`);
+    }
+  }
+
   // ----- the rest of the settings
   const settingSteps: { on?: Step; rest?: Step; off?: Step } = {};
   if (settings) {
     const { rest, lowers, said } = settingDifferences(input, ids, listed, { on: turnsCommunityOn, off: turnsCommunityOff });
-    notes.push(...said);
+    for (const [field, text] of said) stays(`settings:${field}`, text);
     if (turnsCommunityOn) {
-      const rules = copy.settings.rules_channel_id && ids.channel(copy.settings.rules_channel_id);
-      const updates = copy.settings.public_updates_channel_id && ids.channel(copy.settings.public_updates_channel_id);
-      if (rules && updates) {
-        settingSteps.on = { part: "settings", do: "change", key: "settings:community", label: "Community", fields: ["community"], differs: [{ what: "Community", now: "off", copy: "on" }] };
-      } else notes.push("Community cannot be turned on again: its rules channel or updates channel is gone and not coming back.");
+      settingSteps.on = { part: "settings", do: "change", key: "settings:community", label: "Community", fields: ["community"], differs: [{ what: "Community", now: "off", copy: "on" }] };
     }
     if (rest.length > 0) {
-      settingSteps.rest = { part: "settings", do: "change", key: "settings", label: "the server settings", fields: rest.map((r) => r.field), differs: rest.map((r) => r.differs) };
+      settingSteps.rest = { part: "settings", do: "change", key: "settings", label: "the server settings", fields: rest.map((r) => r.field), differs: rest.map((r) => r.differs), seen: seenAs(...rest.map((r) => now.settings[r.field as keyof CopiedSettings])) };
     }
     if (turnsCommunityOff) {
       settingSteps.off = { part: "settings", do: "change", key: "settings:community", label: "Community", fields: ["community"], differs: [{ what: "Community", now: "on", copy: "off" }] };
       lowers.push("Community goes off, which stops onboarding, rules screening, and Discord's safety alerts");
     }
-    if (lowers.length > 0) risks.push(`Lowers the server's protection: ${lowers.join("; ")}.`);
+    if (lowers.length > 0) risk(`Lowers the server's protection: ${lowers.join("; ")}.`);
   }
 
   // ----- what only Community servers have
   const late: Step[] = [];
   const community = copy.settings.community && communityThen;
+  if (copy.settings.community && !communityThen) {
+    const off = (["onboarding", "welcome_screen", "rules_screening"] as const).filter((p) => wants(p) && copy[p] !== undefined && canonical(copy[p]) !== canonical(now[p]));
+    if (off.length > 0) stays("community", `${cap(joinWords(off.map((p) => PART_WORDS[p])))} ${off.length === 1 ? "is" : "are"} not as in the backup: that takes a Community server, and this one is not now.`);
+  }
   if (community && usable("onboarding")) {
     const { doc, notes: said } = wantedOnboarding(copy.onboarding!, now.onboarding!, ids, listed);
     if (!sameOnboarding(doc, now.onboarding!)) {
@@ -648,7 +782,8 @@ export function planRestore(input: PlanInput): Plan {
         do: "change",
         key: "onboarding",
         label: "onboarding",
-        differs: [{ what: `${doc.prompts.length} question${doc.prompts.length === 1 ? "" : "s"}, ${doc.default_channel_ids.length} default channel${doc.default_channel_ids.length === 1 ? "" : "s"}, ${onOff(doc.enabled)}` }],
+        seen: seenAs(now.onboarding),
+        differs: [{ what: `${doc.prompts.length} question${doc.prompts.length === 1 ? "" : "s"}, ${doc.default_channel_ids.length} default channel${doc.default_channel_ids.length === 1 ? "" : "s"}, ${onOff(doc.enabled)}`, about: "it" }],
         ...(said.length ? { notes: said } : {}),
       });
       const offered = [...new Set(doc.prompts.flatMap((p) => p.options.flatMap((o) => o.role_ids)))];
@@ -656,7 +791,7 @@ export function planRestore(input: PlanInput): Plan {
         const role = copy.roles.find((r) => planned.roles.get(r.id) === id) ?? nowRoles.get(id);
         const powers = role ? BigInt(role.permissions) & POWER_PERMISSIONS : 0n;
         const already = now.onboarding!.enabled && now.onboarding!.prompts.some((p) => p.options.some((o) => o.role_ids.includes(id)));
-        if (role && powers !== 0n && doc.enabled && !already) risks.push(`Onboarding lets anyone pick ${quoted(role.name)}, which can ${joinWords(describePowers(powers))}.`);
+        if (role && powers !== 0n && doc.enabled && !already) risk(`Onboarding lets anyone pick ${quoted(role.name)}, which ${powerClause(powers)}.`);
       }
     }
   }
@@ -667,8 +802,9 @@ export function planRestore(input: PlanInput): Plan {
         part: "welcome_screen",
         do: "change",
         key: "welcome_screen",
+        seen: seenAs(now.welcome_screen),
         label: "the welcome screen",
-        differs: [{ what: `${doc.welcome_channels.length} card${doc.welcome_channels.length === 1 ? "" : "s"}, ${onOff(doc.enabled)}` }],
+        differs: [{ what: `${doc.welcome_channels.length} card${doc.welcome_channels.length === 1 ? "" : "s"}, ${onOff(doc.enabled)}`, about: "it" }],
         ...(said.length ? { notes: said } : {}),
       });
     }
@@ -680,10 +816,11 @@ export function planRestore(input: PlanInput): Plan {
         part: "rules_screening",
         do: "change",
         key: "rules_screening",
+        seen: seenAs(now.rules_screening),
         label: "rules screening",
         differs: [today.enabled === then.enabled ? { what: "its rules" } : { what: "it", now: onOff(today.enabled), copy: onOff(then.enabled) }],
       });
-      if (today.enabled && !then.enabled) risks.push("Rules screening goes off: new members could talk without accepting the rules.");
+      if (today.enabled && !then.enabled) risk("Rules screening goes off: new members could talk without accepting the rules.");
     }
   }
   if (usable("automod")) {
@@ -695,7 +832,7 @@ export function planRestore(input: PlanInput): Plan {
       const label = `the AutoMod rule ${quoted(rule.name)}`;
       const step = { part: "automod" as const, key: `automod:${rule.id}`, label, copyId: rule.id, ...(said.length ? { notes: said } : {}) };
       if (want.actions.length === 0) {
-        notes.push(`${cap(label)} is left out: the only thing it did was send alerts to a channel that is gone.`);
+        stays(step.key, `${cap(label)} is left out: the only thing it did was send alerts to a channel that is gone.`);
         continue;
       }
       if (!live) {
@@ -709,52 +846,100 @@ export function planRestore(input: PlanInput): Plan {
         do: "change",
         liveId: live.id,
         fields: [...changed],
+        seen: seenAs(...changed.map((x) => live[x])),
         differs: changed.map((f) => (f === "enabled" ? { what: "it", now: onOff(live.enabled), copy: onOff(want.enabled) } : f === "name" ? { what: "name", now: quoted(live.name), copy: quoted(want.name) } : { what: AUTOMOD_WORDS[f] })),
       });
-      if (live.enabled && !want.enabled) risks.push(`${cap(label)} is on now and off in the copy, so it would stop catching anything.`);
+      if (live.enabled && !want.enabled) risk(`${cap(label)} is on now and off in the copy, so it would stop catching anything.`);
     }
   }
   if (usable("widget")) {
     const [then, today] = [copy.widget!, now.widget!];
     const channel = then.channel_id ? (ids.channel(then.channel_id) ?? (listed.channel(then.channel_id) ? null : today.channel_id)) : null;
     if (then.enabled !== today.enabled || channel !== today.channel_id) {
-      late.push({ part: "widget", do: "change", key: "widget", label: "the server widget", differs: [today.enabled === then.enabled ? { what: "its channel" } : { what: "it", now: onOff(today.enabled), copy: onOff(then.enabled) }] });
+      late.push({ part: "widget", do: "change", key: "widget", label: "the server widget", seen: seenAs(now.widget), differs: [today.enabled === then.enabled ? { what: "its channel" } : { what: "it", now: onOff(today.enabled), copy: onOff(then.enabled) }] });
     }
   }
 
   // ----- people
   const peopleSteps: Step[] = [];
+  const nameAll = (names: readonly string[]) => `${names.slice(0, 50).join(", ")}${names.length > 50 ? `, and ${names.length - 50} more` : ""}`;
+  const personName = (id: string) => quoted(input.people.get(id) ?? `member ${id}`);
   if (usable("member_roles")) {
     const today = now.member_roles!;
     const given = new Map<string, string[]>();
+    const cannot = { gone: new Map<string, string[]>(), above: new Map<string, string[]>() };
     for (const [member, had] of Object.entries(copy.member_roles!)) {
-      if (!(member in today) || left({ id: member, name: input.people.get(member) })) continue;
+      if (!(member in today) || left({ id: member })) continue;
+      const name = personName(member);
       const back = had.filter((id) => {
         const role = copy.roles.find((r) => r.id === id);
         const live = ids.role(id);
-        if (!role || role.managed || !live || today[member]!.includes(live)) return false;
-        return isPlaceholder(live) || manageable(live);
+        if (!role || role.managed || (live && today[member]!.includes(live))) return false;
+        const why = !live ? cannot.gone : isPlaceholder(live) || manageable(live) ? undefined : cannot.above;
+        why?.set(id, [...(why.get(id) ?? []), name]);
+        return why === undefined;
       });
       if (back.length === 0) continue;
-      const name = quoted(input.people.get(member) ?? `member ${member}`);
       peopleSteps.push({ part: "member_roles", do: "give", key: `member:${member}`, label: name, liveId: member, roles: back });
       for (const id of back) given.set(id, [...(given.get(id) ?? []), name]);
     }
+    const nameThen = (id: string) => quoted(copy.roles.find((r) => r.id === id)?.name ?? id);
+    for (const [id, names] of cannot.gone) stays(`members:${id}`, `${nameThen(id)} is gone, so ${names.length} member${names.length === 1 ? "" : "s"} who had it cannot get it back${wants("roles") ? "" : "; restore the roles too for that"}: ${nameAll(names)}.`);
+    for (const [id, names] of cannot.above) stays(`members:${id}`, `${nameThen(id)} is at or above the bot's own role, so the bot cannot give it back to ${names.length} member${names.length === 1 ? "" : "s"} who had it: ${nameAll(names)}.`);
     for (const [id, names] of given) {
       const role = copy.roles.find((r) => r.id === id)!;
       const powers = BigInt(role.permissions) & POWER_PERMISSIONS;
-      if (powers !== 0n) risks.push(`${cap(roleLabel(role.name))}, which can ${joinWords(describePowers(powers))}, goes back to ${names.length} member${names.length === 1 ? "" : "s"}: ${names.slice(0, 50).join(", ")}${names.length > 50 ? `, and ${names.length - 50} more` : ""}.`);
+      if (powers !== 0n) risk(`${cap(roleLabel(role.name))}, which ${powerClause(powers)}, goes back to ${names.length} member${names.length === 1 ? "" : "s"}: ${nameAll(names)}.`);
     }
+    // The other way round: who has a role now and had not. That stays, as
+    // everything made since does, but a role with powers is said.
+    const more = new Map<string, string[]>();
+    const then = new Map(copy.roles.map((r) => [planned.roles.get(r.id), r]));
+    for (const [member, has] of Object.entries(today)) {
+      const had = copy.member_roles![member];
+      for (const id of has) {
+        const role = then.get(id);
+        if (!role || role.managed || had?.includes(role.id)) continue;
+        // Somebody who joined since has the roles everybody gets.
+        if (!had && (BigInt(nowRoles.get(id)!.permissions) & POWER_PERMISSIONS) === 0n) continue;
+        // Not read then, so not known.
+        if (!had && copy.short.member_roles) continue;
+        more.set(id, [...(more.get(id) ?? []), personName(member)]);
+      }
+    }
+    const plain: string[] = [];
+    for (const [id, names] of more) {
+      const powers = BigInt(nowRoles.get(id)!.permissions) & POWER_PERMISSIONS;
+      const n = `${names.length} member${names.length === 1 ? "" : "s"}`;
+      if (powers === 0n) {
+        plain.push(`${roleName(id)} (${n})`);
+        continue;
+      }
+      const text = `${cap(roleName(id))}, which ${powerClause(powers)}, was given to ${n} since the copy, who keep${names.length === 1 ? "s" : ""} it: ${nameAll(names)}. remove_role takes it away.`;
+      stays(`given:${id}`, text);
+      if (!input.looking) risk(text);
+    }
+    if (plain.length > 0) stays("given", `Some members have a role now that they did not have in the copy, and keep it: ${nameAll(plain)}.`);
   }
   if (usable("bans")) {
     const today = new Set(now.bans!.map((b) => b.id));
     const here: string[] = [];
+    let unknown = 0;
     for (const b of copy.bans!) {
       if (today.has(b.id) || b.id === scene.bot.id || left({ id: b.id })) continue;
+      // Past what was read, a ban that is still there looks lifted.
+      if (now.short.bans && !input.lifted?.has(b.id)) {
+        unknown += 1;
+        continue;
+      }
       peopleSteps.push({ part: "bans", do: "ban", key: `ban:${b.id}`, label: quoted(input.people.get(b.id) ?? `user ${b.id}`), liveId: b.id });
-      if (now.member_roles && b.id in now.member_roles) here.push(quoted(input.people.get(b.id) ?? b.id));
+      if (input.present?.has(b.id) || (now.member_roles && b.id in now.member_roles)) here.push(quoted(input.people.get(b.id) ?? b.id));
     }
-    if (here.length > 0) risks.push(`${here.length} of the people banned again ${here.length === 1 ? "is" : "are"} in the server now and would be removed: ${here.join(", ")}.`);
+    if (here.length > 0) risk(`${here.length} of the people banned again ${here.length === 1 ? "is" : "are"} in the server now and would be removed: ${nameAll(here)}.`);
+    if (unknown > 0) notes.push("This server has more bans than are compared, so not every lifted ban may be found.");
+    const then = new Set(copy.bans!.map((b) => b.id));
+    const since = copy.short.bans ? [] : now.bans!.filter((b) => !then.has(b.id));
+    if (since.length > 0) stays("bans-since", `${since.length} ${since.length === 1 ? "person was" : "people were"} banned since the copy and stay${since.length === 1 ? "s" : ""} banned: ${nameAll(since.map((b) => quoted(input.people.get(b.id) ?? `user ${b.id}`)))}.`);
   }
 
   // ----- made since the copy
@@ -795,10 +980,11 @@ export function planRestore(input: PlanInput): Plan {
       if (!manageable(r.id)) {
         if (madeAt(r.id) > readAt) {
           newer.push({ part: "roles", id: r.id, label: roleLabel(r.name) });
-          if (input.removeNewer) notes.push(`${cap(roleLabel(r.name))} was made since the copy, but it is at or above the bot's own role, so the bot cannot delete it.`);
+          if (input.removeNewer) stays(`remove:${r.id}`, `${cap(roleLabel(r.name))} was made since the copy, but it is at or above the bot's own role, so the bot cannot delete it.`);
         }
         continue;
       }
+      if (n !== undefined && input.removeNewer) counts[r.id] = n;
       since("roles", r, roleLabel(r.name), n ? `${n} member${n === 1 ? " has" : "s have"} it and lose${n === 1 ? "s" : ""} it.` : undefined);
     }
     // Someone who broke in may have left themselves a way back.
@@ -807,23 +993,102 @@ export function planRestore(input: PlanInput): Plan {
       const powers = BigInt(nowRoles.get(x.id)!.permissions) & POWER_PERMISSIONS;
       if (powers === 0n) continue;
       const n = input.holders?.[x.id];
-      risks.push(`${cap(x.label)} was made since the copy and stays: it can ${joinWords(describePowers(powers))}${n === undefined ? "" : `, and ${n} member${n === 1 ? " has" : "s have"} it`}. remove_newer takes it away.`);
+      if (n !== undefined) counts[x.id] = n;
+      const text = (who: string) => `${cap(x.label)} was made since the copy and stays: it ${powerClause(powers)}${who}. remove_newer takes it away.`;
+      risk(text(n === undefined ? "" : `, and ${n} member${n === 1 ? " has" : "s have"} it`), text(""));
+    }
+  }
+  // A role that only has the old one's name is whoever's made it. It takes
+  // the old one's place, with all that comes with it, so it is said.
+  if (wants("roles") || wants("channels") || wants("member_roles")) {
+    for (const role of copy.roles) {
+      const live = remade.has(role.id) ? nowRoles.get(pairs.roles.get(role.id)!) : undefined;
+      if (!live || left(role, live.id)) continue;
+      const change = [...roleSteps, ...roleStepsLast].find((s) => s.copyId === role.id && s.fields?.includes("permissions"));
+      const has = BigInt(live.permissions) & POWER_PERMISSIONS;
+      const gets = change ? BigInt(wantedRole(role, live, asIs).permissions as string) & POWER_PERMISSIONS : 0n;
+      const rooms = letsIn.get(role.id) ?? [];
+      if (has === 0n && gets === 0n && rooms.length === 0) continue;
+      const n = input.holders?.[live.id];
+      if (n !== undefined) counts[live.id] = n;
+      const text = (who: string) =>
+        `${cap(roleLabel(live.name))} is not the one from the backup: that one is gone, and this one was made since with the same name${who}.` +
+        (has !== 0n ? ` It ${powerClause(has)}.` : "") +
+        (rooms.length > 0 ? ` It would be let in where the old one was: ${nameAll(rooms)}.` : "") +
+        " If it is not meant to take the old one's place, delete it first, and the old one is made again.";
+      const [said, same] = [text(n === undefined ? "" : `; ${n} member${n === 1 ? " has" : "s have"} it`), text("")];
+      stays(`standin:${role.id}`, said);
+      if (!input.looking) risk(said, same);
     }
   }
   if (removals.length > 0) {
     const withMessages = removals.filter((r) => r.part === "channels" && r.notes?.length);
-    risks.push(
+    risk(
       `Deletes ${removals.length} thing${removals.length === 1 ? "" : "s"} made since the copy` +
         (withMessages.length > 0 ? `, ${withMessages.length} of them channels with messages, which are gone for good: ${withMessages.map((r) => r.label).join(", ")}` : "") +
         "."
     );
   }
 
-  if (lacking !== 0n) {
-    notes.push(
-      `${describePermissions(lacking).join(", ")} cannot be put back on ${places} role${places === 1 ? "" : "s"} or channel${places === 1 ? "" : "s"}: ` +
-        "the bot does not have that itself, and Discord lets a bot set only what it has. Give the bot's role those permissions first for a full restore."
-    );
+  // ----- what the bot may not set
+  const why = `Discord lets a bot set only permissions it has itself${then.administrator ? "" : ", and Manage Permissions in a channel only when it is an administrator"}`;
+  for (const way of ["opens", "closes"] as const) {
+    for (const [what, where] of short[way]) {
+      const text = `${cap(what)} in ${nameAll(where)}: ${why}.`;
+      stays(`short:${way}:${what}`, text);
+      if (way === "opens") risk(text);
+    }
+  }
+
+  // ----- whether it all fits
+  // A server that was filled up has no room for what is made again until
+  // what filled it is gone.
+  const crowded = new Set<Part>();
+  const makes = (part: Part) => [...roleSteps, ...expressionSteps, ...channelSteps].filter((s) => s.part === part && s.do === "create");
+  const fits = (part: Part, most: number | null, has: number, n: number, goes: number, what: string) => {
+    if (most === null || n === 0 || has + n <= most) return;
+    if (goes > 0) crowded.add(part);
+    if (has - goes + n <= most) return;
+    stays(`room:${part}`, `Only ${Math.max(0, most - has + goes)} of the ${n} ${what} to make again fit: this server can have ${most} and has ${has}.${goes > 0 ? "" : " Delete some first, or use remove_newer to delete what was made since."}`);
+  };
+  if (!input.looking) {
+    const goes = (part: Part) => removals.filter((r) => r.part === part);
+    fits("channels", MOST_CHANNELS, now.channels.length + input.hidden.size, makes("channels").length, goes("channels").length, "channels");
+    fits("roles", MOST_ROLES, input.liveRoles.length, makes("roles").length, goes("roles").length, "roles");
+    const moves = (id: string | undefined, list: CopiedEmoji[] | undefined) => list?.find((e) => e.id === id)?.animated === true;
+    for (const animated of [false, true]) {
+      const n = makes("emojis").filter((s) => moves(s.copyId, copy.emojis) === animated).length;
+      const gone = goes("emojis").filter((s) => moves(s.liveId, now.emojis) === animated).length;
+      fits("emojis", emojiSlots(scene.boosts, [...scene.features]), (now.emojis ?? []).filter((e) => !e.managed && e.animated === animated).length, n, gone, animated ? "animated emoji" : "emoji");
+    }
+    fits("stickers", stickerSlots(scene.boosts, [...scene.features]), (now.stickers ?? []).length, makes("stickers").length, goes("stickers").length, "stickers");
+    fits("sounds", soundSlots(scene.boosts, [...scene.features]), (now.sounds ?? []).length, makes("sounds").length, goes("sounds").length, "sounds");
+  }
+
+  for (const [reason, parts] of leftAlone) {
+    const one = parts.length === 1 && !PLURAL.has(parts[0]!);
+    const text = `${cap(joinWords(parts.map((p) => PART_WORDS[p])))} ${one ? "is" : "are"} left as ${one ? "it is" : "they are"}: ${reason}.`;
+    notes.unshift(text);
+    // What the copy never had is not something that differs from it.
+    if (!reason.startsWith("not in this backup")) beyond.set(`part:${parts.join()}`, text);
+  }
+
+  // ----- what is left of the difference after all that
+  if (!input.looking) {
+    const planned = new Map([...roleSteps, ...roleStepsLast, ...expressionSteps, ...channelSteps, ...Object.values(settingSteps), ...late, ...peopleSteps].map((s) => [s!.key, s!]));
+    const alone = new Set([...leftAlone.values()].flat());
+    const said = [...beyond.keys()];
+    for (const t of truth.steps) {
+      // These are gone through one by one above.
+      if (alone.has(t.part) || t.part === "member_roles" || t.key === "role-order" || said.some((k) => k === t.key || k.startsWith(`${t.key}:`))) continue;
+      const p = planned.get(t.key);
+      if (p && t.do !== "change") continue;
+      // What the bot may not set in a channel is said above, by who and what.
+      const missing = t.do === "change" ? (t.differs ?? []).filter((d) => !d.what.startsWith("permissions of ") && !p?.differs?.some((x) => x.what === d.what)) : t.differs;
+      if (t.do === "change" && missing!.length === 0) continue;
+      const { deleted, changed } = happened({ ...t, ...(missing ? { differs: missing } : {}) });
+      stays(t.key, deleted !== undefined ? `${cap(deleted)} is gone and is not made again.` : `${changed}. That stays.`);
+    }
   }
 
   // ----- in an order where each step finds what it needs
@@ -833,7 +1098,12 @@ export function planRestore(input: PlanInput): Plan {
     return turnsCommunityOn && COMMUNITY_TYPES.has(c.type) && (s.do === "create" || s.fields?.includes("type"));
   };
   const isCat = (s: Step) => copy.channels.find((x) => x.id === s.copyId)!.type === CATEGORY;
+  // Roles made since go first: whoever broke in holds on through them. One
+  // the bot itself has goes last, since what the bot can do may hang on it.
+  const pointedAt = new Set(CHANNEL_SETTINGS.map((f) => now.settings[f]));
+  const first = removals.filter((r) => (r.part === "roles" ? !scene.bot.roles.includes(r.liveId!) : crowded.has(r.part) && !pointedAt.has(r.liveId!)));
   steps.push(
+    ...first,
     ...roleSteps,
     ...expressionSteps,
     ...early.filter(isCat),
@@ -846,12 +1116,17 @@ export function planRestore(input: PlanInput): Plan {
     ...(settingSteps.rest ? [settingSteps.rest] : []),
     ...late,
     ...peopleSteps,
-    ...removals
+    ...roleStepsLast,
+    ...removals.filter((r) => !first.includes(r))
   );
-  return { steps, risks, notes: [...new Set(notes)], newer, pairs };
+  return { steps, risks, gist, counts, notes: [...new Set(notes)], beyond: [...new Set(beyond.values())], newer, pairs, remade };
 }
 
-const NEEDS: Record<Part, Array<[bigint, string]>> = {
+// Discord's limits for one server.
+const MOST_CHANNELS = 500;
+const MOST_ROLES = 250;
+
+export const NEEDS: Record<Part, Array<[bigint, string]>> = {
   settings: [[P.ManageGuild, "Manage Server"]],
   roles: [[P.ManageRoles, "Manage Roles"]],
   channels: [
@@ -882,7 +1157,7 @@ const NEEDS: Record<Part, Array<[bigint, string]>> = {
   member_roles: [[P.ManageRoles, "Manage Roles"]],
 };
 
-const PLURAL: ReadonlySet<Part> = new Set(["settings", "roles", "channels", "emojis", "stickers", "sounds", "automod", "bans", "member_roles"]);
+export const PLURAL: ReadonlySet<Part> = new Set(["settings", "roles", "channels", "emojis", "stickers", "sounds", "automod", "bans", "member_roles"]);
 export const AUTOMOD_FIELDS = ["name", "enabled", "trigger_metadata", "actions", "exempt_roles", "exempt_channels"] as const;
 const AUTOMOD_WORDS: Record<(typeof AUTOMOD_FIELDS)[number], string> = {
   name: "name",
@@ -897,17 +1172,20 @@ function cap(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+const effectiveList = (list: readonly { id: string; allow: string; deny: string }[]) =>
+  list.filter((o) => o.allow !== "0" || o.deny !== "0").map((o) => [o.id, o.allow, o.deny]).sort((a, b) => (a[0]! < b[0]! ? -1 : 1));
+
 function leftSetting(leave: ReadonlySet<string> | undefined, field: string): boolean {
   return leave !== undefined && (leave.has(field) || leave.has(settingWord(field).toLowerCase()));
 }
 
-function channelDifference(field: string, wanted: unknown, before: unknown, copy: ServerCopy, now: ServerCopy, planned: { channels: ReadonlyMap<string, string>; emojis: ReadonlyMap<string, string> }): Difference {
+function channelDifference(field: string, wanted: unknown, before: unknown, copy: ServerCopy, now: ServerCopy, planned: { channels: ReadonlyMap<string, string>; emojis: ReadonlyMap<string, string> }, hidden: ReadonlyMap<string, string>): Difference {
   const seconds = (v: unknown) => (Number(v ?? 0) === 0 ? "off" : `${v}s`);
   const show = (v: unknown) => (v === null || v === undefined || v === "" ? "none" : quoted(String(v), 60));
   const category = (id: unknown) => {
     if (!id) return "none";
-    const then = copy.channels.find((c) => planned.channels.get(c.id) === id);
-    return quoted(then?.name ?? now.channels.find((c) => c.id === id)?.name ?? String(id));
+    const name = copy.channels.find((c) => planned.channels.get(c.id) === id || hidden.get(c.id) === id)?.name ?? now.channels.find((c) => c.id === id)?.name;
+    return name === undefined ? "a category the bot cannot see" : quoted(name);
   };
   const emoji = (v: unknown) => {
     const e = v as { emoji_id?: string | null; emoji_name?: string | null } | null | undefined;
@@ -939,7 +1217,7 @@ function channelDifference(field: string, wanted: unknown, before: unknown, copy
       return { what: "voice region", now: String(before ?? "automatic"), copy: String(wanted ?? "automatic") };
     case "available_tags":
       // The same names can still differ in who may use them or their emoji.
-      return tags(before) === tags(wanted) ? { what: "how its tags are set up" } : { what: "tags", now: tags(before), copy: tags(wanted) };
+      return tags(before) === tags(wanted) ? { what: "how its tags are set up", about: "tags" } : { what: "tags", now: tags(before), copy: tags(wanted) };
     case "default_reaction_emoji":
       return { what: "default reaction", now: emoji(before), copy: emoji(wanted) };
     case "default_sort_order":
@@ -989,13 +1267,15 @@ export function mergeOrder(wanted: readonly string[], now: readonly string[]): s
 export function roleOrder(
   input: Pick<PlanInput, "copy" | "now" | "scene">,
   planned: ReadonlyMap<string, string>,
-  manageable: (id: string) => boolean
+  manageable: (id: string) => boolean,
+  left: (item: { id: string }, liveId?: string) => boolean = () => false
 ): { wanted: string[]; differs: boolean } {
   const { copy, now, scene } = input;
   const movable = (id: string) => id !== scene.guildId && (isPlaceholder(id) || manageable(id));
   const today = now.roles.map((r) => r.id).filter(movable);
   const there = new Set(today);
-  const mine = copy.roles.flatMap((r) => planned.get(r.id) ?? []).filter((id) => movable(id) && (isPlaceholder(id) || there.has(id)));
+  // One to leave alone keeps its place right above the one it is above now.
+  const mine = copy.roles.flatMap((r) => (left(r, planned.get(r.id)) ? [] : (planned.get(r.id) ?? []))).filter((id) => movable(id) && (isPlaceholder(id) || there.has(id)));
   // Made highest first, so among themselves they are already in order.
   const arrived = [...mine.filter(isPlaceholder), ...today];
   const wanted = mergeOrder(mine, today);
@@ -1013,14 +1293,14 @@ export interface OrderedGroup {
 // Each group of channels that is not in the copy's order, or will not be
 // once the missing ones are made. A group is what Discord sorts together:
 // the categories, or one kind of channel within a category.
-export function channelOrder(copy: ServerCopy, now: ServerCopy, planned: ReadonlyMap<string, string>): OrderedGroup[] {
+export function channelOrder(copy: ServerCopy, now: ServerCopy, planned: ReadonlyMap<string, string>, left: (item: { id: string }, liveId?: string) => boolean = () => false): OrderedGroup[] {
   const today = new Map<string, string[]>();
   for (const c of now.channels) today.set(sortGroup(c), [...(today.get(sortGroup(c)) ?? []), c.id]);
   const groupNow = new Map(now.channels.map((c) => [c.id, sortGroup(c)]));
   const wanted = new Map<string, string[]>();
   for (const c of copy.channels) {
     const id = planned.get(c.id);
-    if (!id) continue;
+    if (!id || left(c, id)) continue;
     const parent = c.parent_id ? planned.get(c.parent_id) : null;
     // With its category gone for good, it stays where it is.
     const live = groupNow.get(id);
@@ -1062,12 +1342,12 @@ function settingDifferences(
   ids: Ids,
   listed: Listed,
   community: { on: boolean; off: boolean }
-): { rest: Array<{ field: string; differs: Difference }>; lowers: string[]; said: string[] } {
+): { rest: Array<{ field: string; differs: Difference }>; lowers: string[]; said: Array<[field: string, text: string]> } {
   const { copy, now, scene } = input;
   const [then, today] = [copy.settings, now.settings];
   const rest: Array<{ field: string; differs: Difference }> = [];
   const lowers: string[] = [];
-  const said: string[] = [];
+  const said: Array<[string, string]> = [];
   const add = (field: keyof CopiedSettings, was: string, is: string) => rest.push({ field, differs: { what: settingWord(field), now: is, copy: was } });
   const words = (field: string, v: unknown): string => {
     if (field === "verification_level") return VERIFICATION[Number(v)] ?? String(v);
@@ -1102,7 +1382,7 @@ function settingDifferences(
     const was = then[field];
     const want = was === null ? null : ids.channel(was);
     if (want === undefined) {
-      if (was !== today[field]) said.push(`The ${settingWord(field)} is left as it is: the channel it was ${listed.channel(was!) ? "is gone and not coming back" : "was not one the bot could see"}.`);
+      if (was !== today[field]) said.push([field, `The ${settingWord(field)} is left as it is: the channel it was ${listed.channel(was!) ? "is gone and not coming back" : "was not one the bot could see"}.`]);
       continue;
     }
     if (want !== today[field]) add(field, channelWords(want), channelWords(today[field]));
@@ -1113,19 +1393,19 @@ function settingDifferences(
       // The same picture under another hash.
       if (copy.images[field] && copy.images[field] === now.images[field]) continue;
       if (!input.hasFile(copy.images[field])) {
-        said.push(`The earlier ${settingWord(field)} could not be saved, so it cannot be put back.`);
+        said.push([field, `The earlier ${settingWord(field)} could not be saved, so it cannot be put back.`]);
         continue;
       }
       const feature = IMAGE_FEATURES[field];
       if (feature && !scene.features.includes(feature)) {
-        said.push(`The earlier ${settingWord(field)} is not put back: this server cannot have one now.`);
+        said.push([field, `The earlier ${settingWord(field)} is not put back: this server cannot have one now.`]);
         continue;
       }
     }
     rest.push({ field, differs: { what: settingWord(field), ...(then[field] === null ? { copy: "none" } : today[field] === null ? { now: "none", copy: "the earlier picture" } : { now: "another picture", copy: "the earlier one" }) } });
   }
   if (then.vanity_url_code !== today.vanity_url_code && then.vanity_url_code) {
-    said.push(`The custom invite link was ${quoted(then.vanity_url_code)}; only the server's owner can set it, in Server Settings.`);
+    said.push(["vanity_url_code", `The custom invite link was ${quoted(then.vanity_url_code)}; only the server's owner can set it, in Server Settings.`]);
   }
   return { rest, lowers, said };
 }
@@ -1151,8 +1431,56 @@ export function stepWords(s: Step): string {
   }
 }
 
+// What a step puts back, as something that happened since the copy.
+export function happened(s: Step): { deleted?: string; changed?: string } {
+  const lines = (s.differs ?? []).map(changedWords);
+  if (s.do === "create") return { deleted: s.label };
+  if (s.do === "give") return { changed: `${s.label} lost ${s.roles!.length} role${s.roles!.length === 1 ? "" : "s"}` };
+  if (s.do === "ban") return { changed: `${s.label} is not banned any more` };
+  if (s.do === "order") return lines.length > 0 ? { changed: `${cap(s.label)} is another one. In the copy, ${(s.differs ?? []).map((d) => d.what).join("; ")}` } : {};
+  if (s.do === "change") return { changed: s.part === "settings" ? lines.map(cap).join("; ") : `${cap(s.label)}: ${lines.join("; ")}` };
+  return {};
+}
+
+// What was shown and agreed to, step by step: for a change, which
+// differences, since only those were seen.
+const about = (d: Difference) => d.about ?? d.what;
+export type Agreed = Record<string, true | string[]>;
+export function agreedTo(steps: readonly Step[]): Agreed {
+  return Object.fromEntries(steps.map((s) => [s.key, s.do === "change" ? (s.differs ?? []).map(about) : s.do === "give" ? s.roles! : true]));
+}
+
+// Whether a step of a later plan does no more than what was agreed to.
+export function covers(agreed: Agreed, s: Step, remade: ReadonlySet<string>): boolean {
+  const yes = agreed[s.key];
+  if (yes === undefined) return false;
+  if (yes !== true) {
+    if (s.do === "give") return s.roles!.every((r) => yes.includes(r));
+    return s.do === "change" && (s.differs ?? []).every((d) => yes.includes(about(d)));
+  }
+  // It was to be made again. When there is one by its name now that this did
+  // not make, it is somebody else's.
+  return s.do !== "change" || !remade.has(s.copyId ?? "");
+}
+
 // Exactly what a preview showed: a plan with another digest does something
-// else, and needs another yes.
-export function planDigest(plan: Pick<Plan, "steps" | "risks">): string {
-  return createHash("sha256").update(canonical([plan.steps, plan.risks])).digest("hex").slice(0, 24);
+// else, and needs another yes. How many members have a role is left out, and
+// looked at apart from it (sameShown).
+export function planDigest(plan: Pick<Plan, "steps" | "gist">): string {
+  const steps = plan.steps.map((s) => (s.do === "remove" && s.part === "roles" ? { ...s, notes: undefined } : s));
+  return createHash("sha256").update(canonical([steps, plan.gist])).digest("hex").slice(0, 24);
+}
+
+export interface Shown {
+  digest: string;
+  counts: Record<string, number>;
+}
+export const shownOf = (plan: Plan): Shown => ({ digest: planDigest(plan), counts: plan.counts });
+
+// The same plan, and no role about to get powers has more members than was
+// said. Discord does not always give the numbers; one that is missing now
+// changes nothing.
+export function sameShown(then: unknown, now: Shown): boolean {
+  const before = then as Shown | undefined;
+  return before?.digest === now.digest && Object.entries(now.counts).every(([role, n]) => (before.counts[role] ?? Infinity) >= n);
 }
