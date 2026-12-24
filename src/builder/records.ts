@@ -1,4 +1,5 @@
 import { plainText, quoted } from "../discord/names.js";
+import { compareRolesLowToHigh } from "../discord/preflight.js";
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -145,6 +146,10 @@ export type RecordEntry =
       // Who had it, up to a cap; null when that could not be read.
       members: string[] | null;
       memberCount: number | null;
+      // The roles below it, low to high: its place in the order. A position
+      // number does not say it, since roles can share one and Discord counts
+      // them anew. Records made before this was kept have none.
+      below?: string[];
       // Its overwrites on channels this build did not delete.
       overwrites: Array<{ channel_id: string; allow: string; deny: string }>;
       notes?: string[];
@@ -315,6 +320,12 @@ export function saveAlias(guildId: string, oldId: string, newId: string): void {
 
 export function writeRecord(record: BuildRecord): void {
   writeFileSync(fileFor(record.guildId, record.buildId), JSON.stringify(record, null, 2) + "\n");
+}
+
+// The roles below one, low to high, for its record when it is deleted.
+export function rolesBelow(roles: ReadonlyArray<{ id: string; position: number }>, roleId: string, guildId: string): string[] {
+  const order = roles.filter((r) => r.id !== guildId).sort(compareRolesLowToHigh).map((r) => r.id);
+  return order.slice(0, Math.max(0, order.indexOf(roleId)));
 }
 
 // A recorded channel's Discord type, where the record has it.

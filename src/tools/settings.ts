@@ -15,7 +15,8 @@ import { gateDestructive } from "../safety.js";
 import { plainText, quoted } from "../discord/names.js";
 import { channelLabel, grantLines, grantPhrase, grantsForGivingRoles, grantsKey, hasGrants, joinWords } from "../discord/grants.js";
 import { CONFIRM_STEPS, loadScene } from "./grantGate.js";
-import { changeData, recordChange, undoNote } from "./changes.js";
+import { changeData, documentEntry, recordChange, undoNote } from "./changes.js";
+import { onboardingOf, screeningOf, welcomeOf, widgetOf } from "../backup/read.js";
 import { ok, fail } from "../envelope.js";
 import { settingSource } from "../settings.js";
 import { IMAGE_TYPES, loadAsset, savedImageBefore, toDataUri } from "../discord/images.js";
@@ -724,10 +725,13 @@ export function registerSettingsTools(
         },
         reason: "Updated via discord-mcp",
       })) as { enabled: boolean; channel_id: string | null };
+      const entry = documentEntry("widget", guildId, widgetOf({ ...now }), widgetOf({ ...now, ...widget }));
+      const recorded = await recordChange(rest, guildId, "update_server_widget", entry ? [entry] : []);
 
       return ok(
-        `Widget is now ${widget.enabled ? "enabled" : "disabled"}.`,
-        widget
+        `Widget is now ${widget.enabled ? "enabled" : "disabled"}.` + undoNote(recorded),
+        { ...widget, ...changeData(recorded) },
+        recorded.warning ? [recorded.warning] : []
       );
     })
   );
@@ -835,11 +839,14 @@ export function registerSettingsTools(
       if (description !== undefined) body.description = description;
       if (enabled !== undefined) body.enabled = enabled;
       const saved = (await rest.patch(screeningPath(guildId), { body, reason: "Rules screening set via discord-mcp" })) as ScreeningForm;
-      const isOn = ((await rest.get(Routes.guild(guildId))) as APIGuild).features.includes(SCREENING_GATE as GuildFeature);
+      const featuresNow = ((await rest.get(Routes.guild(guildId))) as APIGuild).features;
+      const isOn = featuresNow.includes(SCREENING_GATE as GuildFeature);
+      const entry = documentEntry("rules_screening", guildId, screeningOf({ ...form }, server.features), screeningOf({ ...form, ...saved }, featuresNow));
+      const recorded = await recordChange(rest, guildId, "update_rules_screening", entry ? [entry] : []);
       return ok(
-        `Rules screening set: ${changes.join(", ")}. It is ${isOn ? "on" : "off"}.` +
-          " update_rules_screening with the earlier values in before puts it back.",
-        { enabled: isOn, description: saved.description ?? "", rules: screeningRules(saved), changed: changes, before }
+        `Rules screening set: ${changes.join(", ")}. It is ${isOn ? "on" : "off"}.` + undoNote(recorded),
+        { enabled: isOn, description: saved.description ?? "", rules: screeningRules(saved), changed: changes, before, ...changeData(recorded) },
+        recorded.warning ? [recorded.warning] : []
       );
     })
   );
@@ -910,8 +917,7 @@ export function registerSettingsTools(
         "five channel cards, each a text, announcement or forum channel with " +
         "a short line and an optional emoji. Passing channels replaces the " +
         "cards; a card for a channel that already had one keeps its emoji " +
-        "unless a new one is given. The result holds the screen as it was " +
-        "before, to put it back with another call.",
+        "unless a new one is given. undo_change puts the earlier screen back.",
       inputSchema: {
         guild: guildParam,
         enabled: z.boolean().optional().describe("Whether new members see the welcome screen."),
@@ -938,6 +944,9 @@ export function registerSettingsTools(
         return fail("Pass at least one field to change.");
       }
 
+      // Whether it shows is one of the server's features, not part of it.
+      const featuresOf = () => rest.get(Routes.guild(guildId)).then((g) => (g as APIGuild).features ?? [], () => undefined);
+      const featuresBefore = await featuresOf();
       let before: APIGuildWelcomeScreen;
       try {
         before = (await rest.get(Routes.guildWelcomeScreen(guildId))) as APIGuildWelcomeScreen;
@@ -998,10 +1007,22 @@ export function registerSettingsTools(
         if (problem) return problem;
         throw err;
       }
+      const after = {
+        description: description ?? before.description,
+        welcome_channels: welcomeChannels ?? before.welcome_channels,
+      };
+      const featuresAfter = enabled === undefined ? featuresBefore : await featuresOf();
+      const entry =
+        featuresBefore && featuresAfter
+          ? documentEntry("welcome_screen", guildId, welcomeOf({ ...before }, featuresBefore), welcomeOf(after, featuresAfter))
+          : null;
+      const recorded = await recordChange(rest, guildId, "update_welcome_screen", entry ? [entry] : []);
+      if (recorded.warning) warnings.push(recorded.warning);
       return ok(
-        "Updated the welcome screen.",
+        "Updated the welcome screen." + undoNote(recorded),
         {
           updated: true,
+          ...changeData(recorded),
           before: {
             description: before.description ?? null,
             channels: before.welcome_channels.map((c) => ({
@@ -1340,10 +1361,18 @@ export function registerSettingsTools(
         },
         reason: "Onboarding updated via discord-mcp",
       })) as { enabled: boolean; prompts: Array<{ title: string; in_onboarding?: boolean }> };
+      const entry = documentEntry(
+        "onboarding",
+        guildId,
+        onboardingOf(current as Record<string, unknown>),
+        onboardingOf({ ...current, ...onboarding } as Record<string, unknown>)
+      );
+      const recorded = await recordChange(rest, guildId, "update_onboarding", entry ? [entry] : []);
 
       return ok(
         `Onboarding is now ${onboarding.enabled ? "enabled" : "disabled"} ` +
           `with ${onboarding.prompts.length} prompt(s).` +
+          undoNote(recorded) +
           (laterOnes.length > 0
             ? ` Discord asks at most ${MAX_JOIN_QUESTIONS} questions while a member joins, so ${joinWords(laterOnes.map((t) => quoted(t)))} ` +
               `${laterOnes.length === 1 ? "shows" : "show"} under Channels & Roles instead.`
@@ -1355,7 +1384,9 @@ export function registerSettingsTools(
           ...(onboarding.prompts.some((p) => p.in_onboarding === false)
             ? { under_channels_and_roles: onboarding.prompts.filter((p) => p.in_onboarding === false).map((p) => p.title) }
             : {}),
-        }
+          ...changeData(recorded),
+        },
+        recorded.warning ? [recorded.warning] : []
       );
     })
   );

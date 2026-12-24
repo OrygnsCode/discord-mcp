@@ -49,7 +49,7 @@ import { gateBitsFor, patchOverwrites } from "../builder/overwrites.js";
 import { channelLabel, grantLines, grantPhrase, grantsForRoleChange, grantsKey, hasGrants, joinWords, noGrants, type Scene } from "../discord/grants.js";
 import { CONFIRM_STEPS, POWER_EXAMPLES, hiddenNote, holdersPhrase, loadScene, roleMemberCount } from "./grantGate.js";
 import { roleHolders } from "../builder/executor.js";
-import type { RecordEntry } from "../builder/records.js";
+import { rolesBelow, type RecordEntry } from "../builder/records.js";
 import { channelNow, changeData, keepChannel, recordChange, undoNote } from "./changes.js";
 import { channelSettingsBody, channelSettingsContext, channelSettingsFields, hasChannelSettings } from "./channelSettings.js";
 import { hasRoleAppearance, roleAppearanceBody, roleAppearanceFields } from "./roleAppearance.js";
@@ -967,9 +967,8 @@ export function registerManageTools(
 
       // A full copy first, for undo_change to recreate it from: its
       // settings, who has it, and its permission settings in channels.
-      const roleSnapshot =
-        ((await rest.get(Routes.guildRoles(guildId))) as Array<Record<string, unknown>>).find((r) => r.id === target.id) ??
-        (target as unknown as Record<string, unknown>);
+      const allRoles = (await rest.get(Routes.guildRoles(guildId))) as Array<Record<string, unknown>>;
+      const roleSnapshot = allRoles.find((r) => r.id === target.id) ?? (target as unknown as Record<string, unknown>);
       let holders: { members: string[] | null; count: number | null; note?: string };
       try {
         const counts = (await rest.get(Routes.guildRoleMemberCounts(guildId))) as Record<string, number>;
@@ -996,6 +995,7 @@ export function registerManageTools(
           snapshot: roleSnapshot,
           members: holders.members,
           memberCount: holders.count,
+          below: rolesBelow(allRoles as unknown as Array<{ id: string; position: number }>, target.id, guildId),
           overwrites: roleOverwrites,
           notes: [
             ...(roleSnapshot.icon ? ["Its icon image cannot be brought back."] : []),

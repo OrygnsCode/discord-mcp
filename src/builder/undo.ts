@@ -339,17 +339,11 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
       if (e.kind === "role_order") {
         // Only the roles there were before, and are still: the ones this
         // change made are deleted by their own entries.
-        const full = before as string[];
         const there = (list: unknown) => (list as string[]).filter((id) => roleById.has(id));
         const was = new Set(there(before));
         now = [...live.roles].sort(compareRolesLowToHigh).map((r) => r.id).filter((id) => was.has(id));
         after = there(after).filter((id) => was.has(id));
         before = there(before);
-        // Roles this undo makes again need their places too.
-        if (full.some((id) => deletedRoleIds.has(id)) && canonical(after) === canonical(now)) {
-          restores.push({ type: "restore", entry: i, kind: e.kind, id: e.id, name: e.name, lines: [`Put ${what} back as it was.`], fields: { [field]: full }, puts: [], deletes: [] });
-          return;
-        }
       } else now = live.documents?.[e.kind];
       if (now === undefined) {
         restores.push({ type: "skip", entry: i, name: e.name, lines: [`${cap(what)} could not be read, so it stays as it is.`] });
@@ -389,8 +383,8 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
         // sets.
         if (e.kind === "server" && field === "features") {
           const [was, then, is] = [hasCommunity(before), hasCommunity(after), hasCommunity(now[field])];
-          if (was === is) continue;
-          if (then !== is) continue;
+          // Already back, or switched by somebody else since.
+          if (was === is || then !== is) continue;
           const features = (now[field] as string[]).filter((f) => f !== COMMUNITY);
           fields[field] = was ? [...features, COMMUNITY] : features;
           lines.push(`Community: ${is ? "on" : "off"} back to ${was ? "on" : "off"}.`);
@@ -797,10 +791,19 @@ export async function executeUndo(
         const notes: string[] = [];
         if (!resumed) {
           try {
-            await rest.patch(Routes.guildRoles(guildId), {
-              body: [{ id: created.id, position: Number(s.position ?? 1) }],
-              reason,
-            });
+            if (e.below) {
+              // Right above the ones it was above, those that are there.
+              const under = new Set(e.below.map(mapId));
+              const order = [...live.roles].filter((r) => r.id !== guildId && r.id !== created.id).sort(compareRolesLowToHigh).map((r) => r.id);
+              const at = order.reduce((last, id, i) => (under.has(id) ? i + 1 : last), 0);
+              const put = await applyRoleOrder(rest, guildId, live.roles, live.botRoles ?? [], [...order.slice(0, at), created.id, ...order.slice(at)], reason);
+              if (put?.roles) live.roles = put.roles;
+            } else {
+              await rest.patch(Routes.guildRoles(guildId), {
+                body: [{ id: created.id, position: Number(s.position ?? 1) }],
+                reason,
+              });
+            }
           } catch {
             notes.push("It could not be moved back to its old place in the role list (the bot's own role must sit above it).");
           }
@@ -946,7 +949,7 @@ export async function executeUndo(
         }
         finish(action.entry, "done", e.name, [`${resumed ? "Finished restoring" : "Recreated"} ${label(e.kind, e.name, entryChannelType(e))} (${created.id}).`, ...notes], created.id);
       } else if (action.type === "restore" && action.kind === "role_order") {
-        const put = await applyRoleOrder(rest, guildId, live.roles, live.botRoles ?? [], (action.fields.order as string[]).map(mapId), reason);
+        const put = await applyRoleOrder(rest, guildId, live.roles, live.botRoles ?? [], action.fields.order as string[], reason);
         if (put?.roles) live.roles = put.roles;
         finish(action.entry, "done", action.name, action.lines);
       } else if (action.type === "restore" && isDocument(action.kind)) {

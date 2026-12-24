@@ -14,7 +14,7 @@ import {
 } from "../discord/preflight.js";
 import { describeRateLimit } from "../discord/client.js";
 import type { Blueprint } from "./blueprint.js";
-import type { RecordEntry } from "./records.js";
+import { rolesBelow, type RecordEntry } from "./records.js";
 import type { PlanStep, PrivacyApply, SendApply, StepChange } from "./planner.js";
 import {
   gateBitsFor,
@@ -605,6 +605,7 @@ export async function executePlan(
             snapshot: role,
             members: holders.members,
             memberCount: holders.count,
+            below: rolesBelow(liveRoles, id, guildId),
             overwrites,
             notes: [
               ...(role.icon ? ["Its icon image cannot be brought back."] : []),

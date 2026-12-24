@@ -30,7 +30,8 @@ import {
 } from "../discord/guildData.js";
 import { highestRole } from "../discord/preflight.js";
 import { emojiOf, soundOf, stickerOf } from "../backup/read.js";
-import { DOCUMENTS, readAutomod, readDocument, type Documents } from "../backup/write.js";
+import { canonical } from "../backup/copy.js";
+import { DOCUMENTS, readAutomod, readDocument, type DocumentKind, type Documents } from "../backup/write.js";
 import { gatewayKeepsCacheFresh } from "../discord/gateway.js";
 import { gateDestructive } from "../safety.js";
 import { ok, fail } from "../envelope.js";
@@ -113,6 +114,14 @@ export function undoNote(recorded: { changeId?: string }): string {
 
 export function changeData(recorded: { changeId?: string }): { change_id?: string } {
   return recorded.changeId ? { change_id: recorded.changeId } : {};
+}
+
+// A setting that is one document (onboarding, the welcome screen, rules
+// screening, the widget) before and after a tool changed it, as the record
+// has it. Null when nothing changed.
+export function documentEntry<K extends DocumentKind>(kind: K, guildId: string, before: Documents[K], after: Documents[K]): RecordEntry | null {
+  if (canonical(before) === canonical(after)) return null;
+  return { op: "updated", kind, id: guildId, name: kind, fields: { document: { before, after } } };
 }
 
 // The overwrites of a channel before and after a permission edit, as an
@@ -256,9 +265,10 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
       title: "List changes",
       description:
         "Recent changes made through discord-mcp on a server, newest first: " +
-        "builds; channels and roles created, edited, or deleted; emoji, stickers, " +
-        "and sounds created or deleted; permission edits; roles given or taken; " +
-        "and server settings edits. The newest 50 per server are kept. Each says " +
+        "builds and restores; channels, roles, emoji, stickers, sounds, and " +
+        "AutoMod rules created, edited, or deleted; permission edits; roles given, " +
+        "taken, or put in another order; and changes to the server's settings, " +
+        "onboarding, welcome screen, rules screening, and widget. The newest 50 per server are kept. Each says " +
         "what it did and whether it has been undone. The change_id is what " +
         "undo_change takes.",
       inputSchema: {
@@ -288,12 +298,13 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
     {
       title: "Undo change",
       description:
-        "Undo changes made through discord-mcp, from their records: builds, any " +
-        "single create, edit, or delete of a channel or role, an emoji, sticker, " +
-        "or sound created or deleted (its file is saved first), permission edit, " +
-        "role given or taken, server settings edit. Use it when the user wants " +
-        "one of those changes reversed. Putting roles in another order is not " +
-        "recorded, and the newest 50 changes per server are kept. It deletes what " +
+        "Undo changes made through discord-mcp, from their records: builds and " +
+        "restores; any single create, edit, or delete of a channel, role, emoji, " +
+        "sticker, sound, or AutoMod rule; permission edits; roles given, taken, " +
+        "or put in another order; and changes to the server's settings, " +
+        "onboarding, welcome screen, rules screening, and widget. Use it when the " +
+        "user wants one of those changes reversed. The newest 50 changes per " +
+        "server are kept. It deletes what " +
         "a change created, puts back what it changed, and recreates what it " +
         "deleted. A setting goes back only if it still holds the value the change " +
         "set; anything changed since stays and is reported. Recreated items get " +

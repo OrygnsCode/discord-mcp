@@ -72,6 +72,15 @@ function soundDigest(s: APISoundboardSound) {
   };
 }
 
+// What a call changed, before and after, for its record: the fields it gave.
+function changedFields(given: Record<string, unknown>, before: Record<string, unknown>, after: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.keys(given)
+      .filter((f) => given[f] !== undefined)
+      .map((f) => [f, { before: before[f] ?? null, after: after[f] ?? null }])
+  );
+}
+
 async function resolveSticker(
   rest: REST,
   guildId: string,
@@ -258,7 +267,20 @@ export function registerExpressionTools(
         },
         reason: "Updated via discord-mcp",
       })) as APISticker;
-      return ok(`Updated the sticker ${quoted(updated.name)}.`, stickerDigest(updated));
+      const recorded = await recordChange(rest, guildId, "update_sticker", [
+        {
+          op: "updated",
+          kind: "sticker",
+          id: found.id,
+          name: updated.name,
+          fields: changedFields({ name, description, tags }, { name: found.name, description: found.description ?? "", tags: found.tags }, { name: updated.name, description: updated.description ?? "", tags: updated.tags }),
+        },
+      ]);
+      return ok(
+        `Updated the sticker ${quoted(updated.name)}.` + undoNote(recorded),
+        { ...stickerDigest(updated), ...changeData(recorded) },
+        recorded.warning ? [recorded.warning] : []
+      );
     })
   );
 
@@ -456,7 +478,20 @@ export function registerExpressionTools(
           reason: "Updated via discord-mcp",
         }
       )) as APISoundboardSound;
-      return ok(`Updated the sound ${quoted(updated.name)}.`, soundDigest(updated));
+      const recorded = await recordChange(rest, guildId, "update_soundboard_sound", [
+        {
+          op: "updated",
+          kind: "sound",
+          id: found.sound_id,
+          name: updated.name,
+          fields: changedFields({ name, volume }, { name: found.name, volume: found.volume }, { name: updated.name, volume: updated.volume }),
+        },
+      ]);
+      return ok(
+        `Updated the sound ${quoted(updated.name)}.` + undoNote(recorded),
+        { ...soundDigest(updated), ...changeData(recorded) },
+        recorded.warning ? [recorded.warning] : []
+      );
     })
   );
 

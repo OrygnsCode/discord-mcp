@@ -16,6 +16,9 @@ import { getRoles } from "../discord/guildData.js";
 import { gateDestructive } from "../safety.js";
 import { quoted } from "../discord/names.js";
 import { CONFIRM_STEPS } from "./grantGate.js";
+import { automodOf } from "../backup/read.js";
+import { AUTOMOD_FIELDS } from "../backup/plan.js";
+import { changeData, recordChange, undoNote } from "./changes.js";
 import { ok, fail } from "../envelope.js";
 import {
   enter,
@@ -82,6 +85,8 @@ function ruleDigest(rule: APIAutoModerationRule) {
     exempt_channels: rule.exempt_channels ?? [],
   };
 }
+
+const asRaw = (rule: APIAutoModerationRule) => rule as unknown as Record<string, unknown>;
 
 async function fetchRules(
   rest: REST,
@@ -334,12 +339,15 @@ export function registerAutomodTools(
         },
         reason: "Created via discord-mcp",
       })) as APIAutoModerationRule;
+      const recorded = await recordChange(rest, guildId, "create_automod_rule", [{ op: "created", kind: "automod", id: rule.id, name: rule.name }]);
 
       return ok(
         `AutoMod rule ${quoted(rule.name)} is live: ${trigger} trigger, ` +
           `${actions.join(" + ")} action(s). It runs on Discord's side ` +
-          "around the clock.",
-        ruleDigest(rule)
+          "around the clock." +
+          undoNote(recorded),
+        { ...ruleDigest(rule), ...changeData(recorded) },
+        recorded.warning ? [recorded.warning] : []
       );
     })
   );
@@ -427,8 +435,16 @@ export function registerAutomodTools(
           reason: "Updated via discord-mcp",
         }
       )) as APIAutoModerationRule;
+      const [was, is] = [automodOf(asRaw(found)), automodOf(asRaw(updated))];
+      const recorded = await recordChange(rest, guildId, "update_automod_rule", [
+        { op: "updated", kind: "automod", id: found.id, name: updated.name, fields: Object.fromEntries(AUTOMOD_FIELDS.map((f) => [f, { before: was[f], after: is[f] }])) },
+      ]);
 
-      return ok(`Updated the rule ${quoted(updated.name)}: ${changes.join(", ")}.`, ruleDigest(updated));
+      return ok(
+        `Updated the rule ${quoted(updated.name)}: ${changes.join(", ")}.` + undoNote(recorded),
+        { ...ruleDigest(updated), ...changeData(recorded) },
+        recorded.warning ? [recorded.warning] : []
+      );
     })
   );
 
@@ -472,10 +488,14 @@ export function registerAutomodTools(
       await rest.delete(Routes.guildAutoModerationRule(guildId, found.id), {
         reason: "Deleted via discord-mcp",
       });
-      return ok(`Deleted the AutoMod rule ${quoted(found.name)}.`, {
-        deleted: true,
-        id: found.id,
-      });
+      const recorded = await recordChange(rest, guildId, "delete_automod_rule", [
+        { op: "deleted", kind: "automod", id: found.id, name: found.name, snapshot: { ...automodOf(asRaw(found)) } },
+      ]);
+      return ok(
+        `Deleted the AutoMod rule ${quoted(found.name)}.` + undoNote(recorded),
+        { deleted: true, id: found.id, ...changeData(recorded) },
+        recorded.warning ? [recorded.warning] : []
+      );
     })
   );
 }

@@ -25,7 +25,9 @@ import {
   computeGuildPermissions,
   belowRole,
   highestRole,
+  type RoleLite,
 } from "../discord/preflight.js";
+import { movableRoles } from "../backup/write.js";
 import { resolveOne, noSingleMatch } from "../discord/resolve.js";
 import { describeRateLimit } from "../discord/client.js";
 import { gatewayKeepsCacheFresh, isGatewayBot } from "../discord/gateway.js";
@@ -609,11 +611,21 @@ export function registerStructureTools(
         if (gate) return gate;
       }
 
-      await rest.patch(Routes.guildRoles(guildId), {
+      const before = movableRoles(roles, guildId, botTop).map((r) => r.id);
+      const answer = (await rest.patch(Routes.guildRoles(guildId), {
         body,
         reason: "Reordered via discord-mcp",
-      });
+      })) as APIRole[] | undefined;
       invalidateRoles(guildId);
+      const after = Array.isArray(answer) ? [...answer].sort(compareRolesLowToHigh).map((r) => r.id).filter((id) => before.includes(id)) : before;
+      const recorded = await recordChange(
+        rest,
+        guildId,
+        "reorder_roles",
+        after.join() !== before.join()
+          ? [{ op: "updated", kind: "role_order", id: guildId, name: "roles", fields: { order: { before, after } } }]
+          : []
+      );
 
       // Said if Discord placed the roles differently than predicted and a
       // role with such powers passed one it was not shown passing.
@@ -630,7 +642,8 @@ export function registerStructureTools(
       } catch {
         // The check is a courtesy; the reorder itself went through.
       }
-      return ok(`Reordered ${moves.length} role(s).`, { moved: moves.length }, warnings);
+      if (recorded.warning) warnings.push(recorded.warning);
+      return ok(`Reordered ${moves.length} role(s).` + undoNote(recorded), { moved: moves.length, ...changeData(recorded) }, warnings);
     })
   );
 

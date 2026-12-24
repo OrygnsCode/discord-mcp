@@ -950,10 +950,12 @@ export function registerCommunityTools(
         body: { name },
         reason: "Renamed via discord-mcp",
       });
-      return ok(`Renamed the emoji to :${name}:.`, {
-        id: resolution.match.id,
-        name,
-      });
+      const recorded = await recordChange(rest, guildId, "update_emoji", [renamedEntry(resolution.match.id, resolution.match.name, name)]);
+      return ok(
+        `Renamed the emoji to :${name}:.` + undoNote(recorded),
+        { id: resolution.match.id, name, ...changeData(recorded) },
+        recorded.warning ? [recorded.warning] : []
+      );
     })
   );
 
@@ -1160,6 +1162,8 @@ async function deleteEmojiList(
 // emoji before anything is renamed; renames go in order and stop at the
 // first refusal, saying which were done. Names that would end up shared
 // are said, since the name alone then no longer picks one.
+const renamedEntry = (id: string, from: string, to: string): RecordEntry => ({ op: "updated", kind: "emoji", id, name: to, fields: { name: { before: from, after: to } } });
+
 async function renameSeveralEmoji(
   rest: REST,
   guildId: string,
@@ -1185,19 +1189,23 @@ async function renameSeveralEmoji(
   requirePermissions(perms, [[P.ManageGuildExpressions, "Manage Expressions"]], "in this server");
 
   const done: string[] = [];
+  const record = () => recordChange(rest, guildId, "update_emoji", plan.slice(0, done.length).map((p) => renamedEntry(p.id, p.from, p.to)));
   for (const [i, p] of plan.entries()) {
     try {
       await rest.patch(Routes.guildEmoji(guildId, p.id), { body: { name: p.to }, reason: "Renamed via discord-mcp" });
       done.push(`:${p.from}: to :${p.to}:`);
     } catch (err) {
       const why = (describeRateLimit(err) ?? (err instanceof Error ? err.message : String(err))).replace(/\.?$/, ".");
+      const recorded = await record();
       return fail(
         `Renamed ${done.length} of ${plan.length} emoji, then Discord refused :${p.from}:: ${why} ` +
-          `Not renamed: ${plan.slice(i).map((x) => `:${x.from}:`).join(" ")}.`,
-        { renamed: done.length, not_renamed: plan.slice(i).map((x) => x.id) }
+          `Not renamed: ${plan.slice(i).map((x) => `:${x.from}:`).join(" ")}.` +
+          undoNote(recorded),
+        { renamed: done.length, not_renamed: plan.slice(i).map((x) => x.id), ...changeData(recorded) }
       );
     }
   }
+  const recorded = await record();
   // Names now held by more than one emoji, counting the ones not renamed.
   const after = new Map(emojis.filter((e) => e.id).map((e) => [e.id as string, e.name ?? ""]));
   for (const p of plan) after.set(p.id, p.to);
@@ -1205,8 +1213,8 @@ async function renameSeveralEmoji(
   for (const n of after.values()) count.set(n.toLowerCase(), (count.get(n.toLowerCase()) ?? 0) + 1);
   const shared = [...new Set(plan.map((p) => p.to).filter((n) => (count.get(n.toLowerCase()) ?? 0) > 1))];
   return ok(
-    `Renamed ${done.length} emoji: ${done.slice(0, 20).join(", ")}${done.length > 20 ? `, and ${done.length - 20} more` : ""}.`,
-    { renamed: done.length },
+    `Renamed ${done.length} emoji: ${done.slice(0, 20).join(", ")}${done.length > 20 ? `, and ${done.length - 20} more` : ""}.` + undoNote(recorded),
+    { renamed: done.length, ...changeData(recorded) },
     shared.length > 0
       ? [`More than one emoji is now named ${shared.map((n) => `:${n}:`).join(", ")}, so those names alone no longer pick one; use IDs.`]
       : []

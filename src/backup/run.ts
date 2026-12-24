@@ -1,7 +1,7 @@
 import { DiscordAPIError, RateLimitError, type REST } from "@discordjs/rest";
 import { Routes } from "discord-api-types/v10";
 import { holdCandidates, stuckFrom, stuckWarning, withSyncedHeld } from "../builder/categorySync.js";
-import type { ItemKind, RecordEntry } from "../builder/records.js";
+import { rolesBelow, type ItemKind, type RecordEntry } from "../builder/records.js";
 import { permissionWriteOrder } from "../builder/writeOrder.js";
 import { describeRateLimit, isDiscordServerError, isNetworkError, isTimeout, isTokenRejected } from "../discord/client.js";
 import { captureEmoji, captureSound, captureSticker, savedImageBefore } from "../discord/images.js";
@@ -631,6 +631,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
           snapshot: snapshot as unknown as Raw,
           members: members === null ? null : members.slice(0, 1000),
           memberCount: members?.length ?? null,
+          below: rolesBelow(roles, id, guildId),
           overwrites,
           ...(members === null ? { notes: ["Who had it could not be read, so undo cannot give it back to them."] } : {}),
         });
