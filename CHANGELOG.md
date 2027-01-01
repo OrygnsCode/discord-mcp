@@ -5,7 +5,7 @@ The format follows Keep a Changelog, and the project follows semantic
 versioning. Version 1.0.0 marked the public launch; releases since follow
 semver.
 
-## Unreleased
+## 2.6.0 (2027-01-01)
 
 ### Added
 

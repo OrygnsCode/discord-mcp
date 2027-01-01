@@ -1,6 +1,6 @@
 {
   "name": "@orygn/discord-mcp",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Discord server management MCP for AI agents: chat, moderation, admin, and full server building. Formerly Omnicord.",
   "type": "module",
   "license": "Apache-2.0",
@@ -71,8 +71,8 @@
   },
   "mcpName": "io.github.OrygnsCode/discord-mcp",
   "releaseHighlights": [
-    "Backups: your AI can save a whole server's setup and put it back, and shows every change first",
-    "Daily backups, once you turn them on for a server",
-    "Fixed: changing who can see a category could open a more private channel inside it"
+    "The confirmation box comes with its tick already set, so one press is a yes, and it stays good for an hour",
+    "Saying no in the confirmation box always stops the change",
+    "Build plans and archive_channel tell you when they hide a channel your onboarding uses"
   ]
 }

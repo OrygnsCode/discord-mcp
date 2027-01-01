@@ -101,7 +101,7 @@ In stdio mode the startup line on stderr also names the active groups, so you
 can confirm what a session loaded:
 
 ```
-discord-mcp v2.5.0 on stdio (toolsets: core, messaging, moderation)
+discord-mcp v2.6.0 on stdio (toolsets: core, messaging, moderation)
 ```
 
 ## Adding a tool
