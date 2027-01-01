@@ -12,7 +12,7 @@ import { resolveOne } from "../discord/resolve.js";
 import { gateDestructive } from "../safety.js";
 import { quoted } from "../discord/names.js";
 import { channelLabel, permissionsIn, serverPermissionsOf } from "../discord/grants.js";
-import { loadScene } from "./grantGate.js";
+import { loadScene, messagesAgreedTo } from "./grantGate.js";
 import { ok, fail } from "../envelope.js";
 import {
   enter,
@@ -379,6 +379,7 @@ export function registerThreadTools(
           `${found.message_count ?? 0} message(s) forever. Archiving it ` +
           "instead keeps the history.",
         previewDetails: threadDigest(found),
+        ...messagesAgreedTo(found),
       });
       if (gate) return gate;
 

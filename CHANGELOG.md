@@ -14,17 +14,31 @@ semver.
 - Pressing Enter in the wizard with no token pasted now says so, and how to
   paste on your system.
 
-### Fixed
-
-- On macOS and Linux, the wizard ignored the first Enter after the token.
-- A token pasted where the wizard asks for a bot's name is no longer taken as
-  the name.
-
 ### Changed
 
+- The confirmation box comes with its tick already set, so one press is a yes.
+- Boxes, and the previews behind them, stay good for an hour, so you can look
+  at several changes and answer them one after another.
+- A yes covers what you were shown. If that changed in the meantime, nothing
+  happens and you are asked again. A role for many members goes to the ones
+  the preview counted, even when more join.
+- An app that closes the box by itself twice in a row, as Codex does with full
+  access, is asked in the chat instead for the next hour.
+- The box says what will happen in a short sentence, like "Delete the text
+  channel #old-news. Every message in it is lost forever."
 - The usage stats also say on how many days of the last week it was used, how
   the token step of setup went, and how confirmations ended. Every value is
   listed in docs/privacy.md.
+
+### Fixed
+
+- Saying no in the confirmation box always stops the change. In some cases,
+  like a pause that ran out while the box was open, it could still be made.
+- When an app answers the confirmation box by itself, your AI is told that,
+  not that you said no.
+- On macOS and Linux, the wizard ignored the first Enter after the token.
+- A token pasted where the wizard asks for a bot's name is no longer taken as
+  the name.
 
 ## 2.5.0 (2026-12-24)
 

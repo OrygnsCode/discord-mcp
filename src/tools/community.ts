@@ -659,6 +659,7 @@ export function registerCommunityTools(
           `Would delete the webhook ${quoted(hook.name)} (${hook.id}). Integrations ` +
           "posting through it break immediately.",
         previewDetails: webhookDigest(hook),
+        state: { name: hook.name },
       });
       if (gate) return gate;
 
@@ -1019,6 +1020,7 @@ export function registerCommunityTools(
           `Would delete the emoji :${resolution.match.name}:. Messages ` +
           "that used it keep a broken reference.",
         previewDetails: { id: resolution.match.id, name: resolution.match.name },
+        state: { name: resolution.match.name },
       });
       if (gate) return gate;
 
@@ -1078,6 +1080,7 @@ async function deleteManyEmoji(
     dialogSummary: `Would delete ${list.length} emoji. Messages that used them keep a broken reference.`,
     dialogLines: shown,
     previewDetails: { emojis: list },
+    state: { names: shown },
   });
   if (gate) return gate;
 

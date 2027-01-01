@@ -53,6 +53,9 @@ function roleBelowBot(role: { id: string; position: number }, top: number | { id
 // that matches the category only now keeps what it has, and the preview
 // says so.
 
+// The line of an undo that says how many members lose a role.
+export const HAVE_IT_NOW = /^\d+ member\(s\) have it now and lose it\.$/;
+
 export interface UndoLive {
   channels: GuildChannelLite[];
   roles: RoleLite[];

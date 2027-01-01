@@ -146,8 +146,9 @@ export function registerStageTools(
       requirePermissions(perms, [[P.ManageChannels, "Manage Channels"]], `on ${quoted(ch.name)}`);
 
       let topic: string | undefined;
+      let stage: string | undefined;
       try {
-        topic = ((await rest.get(Routes.stageInstance(ch.id))) as APIStageInstance).topic;
+        ({ topic, id: stage } = (await rest.get(Routes.stageInstance(ch.id))) as APIStageInstance);
       } catch (err) {
         if ((err as { status?: number }).status === 404) {
           return fail(`There is no live stage on ${quoted(ch.name)}.`);
@@ -161,6 +162,8 @@ export function registerStageTools(
         confirmToken: confirm_token,
         previewSummary: `Would end the live stage ${quoted(topic, 120)} on ${quoted(ch.name)}, for everyone listening.`,
         previewDetails: { channel: { id: ch.id, name: ch.name }, topic },
+        // Another one may be live there by the time of the yes.
+        state: { stage },
       });
       if (gate) return gate;
 

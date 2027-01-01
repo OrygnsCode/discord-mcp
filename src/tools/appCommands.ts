@@ -309,6 +309,7 @@ export function registerAppCommandTools(server: McpServer, config: ServerConfig)
           `${guildId ? `in ${quoted(where)}` : "globally"}; it stops appearing for ` +
           "users. Registering it again restores it.",
         previewDetails: digest(found),
+        state: { name: found.name },
       });
       if (gate) return gate;
 

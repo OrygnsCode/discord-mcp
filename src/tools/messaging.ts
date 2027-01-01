@@ -321,7 +321,7 @@ export function registerMessagingTools(
           })),
           ...(recheck ? { left_alone: leftAloneData(recheck) } : {}),
         },
-        keep: previewed ? undefined : { ids: planned.map((m) => m.id), newest: newest ?? planned[0].id },
+        keep: { ids: planned.map((m) => m.id), newest: previewed?.newest ?? newest ?? planned[0].id },
       });
       if (outcome.answer) return outcome.answer;
 

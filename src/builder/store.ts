@@ -39,6 +39,10 @@ export interface StagedPlan {
   stepsHash: string;
   warnings: string[];
   createdAt: number;
+  // Kept past its usual time, while the person's yes to it is waited for.
+  keepUntil?: number;
+  // The AI was told that a dialog asks the user when it runs the plan.
+  dialogAsks?: boolean;
 }
 
 function storeDir(): string {
@@ -94,13 +98,52 @@ export function changedItems(before: PlanStep[], now: PlanStep[]): string[] {
   return [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k)?.hash !== b.get(k)?.hash).map((k) => (b.get(k) ?? a.get(k))!.name);
 }
 
+// The date a staged plan is kept until, for one that waits for a yes.
+function keptUntil(path: string): number {
+  if (path.endsWith(".used.json")) return 0;
+  try {
+    return Number((JSON.parse(readFileSync(path, "utf8")) as { keepUntil?: unknown }).keepUntil) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+// Keeps a staged plan for longer: the person was asked about it, and may take
+// an hour to answer (src/safety.ts).
+export function keepPlan(planId: string, until: number): void {
+  changePlan(planId, (plan) => ((plan.keepUntil ?? 0) >= until ? undefined : { ...plan, keepUntil: until }));
+}
+
+// No dialog will ask about this plan after all: the AI has been told to ask in
+// the chat.
+export function askInChat(planId: string): void {
+  changePlan(planId, (plan) => ({ ...plan, dialogAsks: false }));
+}
+
+function changePlan(planId: string, change: (plan: StagedPlan) => StagedPlan | undefined): void {
+  if (!isValidPlanId(planId)) return;
+  try {
+    const file = fileFor(planId);
+    const next = change(JSON.parse(readFileSync(file, "utf8")) as StagedPlan);
+    if (!next) return;
+    // Only into the file that is there: another copy of this server may have
+    // just taken the plan to run it, and it must not come back. Padded, since
+    // writing into a file leaves what the old text had beyond the new.
+    const text = JSON.stringify(next, null, 2);
+    writeFileSync(file, text.padEnd(statSync(file).size - 1) + "\n", { flag: "r+" });
+  } catch {
+    // Used or gone meanwhile: nothing to change.
+  }
+}
+
 function sweep(now: number): void {
   const dir = storeDir();
   if (!existsSync(dir)) return;
   for (const file of readdirSync(dir)) {
     if (!/^[a-f0-9]{16}(\.used)?\.json$/.test(file)) continue;
     try {
-      if (now - statSync(join(dir, file)).mtimeMs > PLAN_TTL_MS) unlinkSync(join(dir, file));
+      const path = join(dir, file);
+      if (now - statSync(path).mtimeMs > PLAN_TTL_MS && keptUntil(path) < now) unlinkSync(path);
     } catch {
       // Another copy swept it first.
     }
@@ -152,7 +195,7 @@ export function getPlan(planId: string): PlanLookup {
   }
   try {
     const plan = JSON.parse(readFileSync(file, "utf8")) as StagedPlan;
-    if (now - plan.createdAt > PLAN_TTL_MS) return { status: "missing" };
+    if (now > Math.max(plan.createdAt + PLAN_TTL_MS, plan.keepUntil ?? 0)) return { status: "missing" };
     return { status: "ok", plan };
   } catch {
     return { status: "missing" };

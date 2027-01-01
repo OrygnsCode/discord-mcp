@@ -3,7 +3,7 @@ import { runInRequest } from "./requestContext.js";
 import { answeringUnknown, strictParams } from "./unknownArguments.js";
 import { TOOLSETS } from "./toolsets.js";
 import { serverInstructions } from "./instructions.js";
-import { safeModeEnabled } from "./safety.js";
+import { DIALOG_TTL_MS, safeModeEnabled } from "./safety.js";
 import { VERSION, type ServerConfig } from "./config.js";
 import { SERVER_INFO } from "./identity.js";
 import { registerDiagnostics } from "./tools/diagnostics.js";
@@ -67,7 +67,7 @@ function applyToolsets(server: McpServer, allowed: ReadonlySet<string>): McpServ
   const inRequest =
     (callback: (...a: unknown[]) => unknown, changes: boolean) =>
     (...a: unknown[]) =>
-      runInRequest({ ctx: a[a.length - 1] as ServerContext, clientCapabilities, changes }, () => callback(...a));
+      runInRequest({ ctx: a[a.length - 1] as ServerContext, clientCapabilities, connection: server.server, changes }, () => callback(...a));
 
   // Each call is counted for the usage stats under the tool's name, with
   // the class of error when it failed (see usageStats.ts). Nothing from
@@ -326,6 +326,9 @@ export function buildServer(config: ServerConfig): McpServer {
         strictParams: strictParams(),
         readOnly: config.readOnly === true,
       }),
+      // On 2025-era connections the SDK waits for the dialog itself, ten
+      // minutes unless told otherwise.
+      inputRequired: { roundTimeoutMs: DIALOG_TTL_MS },
     }
   );
   // With no DISCORD_MCP_TOOLS set and read-only mode off the selection holds

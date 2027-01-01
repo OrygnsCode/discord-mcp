@@ -2792,7 +2792,8 @@ try {
           shown.push(m.params.message);
           console.log(`  (dialog shown) ${m.params.message.replace(/\n/g, " | ")}`);
           const answer = answers.shift() ?? { action: "cancel" };
-          dlg.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: answer }) + "\n");
+          // A person takes a moment; a no that comes at once counts as the app's.
+          setTimeout(() => dlg.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: answer }) + "\n"), 2200);
         } else if (m.id !== undefined && dPending.has(m.id)) {
           dPending.get(m.id)(m);
           dPending.delete(m.id);
@@ -2837,7 +2838,7 @@ try {
       answers.push({ action: "decline" });
       const no = await dCall("delete_channel", { channel: ids["omnitest-dlg-a"], confirm_token: p1.data?.confirm_token });
       expect(no.data?.confirmation === "declined" && (await exists(ids["omnitest-dlg-a"])), "dialog: declining keeps the channel");
-      expect(/^Server: [^\n]+\.\nWould delete the text channel #omnitest-dlg-a /.test(shown.at(-1) ?? ""), "dialog: the dialog names the server, then the channel");
+      expect(/^Server: [^\n]+\.\nDelete the text channel #omnitest-dlg-a\. /.test(shown.at(-1) ?? ""), "dialog: the dialog names the server, then the channel");
       const reuse = await callToolRaw("delete_channel", { channel: ids["omnitest-dlg-a"], confirm_token: p1.data?.confirm_token });
       expect(reuse.isError && (await exists(ids["omnitest-dlg-a"])), "dialog: a declined token cannot be spent elsewhere");
 
@@ -2883,7 +2884,7 @@ try {
       const gNo = await dCall("update_role", { role: "omnitest-dlg-role", permissions: ["ban_members"], confirm_token: g1.data?.confirm_token });
       expect(gNo.data?.confirmation === "declined" && ((await roleBits()) & BAN) === 0n, "dialog: declining leaves the role without the power");
       expect(
-        (shown.at(-1) ?? "").includes('\nWould change the permissions of the role "omnitest-dlg-role" so that people with it can ban members.') &&
+        (shown.at(-1) ?? "").includes('\nChange the permissions of the role "omnitest-dlg-role" so that people with it can ban members.') &&
           (shown.at(-1) ?? "").includes("\nServer-wide: ban members."),
         "dialog: the dialog names the role and the power"
       );

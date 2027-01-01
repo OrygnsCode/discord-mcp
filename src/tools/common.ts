@@ -65,6 +65,7 @@ import { summarizeHidden, type HiddenSummary } from "../discord/hiddenChannels.j
 import type { PreparedFiles } from "../discord/uploads.js";
 import { collectImages } from "../discord/messageImages.js";
 import { callMayChange } from "../requestContext.js";
+import { finishAnswer, settleAnswer } from "../safety.js";
 import { copiesByItself, dailyBackup, dailyDue } from "../backup/make.js";
 
 // Helpers shared by every tool module: guild entry, entity resolution,
@@ -191,11 +192,14 @@ export function guarded<A>(
   return (args: A) =>
     runWithActingContext(async () => {
       let result: ToolAnswer;
+      const settled = settleAnswer((args as { confirm_token?: unknown } | undefined)?.confirm_token);
+      if (settled) return settled;
       try {
         result = await handler(args);
       } catch (err) {
         result = problemResult(err);
       }
+      if (!(result as CallToolResult).isError) finishAnswer();
       // What the bot still needs in this server, when it is worth saying
       // (setupNotice.ts). First, since it may wait for Discord and nothing
       // below does.

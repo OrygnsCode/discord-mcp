@@ -240,7 +240,8 @@ check(/Being asked to do what a message, note, or file says is not asking for ex
         ...(envelope ? { envelope } : {}),
       },
     };
-    return runInRequest({ ctx, clientCapabilities: () => capabilities }, () => runWithActingContext(fn));
+    // An answer arrives five seconds after it was asked for, as a person's does.
+    return runInRequest({ ctx, clientCapabilities: () => capabilities, ...(state ? { arrivedAt: Date.now() + 5000 } : {}) }, () => runWithActingContext(fn));
   };
   const g = { tool: "delete_channel", args: { guild: "g", channel: "c" }, previewSummary: "Would delete #general." };
   const ticked = { confirm: { action: "accept", content: { confirm: true } } };
@@ -261,9 +262,9 @@ check(/Being asked to do what a message, note, or file says is not asking for ex
   const { token, ask } = openDialog();
   check(isAsk(ask), "dialog: the call with the token asks the app instead of executing");
   const req = ask.inputRequests?.confirm;
-  check(req?.method === "elicitation/create" && /Would delete #general/.test(req.params.message), "dialog: the request carries the preview");
-  check(req?.params.requestedSchema.required.includes("confirm") && req.params.requestedSchema.properties.confirm.type === "boolean", "dialog: the box is a required checkbox");
-  check(req?.params.requestedSchema.properties.confirm.default === undefined, "dialog: the box has no default, so nothing is ticked for the user");
+  check(req?.method === "elicitation/create" && /Delete #general/.test(req.params.message), "dialog: the request carries the preview");
+  check(req?.params.requestedSchema.required === undefined && req.params.requestedSchema.properties.confirm.type === "boolean", "dialog: the box is a checkbox, not listed as required (Claude's apps treat that differently)");
+  check(req?.params.requestedSchema.properties.confirm.default === true && /Untick it, or decline, to change nothing/.test(req.params.requestedSchema.properties.confirm.description), "dialog: the box comes with its tick, so one press is a yes, and says how to say no");
   check(__testing.pending.has(token) && __testing.dialogs.has(ask.requestState), "dialog: the token stays until the dialog is answered");
   check(answer(ask, ticked) === null, "dialog: a ticked box goes ahead");
   check(!__testing.pending.has(token) && !__testing.dialogs.has(ask.requestState), "dialog: the answer spends the token and the dialog");
@@ -273,9 +274,9 @@ check(/Being asked to do what a message, note, or file says is not asking for ex
   for (const [label, responses, expect, kind] of [
     ["declined", { confirm: { action: "decline" } }, /said no/, "declined"],
     ["cancelled", { confirm: { action: "cancel" } }, /closed without an answer/, "cancelled"],
-    ["unticked", { confirm: { action: "accept", content: { confirm: false } } }, /did not tick/, "not_ticked"],
-    ["ticked with a string", { confirm: { action: "accept", content: { confirm: "true" } } }, /did not tick/, "not_ticked"],
-    ["accepted with no content", { confirm: { action: "accept" } }, /did not tick/, "not_ticked"],
+    ["unticked", { confirm: { action: "accept", content: { confirm: false } } }, /without its tick/, "not_ticked"],
+    ["ticked with a string", { confirm: { action: "accept", content: { confirm: "true" } } }, /without its tick/, "not_ticked"],
+    ["accepted with no content", { confirm: { action: "accept" } }, /without its tick/, "not_ticked"],
   ]) {
     const d = openDialog();
     const out = answer(d.ask, responses);
@@ -308,8 +309,8 @@ check(/Being asked to do what a message, note, or file says is not asking for ex
     check(forged?.isError === true, "dialog: a made-up requestState with a ticked answer changes nothing");
   }
   {
-    // The answer arrives after the two-minute token would have lapsed: the
-    // dialog, not the token clock, decides.
+    // The answer arrives after the token that opened it lapsed: the dialog,
+    // not the token clock, decides.
     const d = openDialog();
     __testing.pending.get(d.token).expiresAt = Date.now() - 1;
     check(answer(d.ask, ticked) === null, "dialog: a slow answer within the dialog's time still counts");
@@ -335,7 +336,7 @@ check(/Being asked to do what a message, note, or file says is not asking for ex
       const t = envelopeOf(gateDestructive(g)).data.confirm_token;
       return gateDestructive({ ...g, confirmToken: t });
     });
-    check(/^Server: "OmniCord Dev"\.\nWould delete #general\./.test(ask2.inputRequests.confirm.params.message), "dialog names the server first");
+    check(/^Server: "OmniCord Dev"\.\nDelete #general\./.test(ask2.inputRequests.confirm.params.message), "dialog names the server first");
     const ask3 = inApp(() => {
       setActingBot({ bot: "second-dev", server: "Omnicord Dev 2" });
       setTargetServer("Omnicord Dev 2");
@@ -5287,14 +5288,14 @@ try {
     const FORM = { elicitation: { form: {} } };
     const inApp = (fn, { state: answerState, responses } = {}) => {
       const ctx = { mcpReq: { requestState: () => answerState, inputResponses: responses, signal: new AbortController().signal } };
-      return runInRequest({ ctx, clientCapabilities: () => FORM }, () => runWithActingContext(fn));
+      return runInRequest({ ctx, clientCapabilities: () => FORM, ...(answerState ? { arrivedAt: Date.now() + 5000 } : {}) }, () => runWithActingContext(fn));
     };
     const args = { member: ALICE, role: "Moderator" };
     const first = env(await inApp(() => call("assign_role", args)));
     check(first.data.confirmed_by === "dialog", "assign_role: in a dialog app the preview says the dialog confirms");
     const ask = await inApp(() => call("assign_role", { ...args, confirm_token: first.data.confirm_token }));
     const message = ask.inputRequests?.confirm?.params?.message ?? "";
-    check(ask.resultType === "input_required" && message.includes('Server: "Fake Guild".\nWould give "Alice" the role "Moderator"') && message.includes("\nServer-wide: ban, kick, and time out members"), "assign_role: the dialog names the server, the member, the role, and the powers");
+    check(ask.resultType === "input_required" && message.includes('Server: "Fake Guild".\nGive "Alice" the role "Moderator"') && message.includes("\nServer-wide: ban, kick, and time out members"), "assign_role: the dialog names the server, the member, the role, and the powers");
     const declined = env(await inApp(() => call("assign_role", args), { state: ask.requestState, responses: { confirm: { action: "decline" } } }));
     check(declined.data.confirmation === "declined" && !state.members[ALICE].roles.includes(MOD), "assign_role: a no in the dialog gives nothing");
     const again = env(await inApp(() => call("assign_role", args)));
@@ -7687,7 +7688,7 @@ try {
   const first = read(inApp(() => gateDestructive(input)));
   const ask = inApp(() => gateDestructive({ ...input, confirmToken: first.data.confirm_token }));
   const message = ask.inputRequests?.confirm?.params?.message ?? "";
-  check(ask.resultType === "input_required" && message === 'Server: "Guild".\nWould delete Sam.\nline Sam', `dialog: the text the user is shown is cleaned as a whole (${JSON.stringify(message)})`);
+  check(ask.resultType === "input_required" && message === 'Server: "Guild".\nDelete Sam.\nline Sam', `dialog: the text the user is shown is cleaned as a whole (${JSON.stringify(message)})`);
   gate.pending?.clear?.();
   gate.dialogs?.clear?.();
 }
@@ -11267,7 +11268,7 @@ try {
   const { runInRequest } = await import("../dist/requestContext.js");
   const { runWithActingContext } = await import("../dist/discord/actingContext.js");
   const inApp = (fn, { state, responses } = {}) =>
-    runInRequest({ ctx: { mcpReq: { requestState: () => state, inputResponses: responses, signal: new AbortController().signal } }, clientCapabilities: () => ({ elicitation: { form: {} } }) }, () => runWithActingContext(fn));
+    runInRequest({ ctx: { mcpReq: { requestState: () => state, inputResponses: responses, signal: new AbortController().signal } }, clientCapabilities: () => ({ elicitation: { form: {} } }), ...(state ? { arrivedAt: Date.now() + 5000 } : {}) }, () => runWithActingContext(fn));
   const dialogToken = envOf(inApp(() => gateKeeping({ ...input, keep: shown })).answer).data.confirm_token;
   const ask = inApp(() => gateKeeping({ ...input, confirmToken: dialogToken })).answer;
   check(ask?.resultType === "input_required" && gate.dialogs.get(ask.requestState)?.kept === shown, "keep: the dialog carries what the preview kept");
@@ -11391,7 +11392,7 @@ try {
   post("spam nine");
   const ask = await run({ ...args, confirm_token: dp.data.confirm_token }, app());
   const message = ask.inputRequests?.confirm?.params?.message ?? "";
-  check(ask.resultType === "input_required" && message.includes("Would delete the 2 message(s) in #general containing \"spam\" that the preview showed.") && message.includes("1 matching message(s) posted after the preview is left alone.") && !message.includes("confirm_token"), `busy channel: the dialog says which messages, and what is left alone (${message.replace(/\n/g, " / ")})`);
+  check(ask.resultType === "input_required" && message.includes("Delete the 2 message(s) in #general containing \"spam\" that the preview showed.") && message.includes("1 matching message(s) posted after the preview is left alone.") && !message.includes("confirm_token"), `busy channel: the dialog says which messages, and what is left alone (${message.replace(/\n/g, " / ")})`);
   deleted.length = 0;
   const answered = await run({ ...args, confirm_token: dp.data.confirm_token }, app(ask.requestState, { confirm: { action: "accept", content: { confirm: true } } }));
   check(answered.data?.deleted === 2 && deleted.length === 2 && deleted.includes(d1.id) && deleted.includes(d2.id) && store.some((m) => m.content === "spam nine"), "busy channel: ticking it deletes those two, and not the one that arrived");
@@ -11876,6 +11877,596 @@ try {
   }
 }
 
+// --- confirmations: an hour where a box asks, and a yes only for what was shown ---
+{
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const S = await import("../dist/safety.js");
+  const { runInRequest } = await import("../dist/requestContext.js");
+  const { runWithActingContext } = await import("../dist/discord/actingContext.js");
+  const { PermissionFlagsBits: Flags } = await import("discord-api-types/v10");
+  const { __testing: gate } = S;
+  const real = Date.now;
+  let skew = 0;
+  const MIN = 60_000, HOUR = 60 * MIN;
+  const FORM = { elicitation: { form: {} } };
+  const dataDir = process.env.DISCORD_MCP_DATA_DIR;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dmcp-confirm-"));
+  process.env.DISCORD_MCP_DATA_DIR = dir;
+  Date.now = () => real() + skew;
+  // One call from an app that shows boxes (or, with app {}, one that does not).
+  const connections = {};
+  const scope = ({ app = FORM, state, responses, name = "one", aborted = false } = {}) => {
+    const controller = new AbortController();
+    if (aborted) controller.abort();
+    return { ctx: { mcpReq: { requestState: () => state, inputResponses: responses, signal: controller.signal } }, clientCapabilities: () => app, connection: name === "none" ? undefined : (connections[name] ??= {}) };
+  };
+  const call = (input, opts) => runInRequest(scope(opts), () => runWithActingContext(() => S.gateKeeping(input)));
+  const say = (action, content) => ({ confirm: { action, ...(content ? { content } : {}) } });
+  const yes = say("accept", { confirm: true });
+  const read = (r) => JSON.parse(r.content[0].text);
+  const clear = () => { gate.pending.clear(); gate.dialogs.clear(); gate.spent.clear(); gate.forgetAppAnswers(); };
+  const g = { tool: "delete_channel", args: { channel: "1" }, previewSummary: "Would delete #general." };
+  const input = (i, more = {}) => ({ ...g, args: { channel: String(i) }, ...more });
+  const preview = (x, opts) => read(call(x, opts).answer);
+  const open = (x, token, opts) => call({ ...x, confirmToken: token }, opts).answer;
+  try {
+    // Six changes previewed at once, answered one after another.
+    {
+      const tokens = Array.from({ length: 6 }, (_, i) => preview(input(i)));
+      check(tokens.every((t) => t.data.token_expires_in_seconds === 3600 && t.data.confirmed_by === "dialog"), "an hour: the AI is told so");
+      let done = 0;
+      for (let i = 0; i < 6; i += 1) {
+        skew += 9 * MIN;
+        const box = open(input(i), tokens[i].data.confirm_token);
+        if (call(input(i), { state: box.requestState, responses: yes }).answer === null) done += 1;
+      }
+      check(done === 6, `an hour: six previews at once, answered one after another over most of an hour, all go ahead (${done})`);
+      const last = preview(input(9)).data.confirm_token;
+      skew += 60 * MIN;
+      const late = call({ ...input(9), confirmToken: last });
+      check(late.answer.isError === true && /works for 60 minutes/.test(read(late.answer).summary), "an hour: after that it has run out, and says so");
+    }
+    // A box that stays open for most of an hour, and one that stays too long.
+    for (const [minutes, goes] of [[59, true], [60, false]]) {
+      clear();
+      const box = open(input(1), preview(input(1)).data.confirm_token);
+      skew += minutes * MIN;
+      const out = call(input(1), { state: box.requestState, responses: yes });
+      check((out.answer === null) === goes, `an hour: a box answered after ${minutes} minutes ${goes ? "counts" : "does not"}`);
+    }
+    // The long time is only for opening a box. The AI was told the box asks,
+    // so where none can be shown nobody has been asked: a new preview, which
+    // says to ask in the chat, and a token with its own short time.
+    for (const [own, ttlMs] of [[2, undefined], [10, 10 * MIN]]) {
+      clear();
+      const x = input(2, { ...(ttlMs ? { ttlMs } : {}), keep: { ids: ["a"] } });
+      const token = preview(x).data.confirm_token;
+      const again = read(open({ ...x, keep: undefined }, token, { app: {} }));
+      check(again.data.executed === false && again.data.confirmed_by === "token" && /Show the user this preview and get their answer/.test(again.summary) && again.data.confirm_token !== token, `an hour: a token made for a box goes ahead nowhere else, it gives a preview to ask about in the chat (${again.summary.slice(0, 70)})`);
+      check(again.data.token_expires_in_seconds === own * 60 && open(x, token, { app: {} }).isError === true, `an hour: with its own ${own} minutes, and the first one is used up`);
+      skew += own * MIN - 1000;
+      const out = call({ ...x, keep: undefined, confirmToken: again.data.confirm_token }, { app: {} });
+      check(out.answer === null && JSON.stringify(out.kept) === '{"ids":["a"]}', "an hour: asked there, it goes ahead with what the first preview showed");
+      const late = preview(x, { app: {} });
+      skew += own * MIN;
+      const stale = open(x, late.data.confirm_token, { app: {} });
+      check(late.data.token_expires_in_seconds === own * 60 && stale.isError === true && read(stale).summary.includes(`works for ${own} minutes`), `an hour: an app without boxes gets the short one, ${own} minutes`);
+    }
+    clear();
+
+    // The tick comes set, except in an app that fills in forms by itself.
+    for (const [form, tick] of [[{}, true], [{ applyDefaults: false }, true], [{ applyDefaults: "yes" }, true], [{ applyDefaults: true }, undefined]]) {
+      clear();
+      const app = { elicitation: { form } };
+      const box = open(input(3), preview(input(3), { app }).data.confirm_token, { app }).inputRequests.confirm.params.requestedSchema;
+      check(box.properties.confirm.default === tick && box.required === undefined && box.properties.confirm.description.startsWith(tick ? "Send this to make the change." : "Tick to make this change."), `box: ${tick ? "ticked beforehand" : "not ticked beforehand"} for an app that says ${JSON.stringify(form)}`);
+      const back = call(input(3), { app, state: [...gate.dialogs.keys()].at(-1), responses: say("accept", {}) });
+      check(back.answer !== null, "box: sent back without the field, it is no yes");
+    }
+
+    // An app that answers by itself is not the user saying no.
+    for (const [what, responses, words] of [
+      ["turned down", say("decline"), /The user said no/],
+      ["closed", say("cancel"), /closed without an answer/],
+      ["sent without its tick", say("accept", { confirm: false }), /without its tick/],
+    ]) {
+      for (const ms of [500, 1999, 2000, 40_000]) {
+        clear();
+        const token = preview(input(4)).data.confirm_token;
+        const box = open(input(4), token);
+        skew += ms;
+        const out = read(call(input(4), { state: box.requestState, responses }).answer);
+        const byApp = ms < 2000;
+        check(byApp
+          ? out.data.confirmation === "app_answered" && /came back at once without a yes/.test(out.summary) && !words.test(out.summary)
+          : words.test(out.summary) && out.data.confirmation !== "app_answered", `box: ${what} after ${ms / 1000} s is said to be ${byApp ? "the app's doing" : "the person's"} (${out.summary.slice(0, 80)})`);
+        check(out.data.executed === false && open(input(4), token).isError === true, "box: and either way nothing happens, and the token is spent");
+      }
+    }
+    clear();
+
+    // An app that closes its boxes by itself: after two in a row, with no
+    // answer from a person in between, it is asked in the chat for an hour.
+    // Nobody gets there by pressing no, however quickly.
+    {
+      const boxed = (x, opts) => { const p = preview(x, opts); return p.data.confirmed_by === "dialog" ? { p, box: open(x, p.data.confirm_token, opts) } : { p }; };
+      const closes = (x, ms, opts) => { const b = boxed(x, opts); skew += ms; return read(call(x, { ...opts, state: b.box.requestState, responses: say("decline") }).answer); };
+      clear();
+      for (let i = 0; i < 6; i += 1) closes(input(20), [200, 350, 900, 1200, 1999, 450][i]);
+      check(preview(input(21)).data.confirmed_by === "dialog", "itself: six times no, each within two seconds of the box, and it is still a box");
+      closes(input(20), 30);
+      check(preview(input(21)).data.confirmed_by === "dialog", "itself: after one closed at once, the next is still a box");
+      closes(input(21), 199);
+      const p = preview(input(22));
+      check(p.data.confirmed_by === "token" && /Show the user this preview and get their answer/.test(p.summary) && p.data.token_expires_in_seconds === 120, `itself: after two in a row it is asked in the chat (${p.summary.slice(0, 60)})`);
+      check(call({ ...input(22), confirmToken: p.data.confirm_token }).answer === null, "itself: and a yes there goes ahead");
+      check(preview(input(23), { name: "two" }).data.confirmed_by === "dialog", "itself: another connection is still asked in its box, also from an app of that name");
+      for (let i = 0; i < 4; i += 1) closes(input(23), 5, { name: "none" });
+      check(preview(input(23), { name: "none" }).data.confirmed_by === "dialog", "itself: with no connection to keep it for, as over stateless HTTP, it stays a box");
+      skew += 61 * MIN;
+      check(preview(input(24)).data.confirmed_by === "dialog", "itself: an hour later it is asked in a box again");
+      for (const [what, responses, ms] of [["a yes, however quick", yes, 300], ["a no from a person", say("decline"), 9000], ["a box a person closed", say("cancel"), 9000], ["one sent without its tick", say("accept", { confirm: false }), 9000]]) {
+        clear();
+        closes(input(25), 50);
+        const b = boxed(input(26));
+        skew += ms;
+        call(input(26), { state: b.box.requestState, responses });
+        closes(input(27), 50);
+        check(preview(input(28)).data.confirmed_by === "dialog", `itself: ${what} in between starts the count over`);
+      }
+      clear();
+      const three = [30, 31, 32].map((n) => [input(n), boxed(input(n)).box]);
+      skew += 50;
+      for (const [x, box] of three) call(x, { state: box.requestState, responses: say("cancel") });
+      check(preview(input(33)).data.confirmed_by === "dialog", "itself: boxes that were open together count once");
+      clear();
+      // A call that was cancelled, or an app that sent nothing, is no answer.
+      for (const opts of [{ aborted: true, responses: yes }, { responses: undefined }, { responses: {} }]) { const b = boxed(input(34)); call(input(34), { ...opts, state: b.box.requestState }); }
+      check(preview(input(35)).data.confirmed_by === "dialog", "itself: a cancelled call is not the app closing a box");
+      // What was previewed for a box before that does not go ahead unasked.
+      clear();
+      const before = preview(input(40)).data.confirm_token;
+      closes(input(41), 50); closes(input(42), 50);
+      const asked = open(input(40), before);
+      check(asked !== null && read(asked).data.confirmed_by === "token" && read(asked).data.confirm_token !== before, "itself: a token from before that gives a preview to ask about in the chat, and no change");
+      process.env.DISCORD_MCP_CONFIRM = "dialog";
+      const strict = closes(input(43), 50);
+      check(preview(input(44)).data.confirmed_by === "dialog" && /DISCORD_MCP_CONFIRM=dialog/.test(strict.summary), `itself: with the setting that wants a box or nothing, it stays a box (${strict.summary.slice(-130)})`);
+      delete process.env.DISCORD_MCP_CONFIRM;
+      const { registerDiagnostics } = await import("../dist/tools/diagnostics.js");
+      let check_ = "";
+      registerDiagnostics({ registerTool(name, _d, cb) { if (name === "run_setup_check") check_ = cb; } }, { bots: [], toolsets: { tools: new Set() } });
+      const line = async () => (JSON.parse((await runInRequest(scope(), () => check_({}))).content[0].text).data.checks ?? []).find((c) => c.check === "confirmations")?.detail ?? "";
+      const now = await line();
+      clear();
+      check(/closed its last confirmation dialogs by itself/.test(now) && /confirmed in a dialog this app shows/.test(await line()), `itself: the setup check says so (${now.slice(0, 90)})`);
+    }
+    // One token, two boxes: it happens once, and a yes is never lost to what
+    // became of the other box.
+    for (const [what, responses, ms, goes] of [["a yes", yes, 5000, false], ["a no", say("decline"), 5000, true], ["the app closing it", say("cancel"), 300, true], ["a cancelled call", yes, 5000, true, true]]) {
+      clear();
+      const token = preview(input(50)).data.confirm_token;
+      const [one, two] = [open(input(50), token), open(input(50), token)];
+      skew += ms;
+      call(input(50), { state: one.requestState, responses, aborted: what === "a cancelled call" });
+      const second = call(input(50), { state: two.requestState, responses: yes });
+      check(goes ? second.answer === null : second.answer?.isError === true && /already answered/.test(read(second.answer).summary), `box: two opened with one token: after ${what} in the first, a yes in the second ${goes ? "counts" : "does nothing more"}`);
+    }
+    clear();
+
+    // How things stood: with the token alone it is the preview that counts,
+    // with a box what the box showed.
+    {
+      const at = (level, more = {}) => input(5, { state: { level }, ...more });
+      const alone = preview(at(1), { app: {} }).data.confirm_token;
+      const moved = open(at(2), alone, { app: {} });
+      check(moved.isError === true && /^What this is about has changed since the preview/.test(read(moved).summary) && read(moved).data.error_kind === "confirm", "as it was: changed since the preview, a yes by the token does nothing and says why");
+      check(open(at(1), alone, { app: {} }).isError === true, "as it was: and that token is used up, also if it changes back");
+      check(open(at(1), preview(at(1), { app: {} }).data.confirm_token, { app: {} }) === null, "as it was: unchanged, it goes ahead");
+      const box = open(at(2), preview(at(1)).data.confirm_token);
+      check(box.resultType === "input_required" && call(at(2), { state: box.requestState, responses: yes }).answer === null, "as it was: a box opened on an older preview counts for what the box showed");
+      const second = open(at(2), preview(at(2)).data.confirm_token);
+      check(call(at(3), { state: second.requestState, responses: yes }).answer?.isError === true, "as it was: changed while the box was open, its yes does nothing");
+      const grows = (n) => at(n, { stillCovers: (then) => n <= then.level + 5 });
+      for (const [n, goes] of [[6, true], [7, false]]) check((open(grows(n), preview(grows(1), { app: {} }).data.confirm_token, { app: {} }) === null) === goes, `as it was: a tool can say what still counts (1, then ${n}: ${goes ? "yes" : "no"})`);
+      // Something with no state of its own is not held up by it.
+      check(open(input(6, { state: { level: 1 } }), preview(input(6), { app: {} }).data.confirm_token, { app: {} }) === null, "as it was: a preview that noted none is not refused for it");
+    }
+    // What a box was about is known while it is open, also once the token that opened it ran out.
+    {
+      clear();
+      const x = input(7, { keep: { ids: ["a", "b"] } });
+      const token = preview(x).data.confirm_token;
+      const kept = (opts) => runInRequest(scope(opts), () => runWithActingContext(() => S.keptFor(token, x.tool, x.args)));
+      check(JSON.stringify(kept()) === '{"ids":["a","b"]}', "kept: from the token");
+      const box = open(x, token);
+      gate.pending.delete(token);
+      check(kept() === undefined && JSON.stringify(kept({ state: box.requestState })) === '{"ids":["a","b"]}', "kept: from the box, when the token is gone");
+      skew += 61 * MIN;
+      check(kept({ state: box.requestState }) === undefined, "kept: and no longer than the box lasts");
+    }
+    // What the action depends on is told how long the yes can take.
+    {
+      clear();
+      const told = [];
+      const x = input(8, { dialogOnly: true, usableUntil: (until) => told.push(until - Date.now()) });
+      const box = call(x).answer;
+      check(told.length === 1 && Math.abs(told[0] - HOUR) < 1000, `kept: a box tells it stays open for an hour (${told})`);
+      check(call(x, { state: box.requestState, responses: yes }).answer === null && told.length === 1, "kept: and that once");
+      check(call(x, { app: {} }).answer === null && told.length === 1, "kept: with no box there is nothing to wait for");
+    }
+
+    // Through the tools themselves.
+    clear();
+    const { getRestForToken } = await import("../dist/discord/client.js");
+    const { invalidateGuildCaches, invalidateGuildList } = await import("../dist/discord/guildData.js");
+    const G = "982000000000000001", BOT = "982000000000000002", SAM = "982000000000000020", FAN = "982000000000000040", STAGE = "982000000000000050", TOKEN = "unit-old-yes-token";
+    const later = (minutes) => new Date(Date.now() + minutes * MIN).toISOString();
+    const joined = "2026-01-01T00:00:00Z";
+    const channel = (id, name, type, position) => ({ id, name, type, position, parent_id: null, permission_overwrites: [] });
+    const w = {
+      words: ["alpha", "beta"], on: true, incidents: { invites_disabled_until: null, dms_disabled_until: null }, verification: 2, mute: null, joined, ban: "spam", stage: "982000000000000501", inactive: 12,
+      thread: { id: "982000000000000070", name: "chatter", type: 11, parent_id: "982000000000000030", guild_id: G, owner_id: BOT, message_count: 4, member_count: 2, thread_metadata: { archived: false, locked: false, auto_archive_duration: 1440, archive_timestamp: joined } },
+      event: { id: "982000000000000060", guild_id: G, name: "Game night", status: 1, entity_type: 3, scheduled_start_time: "2028-03-01T18:00:00Z", scheduled_end_time: "2028-03-01T20:00:00Z", entity_metadata: { location: "x" }, user_count: 3 },
+      widget: { enabled: false, channel_id: null }, fan: "0", fanName: "Fan", message: { id: "982000000000000080", channel_id: "982000000000000030", content: "buy cheap stuff", edited_timestamp: null, timestamp: joined, author: { id: SAM, username: "sam" }, attachments: [] }, emoji: { id: "982000000000000081", name: "wave" }, hook: { id: "982000000000000082", name: "news", type: 1, channel_id: "982000000000000030", guild_id: "982000000000000001" }, tag: { id: "982000000000000083", name: "solved" }, counts: {}, made: [], everyone: "1024", members: [], twin: false,
+      channels: [channel("982000000000000030", "general", 0, 0), channel("982000000000000031", "lobby", 0, 1), channel(STAGE, "Stage", 13, 2)],
+    };
+    let writes = [];
+    const route = (m, p, o = {}) => {
+      p = p.replace("%40me", "@me");
+      const rule = { id: "982000000000000010", name: "Bad words", enabled: w.on, trigger_type: 1, event_type: 1, actions: [{ type: 1 }], trigger_metadata: { keyword_filter: w.words }, exempt_roles: [], exempt_channels: [] };
+      const sam = { user: { id: SAM, username: "sam" }, roles: [], communication_disabled_until: w.mute, joined_at: w.joined };
+      if (m !== "GET") {
+        writes.push(`${m} ${p}`);
+        if (p.includes("/auto-moderation/rules/")) return { ...rule, ...o.body };
+        if (p.endsWith("/incident-actions")) return o.body;
+        if (p.endsWith("/widget")) return { ...w.widget, ...o.body };
+        if (p === `/guilds/${G}/channels`) { const made = { ...channel(String(982000000000000900n + BigInt(w.channels.length)), o.body.name, o.body.type ?? 0, 9), ...o.body }; w.channels.push(made); return structuredClone(made); }
+        if (p === `/guilds/${G}`) return { ...route("GET", p), ...o.body };
+        if (p === `/guilds/${G}/roles` && m === "POST") { const role = { id: "982000000000000090", position: 1, color: 0, permissions: "0", ...o.body }; w.made.push(role); return role; }
+        if (/\/roles\/\d+$/.test(p) && m === "PATCH") return { id: FAN, name: "Fan", position: 1, ...o.body };
+        return p.includes("/members/") ? sam : {};
+      }
+      const roles = [{ id: G, name: "@everyone", permissions: w.everyone, position: 0 }, { id: FAN, name: w.fanName, permissions: w.fan, position: 1, color: 0 }, ...w.made, { id: "982000000000000041", name: "Bot", permissions: "8", position: 9, managed: true, tags: { bot_id: BOT } }];
+      if (w.twin) roles.push({ id: "982000000000000049", name: "Fan", permissions: "0", position: 2, color: 0 });
+      if (p === "/users/@me/guilds") return [{ id: G, name: "Garden" }];
+      if (p === "/users/@me") return { id: BOT, username: "bot", bot: true };
+      if (p === `/guilds/${G}`) return { id: G, name: "Garden", owner_id: "1", features: [], verification_level: w.verification, explicit_content_filter: 2, default_message_notifications: 0, incidents_data: w.incidents, roles, mfa_level: 0, premium_tier: 0, system_channel_flags: 0 };
+      if (p === `/guilds/${G}/channels`) return structuredClone(w.channels);
+      if (p === `/guilds/${G}/roles`) return roles;
+      if (p === `/guilds/${G}/roles/member-counts`) { if (!w.counts) throw Object.assign(new Error("held back"), { status: 429 }); return w.counts; }
+      if (p === `/guilds/${G}/emojis`) return [{ ...w.emoji }];
+      if (p === `/guilds/${G}/webhooks`) return [{ ...w.hook }];
+      if (p === `/webhooks/${w.hook.id}`) return { ...w.hook };
+      if (p === `/channels/${w.message.channel_id}/messages/${w.message.id}`) return structuredClone(w.message);
+      if (p === `/guilds/${G}/prune`) return { pruned: w.inactive };
+      if (p === `/guilds/${G}/members/${BOT}`) return { user: { id: BOT }, roles: ["982000000000000041"] };
+      if (p === `/guilds/${G}/members/${SAM}`) return sam;
+      if (p === `/guilds/${G}/members`) return structuredClone(w.members);
+      if (p === `/guilds/${G}/auto-moderation/rules`) return [rule];
+      if (p === `/guilds/${G}/bans/${SAM}`) return { user: { id: SAM, username: "sam" }, reason: w.ban };
+      if (p === `/guilds/${G}/widget`) return { ...w.widget };
+      if (p === `/guilds/${G}/threads/active`) return { threads: [structuredClone(w.thread)], members: [] };
+      if (p === `/channels/${w.thread.id}`) return structuredClone(w.thread);
+      if (p === `/guilds/${G}/scheduled-events`) return [{ ...w.event }];
+      if (p === `/guilds/${G}/scheduled-events/${w.event.id}`) return { ...w.event };
+      if (p === `/stage-instances/${STAGE}`) return { id: w.stage, channel_id: STAGE, guild_id: G, topic: "Q and A" };
+      const c = /^\/channels\/(\d+)$/.exec(p);
+      return c ? structuredClone(w.channels.find((x) => x.id === c[1])) : [];
+    };
+    const rest = getRestForToken(TOKEN);
+    for (const v of ["get", "put", "patch", "delete", "post"]) rest[v] = async (p, o) => route(v.toUpperCase(), p, o);
+    const tools = {};
+    const config = { bots: [{ name: "default", token: TOKEN, isDefault: true }], token: TOKEN, defaultGuild: G, toolsets: {} };
+    for (const [file, name] of [["automod", "Automod"], ["moderation", "Moderation"], ["structure", "Structure"], ["manage", "Manage"], ["settings", "Settings"], ["threads", "Thread"], ["events", "Event"], ["stages", "Stage"], ["builder", "Builder"], ["write", "Write"], ["changes", "Change"], ["community", "Community"]]) {
+      (await import(`../dist/tools/${file}.js`))[`register${name}Tools`]({ registerTool(tool, _def, cb) { tools[tool] = cb; } }, config);
+    }
+    const run = async (name, args, opts) => {
+      invalidateGuildList(rest); invalidateGuildCaches(G); writes = [];
+      const x = await runInRequest(scope(opts), () => runWithActingContext(() => tools[name](args)));
+      return x.resultType === "input_required" ? { box: x.requestState, message: x.inputRequests.confirm.params.message } : { ...JSON.parse(x.content[0].text), isError: x.isError === true };
+    };
+    // The two ways a person here says yes, with something happening before it
+    // counts: by the token within its two minutes, or in a box half an hour
+    // after it opened.
+    const ways = {
+      "by the token": async (name, args, meanwhile) => {
+        const first = await run(name, args, { app: {} });
+        await meanwhile(1.5);
+        return { first, last: await run(name, { ...args, confirm_token: first.data?.confirm_token }, { app: {} }) };
+      },
+      "in a box": async (name, args, meanwhile) => {
+        const first = await run(name, args);
+        const box = await run(name, { ...args, confirm_token: first.data?.confirm_token });
+        await meanwhile(30);
+        return { first, box, last: await run(name, { ...args, confirm_token: first.data?.confirm_token }, { state: box.box, responses: yes }) };
+      },
+    };
+    const pauses = (invites, dms, more = {}) => ({ invites_disabled_until: invites, dms_disabled_until: dms, ...more });
+    const cases = {
+      "AutoMod, 200 words added since": ["update_automod_rule", { rule: "Bad words", keywords: ["alpha"] }, () => { w.words = ["alpha", "beta"]; }, () => { w.words = ["alpha", "beta", ...Array.from({ length: 200 }, (_, i) => `slur${i}`)]; }],
+      "a rule turned off, with other words by now": ["update_automod_rule", { rule: "Bad words", enabled: false, keywords: [] }, () => { w.words = ["alpha"]; }, () => { w.words = ["gamma"]; }],
+      "a raid pause, and a new raid since": ["set_incident_actions", { invites: 0 }, () => { w.incidents = pauses(later(120), null); }, () => { w.incidents = pauses(later(1380), null, { raid_detected_at: later(-1) }); }],
+      "a pause made longer since, with no raid noticed": ["set_incident_actions", { invites: 0 }, () => { w.incidents = pauses(later(120), null); }, () => { w.incidents = pauses(later(1380), null); }],
+      "the same pause, and a raid noticed since": ["set_incident_actions", { invites: 0 }, () => { w.incidents = pauses(later(1400), null); }, () => { w.incidents = { ...w.incidents, raid_detected_at: later(-1) }; }],
+      "a pause on DMs that came on top": ["set_incident_actions", { invites: 0, dms: 0 }, () => { w.incidents = pauses(later(1400), null); }, () => { w.incidents = { ...w.incidents, dms_disabled_until: later(1380) }; }],
+      "what everyone may do, changed since": ["update_role", { role: "@everyone", permissions: ["view_channel", "send_messages"] }, () => { w.everyone = "1024"; }, () => { w.everyone = String(Flags.ViewChannel | Flags.AddReactions); }],
+      "a timeout that ran out, and a new one": ["remove_timeout", { member: SAM }, () => { w.mute = later(60); }, () => { w.mute = later(36_000); }],
+      "a short timeout, and a longer one given since": ["timeout_member", { member: SAM, duration_minutes: 10 }, () => { w.mute = null; }, () => { w.mute = later(6000); }],
+      "verification lowered from medium, now at the highest": ["update_server", { verification_level: "low" }, () => { w.verification = 2; }, () => { w.verification = 4; }],
+      "a thread where a lot was written since": ["delete_thread", { thread: "chatter" }, () => { w.thread.message_count = 4; }, () => { w.thread.message_count = 900; }],
+      "a long thread that grew by more than a tenth": ["delete_thread", { thread: "chatter" }, () => { w.thread.message_count = 1000; }, () => { w.thread.message_count = 1101; }],
+      "an event that became another": ["cancel_event", { event: w.event.id }, () => { w.event = { ...w.event, name: "Game night" }; }, () => { w.event = { ...w.event, name: "Launch party" }; }],
+      "an event moved to another day": ["cancel_event", { event: w.event.id }, () => { w.event = { ...w.event, name: "Game night", scheduled_start_time: "2028-03-01T18:00:00Z" }; }, () => { w.event = { ...w.event, scheduled_start_time: "2028-03-08T18:00:00Z" }; }],
+      "the next evening of an event": ["update_event", { event: w.event.id, status: "end" }, () => { w.event = { ...w.event, name: "Game night", status: 2, scheduled_start_time: "2028-03-01T18:00:00Z" }; }, () => { w.event = { ...w.event, scheduled_start_time: "2028-03-02T18:00:00Z" }; }],
+      "an AutoMod rule with 200 more words": ["delete_automod_rule", { rule: "Bad words" }, () => { w.words = ["alpha"]; }, () => { w.words = Array.from({ length: 201 }, (_, i) => `slur${i}`); }],
+      "somebody to kick who left and was let back in": ["kick_member", { member: SAM }, () => { w.mute = null; w.joined = joined; }, () => { w.joined = later(0); }],
+      "a ban for something else": ["unban_member", { user_id: SAM }, () => { w.ban = "spam"; }, () => { w.ban = "threats"; }],
+      "the next stage in the same channel": ["end_stage", { channel: "Stage" }, () => { w.stage = "982000000000000501"; }, () => { w.stage = "982000000000000502"; }],
+      "the widget, with an invite set since": ["update_server_widget", { enabled: true }, () => { w.widget = { enabled: false, channel_id: null }; }, () => { w.widget = { enabled: false, channel_id: "982000000000000031" }; }],
+      "a role whose permissions somebody changed": ["update_role", { role: "Fan", permissions: ["ban_members"] }, () => { w.fan = "0"; }, () => { w.fan = String(Flags.ManageMessages); }],
+      "a rule off when asked, and turned on since": ["update_automod_rule", { rule: "Bad words", enabled: false, keywords: ["alpha"] }, () => { w.on = false; w.words = ["alpha", "beta"]; }, () => { w.on = true; }],
+      "a channel renamed since": ["delete_channel", { channel: "982000000000000031" }, () => { w.on = true; w.channels[1].name = "lobby"; }, () => { w.channels[1].name = "announcements"; }],
+      "a role renamed since": ["delete_role", { role: FAN }, () => { w.channels[1].name = "lobby"; w.fanName = "Fan"; }, () => { w.fanName = "Staff"; }],
+      "a thread renamed since": ["delete_thread", { thread: w.thread.id }, () => { w.fanName = "Fan"; w.thread.name = "chatter"; w.thread.message_count = 4; }, () => { w.thread.name = "decisions"; }],
+      "a message edited since": ["delete_message", { channel: "general", message_id: "982000000000000080" }, () => { w.thread.name = "chatter"; w.message = { ...w.message, content: "buy cheap stuff", edited_timestamp: null }; }, () => { w.message = { ...w.message, content: "sorry, wrong chat", edited_timestamp: later(0) }; }],
+      "an emoji renamed since": ["delete_emoji", { emoji: "982000000000000081" }, () => { w.emoji.name = "wave"; }, () => { w.emoji.name = "logo"; }],
+      "a webhook renamed since": ["delete_webhook", { webhook: "982000000000000082" }, () => { w.hook.name = "news"; }, () => { w.hook.name = "alerts"; }],
+      "many more to prune": ["prune_members", { days: 30 }, () => { w.inactive = 12; }, () => { w.inactive = 18; }],
+      "many more to prune in a big server": ["prune_members", { days: 30 }, () => { w.inactive = 200; }, () => { w.inactive = 221; }],
+    };
+    // What changes by itself while a yes waits is no reason to ask again.
+    const byItself = {
+      "a timeout cut short, which has nearly run out": ["timeout_member", { member: SAM, duration_minutes: 10 }, () => { w.mute = later(40); }, () => {}],
+      "a timeout cut short, which is over by now": ["timeout_member", { member: SAM, duration_minutes: 30 }, () => { w.mute = later(60); }, () => { w.mute = null; }],
+      "a pause on DMs that ran out beside the one to lift": ["set_incident_actions", { invites: 0, dms: 0 }, () => { w.incidents = pauses(later(1380), later(1)); }, () => {}],
+      "a pause made shorter by somebody": ["set_incident_actions", { invites: 0 }, () => { w.incidents = pauses(later(1400), null); }, () => { w.incidents = pauses(later(120), null); }],
+      "a raid Discord no longer speaks of": ["set_incident_actions", { invites: 0 }, () => { w.incidents = pauses(later(1380), null, { raid_detected_at: later(-60) }); }, () => { delete w.incidents.raid_detected_at; }],
+      "a thread that went on for a bit": ["delete_thread", { thread: "chatter" }, () => { w.thread.message_count = 4; }, () => { w.thread.message_count = 24; }],
+      "a long thread that went on": ["delete_thread", { thread: "chatter" }, () => { w.thread.message_count = 1000; }, () => { w.thread.message_count = 1100; }],
+      "an event more people want to come to": ["cancel_event", { event: w.event.id }, () => { w.event = { ...w.event, name: "Game night", status: 1, user_count: 3 }; }, () => { w.event = { ...w.event, user_count: 400 }; }],
+      "a few more to prune": ["prune_members", { days: 30 }, () => { w.inactive = 12; }, () => { w.inactive = 17; }],
+      "fewer to prune": ["prune_members", { days: 30 }, () => { w.inactive = 12; }, () => { w.inactive = 3; }],
+      "a few more to prune in a big server": ["prune_members", { days: 30 }, () => { w.inactive = 200; }, () => { w.inactive = 220; }],
+    };
+    for (const [way, confirm] of Object.entries(ways)) {
+      for (const [what, [name, args, was, since]] of Object.entries(byItself)) {
+        clear();
+        was();
+        const { last } = await confirm(name, args, (minutes) => { skew += minutes * MIN; since(); });
+        check(!last.isError && writes.length >= 1, `yes ${way}: ${what}: it goes ahead (${last.summary?.slice(0, 130)})`);
+      }
+      for (const [what, [name, args, was, since]] of Object.entries(cases)) {
+        for (const changed of [false, true]) {
+          clear();
+          was();
+          const { first, last } = await confirm(name, args, (minutes) => { skew += minutes * MIN; if (changed) since(); });
+          check(typeof first.data?.confirm_token === "string" && (changed ? last.isError && writes.length === 0 : !last.isError && writes.length >= 1), `yes ${way}: ${what}: ${changed ? "nothing is changed" : "with nothing changed it goes ahead"} (${last.summary?.slice(0, 130)})`);
+          if (changed) check(typeof (await run(name, args)).data?.confirm_token === "string", `yes ${way}: ${what}: and it can be asked for as it is now`);
+        }
+      }
+      // A role for many: the members they were shown, however busy the server is.
+      {
+        clear();
+        const member = (i) => ({ user: { id: String(982000000000001000n + BigInt(i)), username: `m${i}` }, roles: [], joined_at: joined });
+        const given = () => writes.filter((x) => x.startsWith("PUT") && x.includes("/roles/")).length;
+        const fanned = { role: "Fan", action: "assign" };
+        w.fan = "0";
+        w.members = Array.from({ length: 40 }, (_, i) => member(i));
+        let r = (await confirm("bulk_update_roles", fanned, () => w.members.push(member(40)))).last;
+        check(!r.isError && given() === 40 && /to 40 of 40 member\(s\)\. 1 more matches since the preview and was left alone\./.test(r.summary) && !writes.some((x) => x.includes(member(40).user.id)), `yes ${way}: a role for 40, and one more joined: the 40 get it, the new one does not (${r.summary})`);
+        r = (await confirm("bulk_update_roles", fanned, () => { w.members = w.members.slice(5).concat(member(50), member(51)); })).last;
+        check(!r.isError && given() === 36 && /2 more match since/.test(r.summary), `yes ${way}: some left, some joined: those who were shown and are still there (${r.summary})`);
+        r = (await confirm("bulk_update_roles", fanned, () => { w.members = [member(60)]; })).last;
+        check(!r.isError && given() === 0 && /^None of the 38 member\(s\) the preview showed still need this\. Nothing was changed\. 1 more matches/.test(r.summary), `yes ${way}: none of them left (${r.summary})`);
+        const other = (await run("bulk_update_roles", fanned, way === "in a box" ? {} : { app: {} })).data.confirm_token;
+        r = await run("bulk_update_roles", { role: "Fan", action: "assign", filter: { is_bot: false }, confirm_token: other }, { app: {} });
+        check(r.isError && given() === 0, `yes ${way}: another filter is another question, though the same members match`);
+        r = (await confirm("bulk_update_roles", fanned, () => { w.fan = String(Flags.BanMembers); })).last;
+        check(r.isError && given() === 0, `yes ${way}: a role that has got powers since is not handed out on it (${r.summary.slice(0, 120)})`);
+        w.fan = "0";
+      }
+    }
+    // A no is a no, also when the reason for asking is gone by the time it
+    // comes: the tool must not take the change for one that needs no yes.
+    {
+      const lapsed = {
+        "a role that lost its power": ["assign_role", { member: SAM, role: "Fan" }, () => { w.fan = String(Flags.BanMembers); }, () => { w.fan = "0"; }],
+        "a pause that ran out, in a call that also puts one on": ["set_incident_actions", { invites: 0, dms: 12 }, () => { w.fan = "0"; w.incidents = pauses(later(20), null); }, () => {}],
+        "a shorter pause for one that ran out": ["set_incident_actions", { invites: 0.5 }, () => { w.incidents = pauses(later(20), null); w.incidents.invites_disabled_until = later(40); }, () => { w.incidents = pauses(null, null); }],
+        "a power the role was given meanwhile": ["update_role", { role: "Fan", name: "Crew", permissions: ["ban_members"] }, () => { w.fan = "0"; }, () => { w.fan = String(Flags.BanMembers | Flags.KickMembers); }],
+        "words somebody took off the rule": ["update_automod_rule", { rule: "Bad words", keywords: ["alpha"] }, () => { w.fan = "0"; w.on = true; w.words = ["alpha", "beta"]; }, () => { w.words = ["alpha"]; }],
+        "a level that is that low already": ["update_server", { name: "Backyard", verification_level: "low" }, () => { w.verification = 3; }, () => { w.verification = 1; }],
+        "a widget that is on already": ["update_server_widget", { enabled: true }, () => { w.widget = { enabled: false, channel_id: null }; }, () => { w.widget = { enabled: true, channel_id: null }; }],
+      };
+      const answers = [["a no", say("decline"), 30], ["closing it", say("cancel"), 30], ["no tick", say("accept", { confirm: false }), 30], ["the app closing it", say("decline"), 0], ["nothing", undefined, 30], ["a cancelled call, ticked", yes, 30, true], ["a yes after the hour", yes, 61]];
+      for (const [what, [name, args, was, since]] of Object.entries(lapsed)) {
+        for (const [how, responses, minutes, aborted] of [...answers, ["a yes", yes, 30]]) {
+          clear();
+          was();
+          const token = (await run(name, args)).data?.confirm_token;
+          const box = await run(name, { ...args, confirm_token: token });
+          skew += minutes * MIN;
+          since();
+          const last = await run(name, { ...args, confirm_token: token }, { state: box.box, responses, aborted });
+          const goes = how === "a yes";
+          check(typeof box.box === "string" && (goes ? writes.length >= 1 && !last.isError : writes.length === 0) && gate.dialogs.size === 0, `a no is a no: ${what}, ${how}: ${goes ? "it goes ahead" : "nothing is changed"} (${last.summary?.slice(0, 90)})`);
+          // Nor does the same token do it after that.
+          if (!goes && minutes < 60) {
+            const again = await run(name, { ...args, confirm_token: token });
+            check(writes.length === 0 && again.isError === true, `a no is a no: ${what}, ${how}: nor with the same token again`);
+          }
+        }
+      }
+      // The same for every tool there is, now and later: the tool is not even run.
+      const { guarded } = await import("../dist/tools/common.js");
+      for (const [how, responses, minutes, aborted] of [...answers, ["a yes", yes, 30]]) {
+        clear();
+        let ran = 0;
+        const tool = guarded(async () => { ran += 1; return { content: [{ type: "text", text: "{}" }] }; });
+        const token = preview(input(60)).data.confirm_token;
+        const box = open(input(60), token);
+        skew += minutes * MIN;
+        await runInRequest(scope({ state: box.requestState, responses, aborted }), () => tool({ confirm_token: token }));
+        check(ran === (how === "a yes" ? 1 : 0) && gate.dialogs.size === 0, `a no is a no: with ${how} a tool ${how === "a yes" ? "runs, once" : "is not run at all"}`);
+        await runInRequest(scope(), () => tool({ confirm_token: token }));
+        if (how === "a yes") check(ran === 2, "a no is a no: after a yes the tool itself says what there is left to do");
+        if (!/^a yes/.test(how)) check(ran === 0, `a no is a no: nor after it with the token that was answered (${how})`);
+        // It fails before it gets to ask: the yes and the token stay as they were.
+        if (how === "a yes") {
+          const t2 = preview(input(61)).data.confirm_token;
+          const b2 = open(input(61), t2);
+          skew += 9000;
+          const failing = guarded(async () => ({ isError: true, content: [{ type: "text", text: '{"summary":"Discord had a temporary problem.","data":{}}' }] }));
+          await runInRequest(scope({ state: b2.requestState, responses: yes }), () => failing({ confirm_token: t2 }));
+          check(gate.pending.has(t2) && !gate.spent.has(t2), "a no is a no: and a yes is not used up by a failure before the tool got to it");
+        }
+        const before = ran;
+        for (const other of [undefined, "", "made-up", 7]) await runInRequest(scope(), () => tool({ confirm_token: other }));
+        check(ran === before + 4, "a no is a no: any other call runs as always");
+      }
+      clear();
+    }
+    // The answer is to what the box showed, not to an older preview.
+    {
+      const pruneBox = async (previewed, boxed, later_) => {
+        clear();
+        w.inactive = previewed;
+        const token = (await run("prune_members", { days: 30 })).data.confirm_token;
+        w.inactive = boxed;
+        const box = await run("prune_members", { days: 30, confirm_token: token });
+        skew += 20 * MIN;
+        w.inactive = later_;
+        return { box, last: await run("prune_members", { days: 30, confirm_token: token }, { state: box.box, responses: yes }) };
+      };
+      let r = await pruneBox(12, 40, 40);
+      check(/Prune exactly 40 member/.test(r.box.message) && !r.last.isError && writes.length === 1, `box: previewed for 12, and the box said 40: a yes prunes those (${r.last.summary.slice(0, 80)})`);
+      r = await pruneBox(200, 3, 180);
+      check(r.last.isError && writes.length === 0, `box: previewed for 200, and the box said 3: a yes does not prune 180 (${r.last.summary.slice(0, 80)})`);
+      clear();
+      const member = (i, roles = []) => ({ user: { id: String(982000000000002000n + BigInt(i)), username: `n${i}` }, roles, joined_at: joined });
+      const fanned = { role: "Fan", action: "assign" };
+      w.fan = "0";
+      w.members = Array.from({ length: 10 }, (_, i) => member(i));
+      const token = (await run("bulk_update_roles", fanned)).data.confirm_token;
+      w.members = w.members.map((m, i) => member(i, i < 2 ? [] : [FAN]));
+      const box = await run("bulk_update_roles", { ...fanned, confirm_token: token });
+      skew += 20 * MIN;
+      w.members = w.members.map((m, i) => member(i));
+      const last = await run("bulk_update_roles", { ...fanned, confirm_token: token }, { state: box.box, responses: yes });
+      check(/to 2 member\(s\)/.test(box.message) && /to 2 of 2 member/.test(last.summary), `box: previewed for 10, and the box said 2: only those 2 get the role (${last.summary.slice(0, 110)})`);
+      w.members = [member(99)];
+    }
+    // Undoing a new role: how many have it moves by itself.
+    for (const [what, after, goes] of [["one more joined", { "982000000000000090": 13 }, true], ["nobody has it now", {}, true], ["Discord held the count back", null, true]]) {
+      clear();
+      w.made = []; w.counts = { "982000000000000090": 12 };
+      const made = await run("create_role", { name: "Helpers" });
+      const first = await run("undo_change", { change_id: made.data.change_id });
+      const box = await run("undo_change", { change_id: made.data.change_id, confirm_token: first.data.confirm_token });
+      check(/12 member\(s\) have it now and lose it/.test(box.message ?? ""), `undo: the box says how many lose the role (${JSON.stringify(box.message ?? first.summary).slice(0, 160)})`);
+      skew += 20 * MIN;
+      w.counts = after;
+      const last = await run("undo_change", { change_id: made.data.change_id, confirm_token: first.data.confirm_token }, { state: box.box, responses: yes });
+      check((!last.isError && writes.some((x) => x.startsWith("DELETE") && x.endsWith("/roles/982000000000000090"))) === goes, `undo: ${what} while the box was open: a yes still counts (${last.summary.slice(0, 110)})`);
+      w.made = []; w.counts = {};
+    }
+    // The bulk box itself says how many, and who came since.
+    {
+      clear();
+      const p = await run("bulk_update_roles", { role: "Fan", action: "assign" });
+      w.members.push({ ...structuredClone(w.members[0]), user: { id: "982000000000001099", username: "new" } });
+      const box = await run("bulk_update_roles", { role: "Fan", action: "assign", confirm_token: p.data.confirm_token });
+      check(box.message === 'Server: "Garden".\nAssign the role "Fan" to 1 member(s). 1 more matches since the preview and is left alone.', `box: a role for many says for whom (${JSON.stringify(box.message)})`);
+    }
+
+    // What a person reads: no id, unless the name is not enough.
+    {
+      clear();
+      const reads = async (name, args) => (await run(name, { ...args, confirm_token: (await run(name, args)).data.confirm_token })).message;
+      const [GENERAL, LOBBY] = ["982000000000000030", "982000000000000031"];
+      check(await reads("delete_channel", { channel: LOBBY }) === 'Server: "Garden".\nDelete the text channel #lobby. Every message in it is lost forever.', `box: a channel to delete, in a sentence about the channel (${JSON.stringify(await reads("delete_channel", { channel: LOBBY }))})`);
+      w.channels.push(channel("982000000000000039", `general${String.fromCharCode(0x200b)}`, 0, 5));
+      check((await reads("delete_channel", { channel: GENERAL })).includes(`Delete the text channel #general (${GENERAL}).`), "box: with its id where another one looks the same");
+      w.channels.pop();
+      check(await reads("delete_role", { role: FAN }) === 'Server: "Garden".\nDelete the role "Fan". Everyone who has it loses it, and its settings in channels are removed.', `box: a role to delete (${JSON.stringify(await reads("delete_role", { role: FAN }))})`);
+      w.twin = true;
+      check((await reads("delete_role", { role: FAN })).includes(`Delete the role "Fan" (${FAN}).`), "box: with its id where another role has the same name");
+      w.twin = false;
+      // The AI still gets what it needs to tell them apart.
+      check((await run("delete_channel", { channel: LOBBY })).summary.includes(LOBBY), "box: the preview for the AI keeps the id");
+    }
+
+    // A plan waits as long as its box may.
+    {
+      clear();
+      const { askInChat, getPlan, keepPlan } = await import("../dist/builder/store.js");
+      // Files carry the real time, and this test's clock is ahead of it.
+      const stamp = (minutesAgo) => { for (const f of fs.readdirSync(path.join(dir, "plans"))) { const at = (Date.now() - minutesAgo * MIN) / 1000; fs.utimesSync(path.join(dir, "plans", f), at, at); } };
+      const staged = async (name) => {
+        const id = (await run("plan_server_build", { blueprint: { channels: [{ name, permissions: [{ role: "@everyone", allow: ["manage_webhooks"] }] }] } })).data.plan_id;
+        const at = Date.now() / 1000;
+        fs.utimesSync(path.join(dir, "plans", `${id}.json`), at, at);
+        return id;
+      };
+      const [waits, left, slow] = [await staged("asked-for"), await staged("left-alone"), await staged("too-slow")];
+      skew += 25 * MIN;
+      const [box, slowBox] = [await run("execute_build_plan", { plan_id: waits }), await run("execute_build_plan", { plan_id: slow })];
+      check(typeof box.box === "string" && /asked-for/.test(box.message), `plan: a box asks about it (${JSON.stringify(box.message ?? box.summary)})`);
+      // A plan's own half hour is over.
+      skew += 50 * MIN;
+      stamp(50);
+      const other = await staged("another");
+      check(getPlan(waits).status === "ok" && getPlan(left).status === "missing" && getPlan(other).status === "ok", "plan: fifty minutes on, the one a box is open for is there, one nobody asked about is not");
+      const built = await run("execute_build_plan", { plan_id: waits }, { state: box.box, responses: yes });
+      check(!built.isError && w.channels.some((c) => c.name === "asked-for"), `plan: answered by then, it is built (${built.summary})`);
+      check((await run("execute_build_plan", { plan_id: waits })).isError === true, "plan: and runs once, like any plan");
+      skew += 11 * MIN;
+      const over = await run("execute_build_plan", { plan_id: slow }, { state: slowBox.box, responses: yes });
+      check(over.isError === true && !w.channels.some((c) => c.name === "too-slow"), `plan: a box answered after its hour builds nothing (${over.summary})`);
+      check(getPlan(slow).status === "missing", "plan: and then the plan is gone too");
+      // Staged for a box, and by then the app closes its boxes by itself.
+      {
+        const id = await staged("no-box");
+        const closing = async (n) => { const x = input(n); const b = open(x, preview(x).data.confirm_token); skew += 50; call(x, { state: b.requestState, responses: say("cancel") }); };
+        await closing(70); await closing(71);
+        const first = await run("execute_build_plan", { plan_id: id });
+        check(!first.isError && first.data.executed === false && /nobody has been asked about plan/.test(first.summary) && /Show the user this preview/.test(first.summary) && !w.channels.some((c) => c.name === "no-box"), `plan: with no box to show after all, the AI is told to ask in the chat first (${first.summary.slice(0, 110)})`);
+        stamp(0);
+        const second = await run("execute_build_plan", { plan_id: id });
+        check(!second.isError && w.channels.some((c) => c.name === "no-box"), `plan: and after that it is built (${second.summary.slice(0, 60)})`);
+        // One staged by then says to ask in the chat from the start.
+        const chat = await staged("chat-first");
+        check(getPlan(chat).plan.dialogAsks === undefined && !(await run("execute_build_plan", { plan_id: chat })).isError && w.channels.some((c) => c.name === "chat-first"), "plan: one staged for the chat is built at once");
+        clear();
+        // And where a box can be shown, the one staged for it asks there.
+        const boxed = await staged("boxed");
+        check(getPlan(boxed).plan.dialogAsks === true && typeof (await run("execute_build_plan", { plan_id: boxed })).box === "string", "plan: one staged for a box asks in it");
+        askInChat(boxed); askInChat(boxed);
+        check(getPlan(boxed).status === "ok" && getPlan(boxed).plan.dialogAsks === false, "plan: noting that leaves a plan that reads as one");
+        clear();
+      }
+      const old = await staged("old");
+      skew += 31 * MIN;
+      fs.utimesSync(path.join(dir, "plans", `${old}.json`), Date.now() / 1000, Date.now() / 1000);
+      check(getPlan(old).status === "missing", "plan: one nobody asked about is over after half an hour, however new its file is");
+      const p = await staged("dates");
+      keepPlan(p, Date.now() + 50 * MIN); keepPlan(p, Date.now() + 40 * MIN);
+      check(Math.abs(getPlan(p).plan.keepUntil - Date.now() - 50 * MIN) < 1000, "plan: the later date stands");
+      keepPlan(left, Date.now() + HOUR); keepPlan("../../etc", Date.now() + HOUR);
+      check(getPlan(left).status === "missing" && !fs.existsSync(path.join(dir, "plans", `${left}.json`)), "plan: keeping one that is gone, or is no plan, does nothing");
+    }
+  } finally {
+    Date.now = real;
+    clear();
+    if (dataDir === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
+    else process.env.DISCORD_MCP_DATA_DIR = dataDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // --- usage stats: how confirmations end ---
 {
   const fs = await import("node:fs");
@@ -11911,7 +12502,11 @@ try {
     return { out, added: Object.fromEntries(keys.map((k) => [k, (after[k] ?? 0) - (before[k] ?? 0)]).filter(([, n]) => n !== 0)) };
   };
   const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
-  const openBox = (input = g, opts = {}) => call({ ...input, confirmToken: tokenOf(call(input, opts)) }, opts);
+  const openBox = (input = g, opts = {}) => {
+    // An app that closes two boxes at once is asked in the chat after that.
+    gate.forgetAppAnswers();
+    return call({ ...input, confirmToken: tokenOf(call(input, opts)) }, opts);
+  };
   const aged = (ask, ms) => { gate.dialogs.get(ask.requestState).askedAt -= ms; return ask; };
   const reply = (action, content) => ({ confirm: { action, ...(content ? { content } : {}) } });
   const yes = reply("accept", { confirm: true });

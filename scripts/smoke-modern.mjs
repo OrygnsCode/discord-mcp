@@ -186,7 +186,7 @@ try {
   check(yes.dialogs === 1 && asked.at(-1)?.message?.includes("dialog-yes"), "the token call shows one dialog naming the target");
   check(yes.result.data?.deleted === true, "a ticked box deletes");
   const no = await tryDelete("dialog-no", { action: "decline" });
-  check(no.result.data?.deleted !== true && no.result.data?.confirmation === "declined", "a declined dialog deletes nothing");
+  check(no.result.data?.deleted !== true && no.result.data?.confirmation === "app_answered", "a dialog declined at once deletes nothing, and is said to be the app's doing");
   const kept = await dialogClient.callTool({ name: "get_blueprint", arguments: { blueprint: "dialog-no" } });
   check(kept.isError !== true, "the declined blueprint is still saved");
   await dialogClient.close();

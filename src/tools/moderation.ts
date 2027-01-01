@@ -181,6 +181,7 @@ export function registerModerationTools(
       );
 
       const until = timeoutEnd(duration_minutes);
+      const running = new Date(target.communication_disabled_until ?? 0).getTime();
       const gate = gateDestructive({
         tool: "timeout_member",
         args: { member: target.user!.id, duration_minutes },
@@ -194,6 +195,9 @@ export function registerModerationTools(
           member: { id: target.user!.id, name: memberDisplayName(target) },
           until: until.toISOString(),
         },
+        // A longer one given since would be cut short by this.
+        state: { until: running },
+        stillCovers: (then) => running <= Math.max(until.getTime(), (then as { until: number }).until),
       });
       if (gate) return gate;
 
@@ -256,6 +260,7 @@ export function registerModerationTools(
           member: { id: target.user.id, name: memberDisplayName(target) },
           timed_out_until: until,
         },
+        state: { until },
       });
       if (gate) return gate;
 
@@ -312,6 +317,8 @@ export function registerModerationTools(
           joined_at: target.joined_at,
           role_count: target.roles.length,
         },
+        // Somebody who left and was let back in since is not who was meant.
+        state: { joined: target.joined_at },
       });
       if (gate) return gate;
 
@@ -497,6 +504,7 @@ export function registerModerationTools(
           (ban.reason ? `banned with the reason ${quoted(ban.reason, 200)}. ` : "banned with no reason given. ") +
           "They could rejoin with any invite.",
         previewDetails: { user: { id: user_id.trim(), name }, ban_reason: ban.reason ?? null },
+        state: { reason: ban.reason ?? null },
       });
       if (gate) return gate;
       try {
@@ -851,6 +859,16 @@ export function registerModerationTools(
           current.raid_detected_at ? `a raid at ${current.raid_detected_at}` : "",
           current.dm_spam_detected_at ? `DM spam at ${current.dm_spam_detected_at}` : "",
         ].filter(Boolean);
+        // Until when each pause this would end runs, and what Discord noticed.
+        const stands = {
+          pauses: (
+            [
+              [body.invites_disabled_until, current.invites_disabled_until],
+              [body.dms_disabled_until, current.dms_disabled_until],
+            ] as const
+          ).map(([next, now]) => (sooner(next, now) ? new Date(now as string).getTime() : 0)),
+          noticed: [current.raid_detected_at ?? null, current.dm_spam_detected_at ?? null],
+        };
         const gate = gateDestructive({
           tool: "set_incident_actions",
           args: { invites: invites ?? null, dms: dms ?? null },
@@ -859,6 +877,13 @@ export function registerModerationTools(
             `Would ${lifted.join(", and ")}.` +
             (flagged.length ? ` Discord flagged ${flagged.join(" and ")}.` : ""),
           previewDetails: { incidents: digest(current) },
+          // Not for a pause put up, or made longer, since, nor once Discord
+          // has noticed something new. One that ran out by itself is no loss.
+          state: stands,
+          stillCovers: (then) => {
+            const was = then as typeof stands;
+            return stands.pauses.every((until, i) => until <= (was.pauses[i] ?? 0)) && stands.noticed.every((n) => n === null || was.noticed.includes(n));
+          },
         });
         if (gate) return gate;
       }

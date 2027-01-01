@@ -194,6 +194,9 @@ export function registerMemberTools(
             ...(movedInto ? { channel: { id: movedInto.id, name: movedInto.name } } : {}),
             changes,
           },
+          // Not for something more than was asked about.
+          state: asks.map((a) => a.change),
+          stillCovers: (then) => asks.every((a) => (then as string[]).includes(a.change)),
         });
         if (gate) return gate;
       }

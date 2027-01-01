@@ -45,10 +45,10 @@ only for the action previewed.
 
 Who gives the go-ahead depends on your AI app. If the app can show a form,
 the second call makes it show you a confirmation dialog, written by
-discord-mcp from the real target, and nothing happens unless you tick the
-box. The AI can neither answer that dialog nor skip it. If the app cannot
-show a form, the AI relays the preview and makes the second call itself,
-so an AI that has been misled could confirm on its own. Claude Desktop is
+discord-mcp from the real target, and nothing happens unless you agree
+there. The AI can neither answer that dialog nor skip it. If the app cannot
+show a form, or closes every dialog by itself the moment it opens, the AI
+relays the preview and makes the second call itself, so an AI that has been misled could confirm on its own. Claude Desktop is
 one of those apps at the time of writing. Its own setting to ask before a
 tool runs closes that gap, and `DISCORD_MCP_CONFIRM=dialog` refuses
 destructive actions in such apps altogether. The setup check tells you

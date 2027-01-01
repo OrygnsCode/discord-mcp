@@ -15,6 +15,9 @@ interface RequestScope {
   // The low-level server's view of the app, from the 2025-era initialize
   // handshake. Undefined on instances that never saw one.
   clientCapabilities?: () => ClientCapabilities | undefined;
+  // The connection the call came over: the same object for every call of one
+  // app. A stateless HTTP request has one of its own.
+  connection?: object;
   // Whether the tool being called can change something in a server.
   changes?: boolean;
   // When the call reached this server.
@@ -30,6 +33,11 @@ export function runInRequest<T>(scope: RequestScope, fn: () => T): T {
 // When this call reached the server, before any of its own work.
 export function requestArrivedAt(): number | undefined {
   return storage.getStore()?.arrivedAt;
+}
+
+// The connection this call came over.
+export function callingConnection(): object | undefined {
+  return storage.getStore()?.connection;
 }
 
 export function currentRequest(): ServerContext | undefined {
@@ -59,4 +67,11 @@ export function appCanShowDialog(): boolean {
   const elicitation = clientCapabilities()?.elicitation as Record<string, unknown> | undefined;
   if (!elicitation) return false;
   return elicitation.form !== undefined || Object.keys(elicitation).length === 0;
+}
+
+// Whether the app said it fills in a form's defaults by itself when it
+// accepts one. A form can then come back filled in with nobody having seen it.
+export function appFillsDefaults(): boolean {
+  const form = (clientCapabilities()?.elicitation as { form?: { applyDefaults?: unknown } } | undefined)?.form;
+  return form?.applyDefaults === true;
 }

@@ -136,7 +136,8 @@ actions) never execute on the first call. They return a human readable
 preview and a confirmation token bound to that exact action, so a token
 cannot be spent on a different target. Tokens are single use and expire
 after two minutes (ten for undo, which checks everything again when it
-runs). Moderation additionally preflights Discord's
+runs), or after an hour in an app that asks you in a dialog of its own.
+Moderation additionally preflights Discord's
 hierarchy rules, owner protection, and self protection before the gate,
 so the failure mode is an explanation rather than a 403.
 
@@ -181,8 +182,10 @@ request.
 Who confirms depends on the app. When it can show a form (MCP
 elicitation), the call with the token makes the app show you a
 confirmation dialog, written by the server from the real target, and the
-action runs only if you tick the box. The AI can neither answer the dialog
-nor skip it. Build plans that change or delete existing items, and undo,
+action runs only if you agree there. The AI can neither answer the dialog
+nor skip it. (An app that closes its dialogs by itself the moment they open
+counts as one that cannot show any.) Your yes covers what you were shown: if that has changed in the
+meantime, nothing happens and you are asked again. Build plans that change or delete existing items, and undo,
 go through the same dialog.
 
 In an app that cannot show a form, the AI relays the preview to you and
@@ -400,7 +403,7 @@ image and needs a running Docker daemon.
 
 The unit and smoke suites need no Discord token, so you can watch the
 confirmation gate block a destructive call, and then let it through only
-with the token or a ticked box, before you trust this server with a bot of
+with the token or a yes in the dialog, before you trust this server with a bot of
 your own.
 
 ## Contributing

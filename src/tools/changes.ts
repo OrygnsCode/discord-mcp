@@ -20,7 +20,7 @@ import {
   type BuildRecord,
   type RecordEntry,
 } from "../builder/records.js";
-import { executeUndo, isFinished, planInOrder, planUndo, type UndoLive } from "../builder/undo.js";
+import { HAVE_IT_NOW, executeUndo, isFinished, planInOrder, planUndo, type UndoLive } from "../builder/undo.js";
 import {
   getBotUser,
   getChannels,
@@ -385,11 +385,13 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
       const previews = await planInOrder(guildId, records, live, selected);
       // What the confirmation covers: these steps, as worded. The plan is
       // made again when the confirmed call arrives, and a server that moved
-      // in between (a role to delete gained members, a channel gained
-      // messages) gives different steps, so the earlier answer no longer
-      // fits and a fresh preview is needed.
+      // in between (a channel gained messages, a setting changed again) gives
+      // different steps, so the earlier answer no longer fits and a fresh
+      // preview is needed. How many members have a role is shown and not
+      // covered: it moves whenever someone joins, and Discord often holds the
+      // count back.
       const planKey = createHash("sha256")
-        .update(JSON.stringify(previews.map((p) => [p.record.buildId, p.actions.map((a) => [a.type, a.name, a.lines])])))
+        .update(JSON.stringify(previews.map((p) => [p.record.buildId, p.actions.map((a) => [a.type, a.name, a.lines.filter((line) => !HAVE_IT_NOW.test(line))])])))
         .digest("hex")
         .slice(0, 16);
       const tally = (type: string) =>

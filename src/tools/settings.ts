@@ -539,6 +539,7 @@ export function registerSettingsTools(
           previewSummary:
             `Would change ${changes.join(", ")}. That lowers the server's protection: ${lowered.join("; ")}.`,
           previewDetails: { changes, lowers: lowered },
+          state: { lowered },
         });
         if (gate) return gate;
       }
@@ -714,6 +715,7 @@ export function registerSettingsTools(
               (invite ? `, and join through an invite to ${invite} that the widget hands out.` : ". It would hand out no invite.")
             : `Would make the server widget, which is on, hand out an invite to ${invite} to anyone on the web who opens it.`,
           previewDetails: { now, after: { enabled: onAfter, channel_id: inviteAfter } },
+          state: { on: now.enabled, invite: inviteAfter },
         });
         if (gate) return gate;
       }
@@ -1460,6 +1462,7 @@ export function registerSettingsTools(
           `Would remove the ${plainText(target.type)} integration ${quoted(target.name)}. ` +
           "Anything it powers stops working.",
         previewDetails: { id: target.id, name: target.name, type: target.type },
+        state: { name: target.name },
       });
       if (gate) return gate;
 
@@ -1662,6 +1665,13 @@ export function registerSettingsTools(
           `Would prune exactly ${count.pruned} member(s) inactive for ` +
           `${days}+ day(s) holding no roles. They can rejoin with invites.`,
         previewDetails: { would_prune: count.pruned, days },
+        // A yes can be an hour old when it is used. A few more members
+        // by then is what was agreed to; many more is not.
+        state: { members: count.pruned },
+        stillCovers: (then) => {
+          const was = (then as { members: number }).members;
+          return count.pruned <= was + Math.max(5, was * 0.1);
+        },
       });
       if (gate) return gate;
 

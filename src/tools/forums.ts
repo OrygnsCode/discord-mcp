@@ -10,6 +10,7 @@ import type { ServerConfig } from "../config.js";
 import { beforeChange, channelsChanged, getChannels, type GuildChannelLite } from "../discord/guildData.js";
 import { resolveOne } from "../discord/resolve.js";
 import { gateDestructive } from "../safety.js";
+import { messagesAgreedTo } from "./grantGate.js";
 import { plainText, quoted } from "../discord/names.js";
 import { channelLabel } from "../discord/grants.js";
 import { ok, fail } from "../envelope.js";
@@ -371,6 +372,7 @@ export function registerForumTools(
           `Would delete the post ${quoted(found.name)} and its ` +
           `${found.message_count ?? 0} message(s) forever.`,
         previewDetails: { id: found.id, title: found.name },
+        ...messagesAgreedTo(found),
       });
       if (gate) return gate;
 
@@ -525,6 +527,7 @@ export function registerForumTools(
           `Would remove the tag ${quoted(current.name)} from #${plainText(target.name)}; ` +
           "posts carrying it lose it.",
         previewDetails: { id: current.id, name: current.name },
+        state: { name: current.name },
       });
       if (gate) return gate;
 

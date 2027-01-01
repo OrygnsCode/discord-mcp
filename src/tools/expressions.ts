@@ -327,6 +327,7 @@ export function registerExpressionTools(
         confirmToken: confirm_token,
         previewSummary: `Would delete the sticker ${quoted(found.name)}.`,
         previewDetails: stickerDigest(found),
+        state: { name: found.name },
       });
       if (gate) return gate;
 
@@ -538,6 +539,7 @@ export function registerExpressionTools(
         confirmToken: confirm_token,
         previewSummary: `Would delete the soundboard sound ${quoted(found.name)}.`,
         previewDetails: soundDigest(found),
+        state: { name: found.name },
       });
       if (gate) return gate;
 
@@ -671,6 +673,7 @@ async function deleteSeveral(
     dialogSummary: `Would delete ${list.length} ${list.length === 1 ? kind.one : kind.many}.`,
     dialogLines: shown,
     previewDetails: { [kind.argName]: list },
+    state: { names: shown },
   });
   if (gate) return gate;
 

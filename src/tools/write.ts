@@ -1065,6 +1065,8 @@ export function registerWriteTools(
           created_at: message.timestamp,
           attachments: (message.attachments ?? []).length,
         },
+        // Edited since, it is not the message that was shown.
+        state: { edited: message.edited_timestamp ?? null },
       });
       if (gate) return gate;
 

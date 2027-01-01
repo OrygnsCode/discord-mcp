@@ -31,7 +31,7 @@ import { LEGACY_PREFIX, PREFIX, legacySettingsInUse, settingSource } from "../se
 import { filesDir } from "../discord/localFiles.js";
 import { readdirSync, statSync } from "node:fs";
 import { RELEASES_URL, availableUpdate, updateSteps } from "../updateCheck.js";
-import { confirmMode, safeModeEnabled, unknownConfirmMode } from "../safety.js";
+import { appAnswersItself, confirmMode, safeModeEnabled, unknownConfirmMode } from "../safety.js";
 import { appCanShowDialog } from "../requestContext.js";
 import { usageLine } from "../usageStats.js";
 import { BUNDLE_SETTINGS, packagedAs } from "../packaging.js";
@@ -596,13 +596,22 @@ function confirmationCheck(): SetupCheck {
       fix: `Use an app that supports MCP elicitation, or set ${name}=auto to confirm with a preview token instead.`,
     };
   }
+  if (canShow && mode === "auto" && appAnswersItself()) {
+    return {
+      check: "confirmations",
+      status: "pass",
+      detail:
+        "This app closed its last confirmation dialogs by itself, so for now the AI shows the user a preview and asks in " +
+        `the chat. ${name}=token makes that the rule, and ${name}=dialog allows such changes only in a dialog.`,
+    };
+  }
   if (mode !== "token" && canShow) {
     return {
       check: "confirmations",
       status: "pass",
       detail:
         "Destructive actions are confirmed in a dialog this app shows the user, which the AI cannot " +
-        `answer for them. If the app closes it unanswered (some do when nobody is there to answer), set ${name}=token.`,
+        "answer for them. If the app closes it by itself twice in a row, the AI asks in the chat instead.",
     };
   }
   return {

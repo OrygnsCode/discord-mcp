@@ -115,7 +115,7 @@ That is the safety gate working as intended. Destructive tools preview
 first and return a confirmation token; the action only runs when the call
 is repeated with that token. In an app that can show a confirmation
 dialog, the call with the token shows you one, and nothing happens unless
-you tick the box. Otherwise your AI should show you the preview and ask
+you agree there. Otherwise your AI should show you the preview and ask
 before confirming. The same applies to changes that hand out power or
 access: giving someone moderator powers, letting someone see a private
 channel, or lifting a ban. If you want a tool to execute immediately without the
@@ -126,11 +126,17 @@ In Claude Desktop, a call can also be stopped before it reaches
 discord-mcp: if you declined Desktop's own prompt to run the tool, the AI
 is told you said no, and nothing was sent to the server.
 
-If the result says the confirmation dialog was closed without an answer
-and you never saw one, the app closes dialogs on its own when nobody is
-there to answer (Claude Code run with `-p` does). Set
-`DISCORD_MCP_CONFIRM=token` for that setup, and `run_setup_check` will
-show the change.
+If the result says the app's confirmation box came back at once without a
+yes, and you never saw one, the app answers dialogs on its own, in a mode
+that does not stop to ask (Codex with full access does, and Claude Code run
+with `-p`). When an app closes two in a row the moment they open, your AI asks
+you in the chat instead, for the next hour. `DISCORD_MCP_CONFIRM=token` makes the chat the rule, and
+`DISCORD_MCP_CONFIRM=dialog` allows such changes only in a dialog.
+
+If the result says that what this is about has changed since the preview,
+someone changed it while the yes was on its way: a longer timeout was given,
+say, or the AutoMod rule got more words. Your AI shows you a new preview of
+it as it is now.
 
 ## Calls time out or feel slow
 

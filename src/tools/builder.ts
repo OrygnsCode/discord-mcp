@@ -28,6 +28,8 @@ import {
   getPlan,
   changedItems,
   hashSteps,
+  askInChat,
+  keepPlan,
   planTtlMinutes,
   stagePlan,
 } from "../builder/store.js";
@@ -42,6 +44,7 @@ import { hiddenChannelsIn } from "../discord/hiddenChannels.js";
 import { ALL_PERMISSIONS, computeGuildPermissions, settableInChannel } from "../discord/preflight.js";
 import { ok, fail } from "../envelope.js";
 import {
+  bringsAnswer,
   confirmInstruction,
   confirmMode,
   confirmsInDialog,
@@ -342,15 +345,6 @@ export function registerBuilderTools(
         );
       }
 
-      const plan = stagePlan({
-        guildId,
-        botUserId: live.botUserId,
-        blueprint,
-        updateExisting,
-        ...(remove ? { remove } : {}),
-        steps: result.steps,
-        warnings: result.warnings,
-      });
       const creating = result.steps.filter((s) => s.action.startsWith("create_") && !s.exists);
       const updating = result.steps.filter((s) => s.action.startsWith("update_"));
       const deleting = result.steps.filter((s) => s.action.startsWith("delete_"));
@@ -364,6 +358,19 @@ export function registerBuilderTools(
       ].filter(Boolean);
       const handsOut = handsOutPower(result.steps);
       const changesExisting = updateExisting || updating.length > 0 || deleting.length > 0 || handsOut;
+      // Plans that only create are not confirmed in a dialog; plans that
+      // change or delete existing items are, when the app can show one.
+      const dialogAsks = changesExisting && confirmsInDialog();
+      const plan = stagePlan({
+        guildId,
+        botUserId: live.botUserId,
+        blueprint,
+        updateExisting,
+        ...(remove ? { remove } : {}),
+        steps: result.steps,
+        warnings: result.warnings,
+        ...(dialogAsks ? { dialogAsks } : {}),
+      });
       const how = changesExisting
         ? (handsOut && !(updateExisting || updating.length > 0 || deleting.length > 0)
             ? "It gives people already on the server powers in what it creates"
@@ -372,11 +379,9 @@ export function registerBuilderTools(
           "with this plan_id, and only if the server still matches what the " +
           "plan saw; otherwise nothing runs and it needs planning again."
         : "Run execute_build_plan with this plan_id.";
-      // Plans that only create are not confirmed in a dialog; plans that
-      // change or delete existing items are, when the app can show one.
       const confirmation = confirmInstruction(
         "running execute_build_plan with this plan_id",
-        changesExisting && confirmsInDialog()
+        dialogAsks
       );
       const blocked =
         changesExisting && safeModeEnabled() && confirmMode() === "dialog" && !appCanShowDialog()
@@ -537,6 +542,17 @@ export function registerBuilderTools(
         // agrees there; the steps were just checked against the server, and
         // are checked again when the app calls back with the answer.
         const shown = validated.steps.filter((s) => !s.exists);
+        // The AI was told a dialog would ask, and none can be shown now (the
+        // app closes them by itself, or it is another app): nobody has been
+        // asked yet.
+        if (plan.dialogAsks && safeModeEnabled() && confirmMode() === "auto" && !confirmsInDialog() && !bringsAnswer()) {
+          askInChat(plan.planId);
+          return ok(
+            `Nothing was built yet: no confirmation dialog can be shown now, so nobody has been asked about plan ${plan.planId}. ` +
+              confirmInstruction("running execute_build_plan with this plan_id again", false),
+            { executed: false, preview: { plan_id: plan.planId, steps: shown } }
+          );
+        }
         const doing = (verb: string, prefix: string) => {
           const counts = countBy(shown, (s) => s.action.startsWith(prefix));
           return Object.keys(counts).length > 0 ? `${verb} ${countText(counts)}` : "";
@@ -553,6 +569,8 @@ export function registerBuilderTools(
             ".",
           previewDetails: { plan_id: plan.planId, steps: shown },
           dialogLines: shown.map(stepLine),
+          // The plan waits as long as the person may take to answer.
+          usableUntil: (until) => keepPlan(plan.planId, until),
         });
         if (gate) return gate;
       }

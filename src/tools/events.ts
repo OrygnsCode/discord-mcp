@@ -398,6 +398,7 @@ export function registerEventTools(
             `Would end the event ${quoted(found.name)} now, for everyone in it. An event that has ended cannot be started again.` +
             (others.length ? ` The same call also changes its ${others.join(", ")}.` : ""),
           previewDetails: { event: { id: found.id, name: found.name }, changes },
+          state: { name: found.name, starts: found.scheduled_start_time },
         });
         if (gate) return gate;
       }
@@ -444,6 +445,7 @@ export function registerEventTools(
           `Would cancel ${quoted(found.name)} (starts ${found.scheduled_start_time}, ` +
           `${found.user_count ?? 0} interested).`,
         previewDetails: eventDigest(found),
+        state: { name: found.name, starts: found.scheduled_start_time },
       });
       if (gate) return gate;
 

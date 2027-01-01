@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { Routes, PermissionFlagsBits } from "discord-api-types/v10";
 import type {
   APIGuildChannel,
@@ -35,7 +35,7 @@ import { resolveOne, noSingleMatch } from "../discord/resolve.js";
 import { describeRateLimit } from "../discord/client.js";
 import { gatewayKeepsCacheFresh, isGatewayBot } from "../discord/gateway.js";
 import { hiddenChannelsIn } from "../discord/hiddenChannels.js";
-import { gateDestructive } from "../safety.js";
+import { gateDestructive, gateKeeping, keptFor } from "../safety.js";
 import { quoted } from "../discord/names.js";
 import {
   channelLabel,
@@ -44,6 +44,7 @@ import {
   grantPhrase,
   grantsForGivingRoles,
   grantsForTakingRole,
+  grantsKey,
   hasGrants,
   type HierarchyFlip,
   hierarchyFlips,
@@ -803,6 +804,35 @@ export function registerStructureTools(
         if (page === 2) hitCap = true;
       }
 
+      // The yes is for the members the preview showed, as in a bulk delete:
+      // people join in between, and bound to exactly who matches now it would
+      // be refused in a busy server every time. Whoever matches since is left
+      // alone, and one who does not match any more is not touched.
+      const BULK = "bulk_update_roles";
+      const bound = {
+        guild: guildId,
+        action,
+        role: targetRole.id,
+        filter: [filter?.is_bot ?? null, hasRoleId ?? null, before ?? null, after ?? null],
+      };
+      const idsOf = (kept: unknown): Set<string> | undefined => {
+        const ids = (kept as { ids?: unknown } | undefined)?.ids;
+        return Array.isArray(ids) ? new Set(ids as string[]) : undefined;
+      };
+      const among = (ids: Set<string> | undefined): APIGuildMember[] => (ids ? matched.filter((m) => m.user && ids.has(m.user.id)) : matched);
+      const shown = idsOf(keptFor(confirm_token, BULK, bound));
+      const meant = among(shown);
+      const since = (done: APIGuildMember[], over = false): string => {
+        const more = matched.length - done.length;
+        if (more <= 0) return "";
+        return more === 1
+          ? ` 1 more matches since the preview and ${over ? "was" : "is"} left alone.`
+          : ` ${more} more match since the preview and ${over ? "were" : "are"} left alone.`;
+      };
+      if (shown && meant.length === 0) {
+        return ok(`None of the ${shown.size} member(s) the preview showed still need this. Nothing was changed.${since(meant)}`, { matched: matched.length, changed: 0 });
+      }
+
       const warnings = hitCap
         ? ["Stopped after scanning 3000 members; larger servers need paging."]
         : [];
@@ -812,29 +842,23 @@ export function registerStructureTools(
       // channels, and a role taken away can lift a denial. Said in the
       // preview so it is not approved as a number of members alone.
       let grants = noGrants();
-      if (matched.length > 0) {
+      if (meant.length > 0) {
         const scene = await loadScene(rest, guildId);
-        const held = matched.map((m) => m.roles);
+        const held = meant.map((m) => m.roles);
         grants =
           action === "assign"
             ? grantsForGivingRoles(scene, [targetRole.id], held)
             : grantsForTakingRole(scene, targetRole.id, held);
       }
-      const gate = gateDestructive({
-        tool: "bulk_update_roles",
-        // Bound to the members themselves, not their number: a different
-        // filter that happens to match as many people is a different action.
-        args: {
-          guild: guildId,
-          action,
-          role: targetRole.id,
-          members: createHash("sha256").update(matched.map((m) => m.user?.id ?? "").sort().join(",")).digest("hex"),
-        },
+      const gate = gateKeeping({
+        tool: BULK,
+        args: bound,
         dryRun: dry_run,
         confirmToken: confirm_token,
         previewSummary:
           `Would ${action} the role ${quoted(targetRole.name)} ` +
-          `${action === "assign" ? "to" : "from"} ${matched.length} member(s).` +
+          `${action === "assign" ? "to" : "from"} ${meant.length} member(s).` +
+          since(meant) +
           (hitCap ? " Only the first 3000 members were checked, so more may match; run it again afterwards for the rest." : "") +
           (hasGrants(grants)
             ? action === "assign"
@@ -845,12 +869,15 @@ export function registerStructureTools(
         previewDetails: {
           action,
           role: targetRole.name,
-          count: matched.length,
-          sample: matched.slice(0, 10).map((m) => m.user?.username),
+          count: meant.length,
+          sample: meant.slice(0, 10).map((m) => m.user?.username),
           ...(hasGrants(grants) ? { grants: grantLines(grants) } : {}),
         },
+        keep: { ids: meant.flatMap((m) => (m.user ? [m.user.id] : [])) },
+        state: { grants: grantsKey(grants) },
       });
-      if (gate) return gate;
+      if (gate.answer) return gate.answer;
+      const members = among(idsOf(gate.kept));
 
       let done = 0;
       let failedCount = 0;
@@ -863,7 +890,7 @@ export function registerStructureTools(
       const changedMembers: RecordEntry[] = [];
       const changeId = randomBytes(8).toString("hex");
       let savedAt = 0;
-      for (const m of matched) {
+      for (const m of members) {
         if (changedMembers.length - savedAt >= 25) {
           await recordChange(rest, guildId, "bulk_update_roles", changedMembers, changeId);
           savedAt = changedMembers.length;
@@ -912,10 +939,11 @@ export function registerStructureTools(
 
       await ownRolesChanged(rest, guildId, changedMembers.flatMap((m) => ("member" in m ? [m.member] : [])));
       const recorded = await recordChange(rest, guildId, "bulk_update_roles", changedMembers, changeId);
-      const notDone = matched.length - done;
+      const notDone = members.length - done;
       const summary =
         `${action === "assign" ? "Assigned" : "Removed"} ${quoted(targetRole.name)} ` +
-        `${action === "assign" ? "to" : "from"} ${done} of ${matched.length} member(s).` +
+        `${action === "assign" ? "to" : "from"} ${done} of ${members.length} member(s).` +
+        since(members, true) +
         (notDone > 0
           ? stoppedEarly
             ? ` Then Discord refused (${firstFailure}), which would refuse the rest the same way, so the other ${notDone} were not tried. ` +

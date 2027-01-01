@@ -4,6 +4,7 @@ import type { REST } from "@discordjs/rest";
 import { getChannels, getRoles, type GuildChannelLite } from "../discord/guildData.js";
 import type { Scene } from "../discord/grants.js";
 import { gatewayKeepsCacheFresh } from "../discord/gateway.js";
+import type { GateInput } from "../safety.js";
 import { hiddenChannelSummary } from "./common.js";
 
 // The server's roles as they are now (see loadScene).
@@ -56,6 +57,20 @@ export const POWER_EXAMPLES =
 export const CONFIRM_STEPS =
   "the first call changes nothing and returns a preview and a " +
   "confirm_token, and repeating the call with the token makes the change";
+
+// For deleting a thread or post, whose preview gives its name and how many
+// messages go with it. A yes used later covers a few more, as people go on
+// writing, and not many more, and not one that was renamed.
+export function messagesAgreedTo(thread: { name?: string | null; message_count?: number }): Pick<GateInput, "state" | "stillCovers"> {
+  const messages = thread.message_count ?? 0;
+  return {
+    state: { name: thread.name, messages },
+    stillCovers: (then) => {
+      const was = then as { name?: string | null; messages: number };
+      return was.name === thread.name && messages <= was.messages + Math.max(20, was.messages * 0.1);
+    },
+  };
+}
 
 // How many members hold a role, from Discord's per-role counts, or
 // undefined when that is not available. For previews ("3 members have it").

@@ -625,8 +625,9 @@ export function registerManageTools(
       );
 
       let childNote = "";
+      const siblings = await getChannels(rest, guildId);
       if (target.type === 4) {
-        const children = (await getChannels(rest, guildId)).filter(
+        const children = siblings.filter(
           (c) => c.parent_id === target.id
         );
         childNote =
@@ -645,7 +646,12 @@ export function registerManageTools(
           (target.type === 4
             ? childNote
             : " Every message in it is lost forever. archive_channel hides it instead and keeps the messages.") ,
+        // The id only where the name alone does not say which one.
+        dialogSummary:
+          `Would delete ${what}${siblings.some((c) => c.id !== target.id && plainText(c.name) === plainText(target.name)) ? ` (${target.id})` : ""}.` +
+          (target.type === 4 ? childNote : " Every message in it is lost forever."),
         previewDetails: { id: target.id, name: target.name, type: kind },
+        state: { name: target.name },
       });
       if (gate) return gate;
 
@@ -835,6 +841,7 @@ export function registerManageTools(
               ". Roles and channel settings that allow more still apply.",
             dialogLines: lines,
             previewDetails: { role: { id: target.id, name: "@everyone" }, gained, lost },
+            state: { was: target.permissions },
           });
           if (gate) return gate;
         }
@@ -870,6 +877,7 @@ export function registerManageTools(
               changes,
               grants: grantLines(grants),
             },
+            state: { was: target.permissions },
           });
           if (gate) return gate;
         }
@@ -952,6 +960,7 @@ export function registerManageTools(
         role
       );
 
+      const twin = (await getRoles(rest, guildId)).some((r) => r.id !== target.id && plainText(r.name) === plainText(target.name));
       const gate = gateDestructive({
         tool: "delete_role",
         args: { role: target.id },
@@ -961,7 +970,11 @@ export function registerManageTools(
           `Would delete the role ${quoted(target.name)} (position ` +
           `${target.position}). Members holding it lose it; channel ` +
           "overrides referencing it are removed.",
+        dialogSummary:
+          `Would delete the role ${quoted(target.name)}${twin ? ` (${target.id})` : ""}. ` +
+          "Everyone who has it loses it, and its settings in channels are removed.",
         previewDetails: { id: target.id, name: target.name },
+        state: { name: target.name },
       });
       if (gate) return gate;
 

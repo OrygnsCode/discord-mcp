@@ -392,12 +392,14 @@ export function registerAutomodTools(
       // What the change would stop the rule doing. Keywords are compared the
       // way Discord matches them, without regard to case.
       const lowered: string[] = [];
+      let offIt: string[] = [];
       if (enabled === false && found.enabled) {
         lowered.push("turn it off, so nothing it catches now is caught until it is turned on again");
       }
       if (keywords !== undefined) {
         const kept = new Set(keywords.map((k) => k.trim().toLowerCase()));
         const dropped = (found.trigger_metadata?.keyword_filter ?? []).filter((k) => !kept.has(k.trim().toLowerCase()));
+        offIt = dropped;
         if (dropped.length > 0) {
           const shown = dropped.slice(0, 5).map((k) => quoted(k)).join(", ");
           lowered.push(
@@ -413,6 +415,7 @@ export function registerAutomodTools(
           confirmToken: confirm_token,
           previewSummary: `Would change the AutoMod rule ${quoted(found.name)}: ${lowered.join("; and ")}.`,
           previewDetails: { rule: { id: found.id, name: found.name, enabled: found.enabled }, changes },
+          state: { offIt, turnsOff: enabled === false && found.enabled },
         });
         if (gate) return gate;
       }
@@ -482,6 +485,7 @@ export function registerAutomodTools(
           `(${TRIGGER_LABELS[found.trigger_type]}); its protection stops ` +
           "immediately. Disabling it instead is reversible.",
         previewDetails: ruleDigest(found),
+        state: { name: found.name, catches: found.trigger_metadata?.keyword_filter?.length ?? 0 },
       });
       if (gate) return gate;
 

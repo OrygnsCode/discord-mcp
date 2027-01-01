@@ -20,8 +20,8 @@ const check = (cond, label) => {
   if (!cond) failures++;
 };
 
-async function session({ declare = true, answer, env = {} }) {
-  const child = spawn(process.execPath, [join(root, "dist", "index.js")], {
+async function session({ declare = true, answer, env = {}, args = [] }) {
+  const child = spawn(process.execPath, [...args, join(root, "dist", "index.js")], {
     cwd: home,
     env: { ...process.env, DISCORD_TOKEN: "", DISCORD_MCP_GUILD: "", DISCORD_MCP_TELEMETRY: "off", DISCORD_MCP_HOME: home, DISCORD_MCP_DATA_DIR: home, ...extra, ...env },
     stdio: ["pipe", "pipe", "pipe"],
@@ -103,7 +103,7 @@ const accept = () => ({ action: "accept", content: { confirm: true } });
   const done = await s.call("delete_blueprint", { blueprint: "dialog-one", confirm_token: preview.data.confirm_token });
   check(s.asked.length === 1, "one dialog on the call with the token");
   check(/dialog-one/.test(s.asked[0]?.message ?? ""), "the dialog names the blueprint");
-  check(s.asked[0]?.requestedSchema?.required?.includes("confirm"), "the dialog requires the box");
+  check(s.asked[0]?.requestedSchema?.properties?.confirm?.default === true && s.asked[0].requestedSchema.required === undefined, "the dialog has the box, ticked beforehand and not listed as required");
   check(/^Deleted/.test(done.summary), `accepted and ticked: deleted (${done.summary})`);
   const again = await s.call("delete_blueprint", { blueprint: "dialog-one", confirm_token: preview.data.confirm_token });
   check(again.isError, "the token is spent");
@@ -113,22 +113,52 @@ const accept = () => ({ action: "accept", content: { confirm: true } });
   s.close();
 }
 
-for (const [label, reply, expect] of [
+// Answered after a moment, as a person does, and at once, as some apps do by
+// themselves.
+await Promise.all([
   ["declined", { action: "decline" }, /said no/],
   ["cancelled", { action: "cancel" }, /closed without an answer/],
-  ["accepted unticked", { action: "accept", content: { confirm: false } }, /did not tick/],
-  ["accepted without content", { action: "accept" }, /did not tick/],
-]) {
-  const s = await session({ answer: () => reply });
-  await s.call("save_blueprint", { name: "dialog-two", blueprint: bp });
-  const preview = await s.call("delete_blueprint", { blueprint: "dialog-two" });
-  const res = await s.call("delete_blueprint", { blueprint: "dialog-two", confirm_token: preview.data.confirm_token });
+  ["accepted unticked", { action: "accept", content: { confirm: false } }, /without its tick/],
+  ["accepted without content", { action: "accept" }, /without its tick/],
+].flatMap((way) => [[...way, 2300], [...way, 0]]).map(async ([label, result, words, afterMs], i) => {
+  const name = `dialog-two-${i}`;
+  label += afterMs ? "" : " at once";
+  const expect = afterMs ? words : /came back at once without a yes/;
+  const s = await session({ answer: () => ({ result, afterMs }) });
+  await s.call("save_blueprint", { name, blueprint: bp });
+  const preview = await s.call("delete_blueprint", { blueprint: name });
+  const res = await s.call("delete_blueprint", { blueprint: name, confirm_token: preview.data.confirm_token });
   check(expect.test(res.summary), `${label}: ${res.summary}`);
-  const still = await s.call("get_blueprint", { blueprint: "dialog-two" });
+  const still = await s.call("get_blueprint", { blueprint: name });
   check(!still.isError, `${label}: the blueprint is still there`);
-  const reuse = await s.call("delete_blueprint", { blueprint: "dialog-two", confirm_token: preview.data.confirm_token });
+  const reuse = await s.call("delete_blueprint", { blueprint: name, confirm_token: preview.data.confirm_token });
   check(reuse.isError && s.asked.length === 1, `${label}: the token cannot be used again`);
-  await s.call("delete_blueprint", { blueprint: "dialog-two", confirm_token: "x" });
+  s.close();
+}));
+
+// An app that closes its boxes the moment they open is asked in the chat after
+// two of them. A person who says no quickly, as often as they like, is not.
+await Promise.all([[0, "token"], [1100, "dialog"]].map(async ([afterMs, then]) => {
+  const s = await session({ answer: () => ({ result: { action: "decline" }, afterMs }) });
+  const names = [1, 2, 3].map((n) => `dialog-self-${afterMs}-${n}`);
+  for (const name of names) await s.call("save_blueprint", { name, blueprint: bp });
+  for (const name of names.slice(0, 2)) await s.call("delete_blueprint", { blueprint: name, confirm_token: (await s.call("delete_blueprint", { blueprint: name })).data.confirm_token });
+  const third = await s.call("delete_blueprint", { blueprint: names[2] });
+  check(third.data.confirmed_by === then && s.asked.length === 2, `two boxes turned down after ${afterMs} ms: the next is asked in the ${then === "token" ? "chat" : "box"} (${third.data.confirmed_by})`);
+  for (const name of names) check(!(await s.call("get_blueprint", { blueprint: name })).isError, `two boxes turned down after ${afterMs} ms: ${name} is still there`);
+  s.close();
+}));
+
+{
+  // A box may stay open for an hour. With a clock on which ten minutes, the
+  // SDK's own limit, pass in a fifth of a second, one answered after a second
+  // still counts.
+  const quick = "data:text/javascript,const wait=setTimeout;globalThis.setTimeout=(fn,ms,...rest)=>wait(fn,ms===600000?200:ms,...rest)";
+  const s = await session({ args: ["--import", quick], answer: () => ({ result: accept(), afterMs: 1000 }) });
+  await s.call("save_blueprint", { name: "dialog-slow", blueprint: bp });
+  const preview = await s.call("delete_blueprint", { blueprint: "dialog-slow" });
+  const done = await s.call("delete_blueprint", { blueprint: "dialog-slow", confirm_token: preview.data.confirm_token });
+  check(/^Deleted/.test(done.summary) && preview.data.token_expires_in_seconds === 3600, `a box answered after more than ten minutes still counts (${done.summary})`);
   s.close();
 }
 
