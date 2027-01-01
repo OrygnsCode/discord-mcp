@@ -88,8 +88,29 @@ export const ERROR_CLASSES = [
   "other",
 ] as const;
 export type ErrorClass = (typeof ERROR_CLASSES)[number];
-// expired: a confirm_token that came back after its time ran out.
-export const GATE_EVENTS = ["preview", "confirmed", "declined", "expired"] as const;
+// What became of changes that need confirming.
+export const GATE_EVENTS = [
+  "preview",
+  // However it was said.
+  "confirmed",
+  "declined",
+  // A confirm_token that came back after its time ran out.
+  "expired",
+  // Confirmed by the token alone, where the app shows no dialog.
+  "token_yes",
+  // A dialog in the app, and how it came back: agreed to, turned down, closed
+  // without an answer, sent without its tick, or closed by the app before
+  // anyone could read it. Unanswered is counted as it opens and taken back
+  // when an answer comes, since a call that is cancelled, or an app that
+  // sends nothing back, need not reach the gate again.
+  "box",
+  "box_yes",
+  "box_no",
+  "box_closed",
+  "box_unticked",
+  "box_app",
+  "box_unanswered",
+] as const;
 export type GateEvent = (typeof GATE_EVENTS)[number];
 
 export interface DayTally {
@@ -327,10 +348,21 @@ export function noteDiscordReached(): void {
   reachedDay = utcDay();
 }
 
-export function noteGate(event: GateEvent): void {
+export function noteGate(...events: GateEvent[]): void {
   if (!counting) return;
   const r = today();
-  r.tally.gate[event] = (r.tally.gate[event] ?? 0) + 1;
+  for (const event of events) r.tally.gate[event] = (r.tally.gate[event] ?? 0) + 1;
+  changed(r);
+}
+
+// Takes back one counted at that time. Past midnight that day's count is
+// closed, and it stays.
+export function takeBackGate(event: GateEvent, countedAt: number): void {
+  if (!counting || utcDay(new Date(countedAt)) !== utcDay()) return;
+  const r = today();
+  const left = (r.tally.gate[event] ?? 0) - 1;
+  if (left > 0) r.tally.gate[event] = left;
+  else delete r.tally.gate[event];
   changed(r);
 }
 

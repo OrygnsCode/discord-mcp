@@ -17,12 +17,19 @@ interface RequestScope {
   clientCapabilities?: () => ClientCapabilities | undefined;
   // Whether the tool being called can change something in a server.
   changes?: boolean;
+  // When the call reached this server.
+  arrivedAt?: number;
 }
 
 const storage = new AsyncLocalStorage<RequestScope>();
 
 export function runInRequest<T>(scope: RequestScope, fn: () => T): T {
-  return storage.run(scope, fn);
+  return storage.run({ ...scope, arrivedAt: scope.arrivedAt ?? Date.now() }, fn);
+}
+
+// When this call reached the server, before any of its own work.
+export function requestArrivedAt(): number | undefined {
+  return storage.getStore()?.arrivedAt;
 }
 
 export function currentRequest(): ServerContext | undefined {

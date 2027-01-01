@@ -7,10 +7,10 @@ import {
 } from "@modelcontextprotocol/server";
 import { ok, fail } from "./envelope.js";
 import { getActingBot, getTargetServer, getTargetServerId } from "./discord/actingContext.js";
-import { appCanShowDialog, currentRequest } from "./requestContext.js";
+import { appCanShowDialog, currentRequest, requestArrivedAt } from "./requestContext.js";
 import { quoted, visibleOnly } from "./discord/names.js";
 import { setting, settingSource } from "./settings.js";
-import { noteGate } from "./usageStats.js";
+import { noteGate, takeBackGate } from "./usageStats.js";
 
 // The confirmation gate for destructive operations, per tool-catalog 1.4.
 //
@@ -57,7 +57,13 @@ interface PendingConfirmation {
 interface PendingDialog extends PendingConfirmation {
   // The token that opened the dialog, spent once the dialog is answered.
   token?: string;
+  askedAt: number;
 }
+
+// A dialog that comes back without a yes sooner than this was closed by the
+// app itself: some do that in a mode that does not stop to ask. Counted
+// apart, since nobody saw it.
+const APP_ANSWER_MS = 2_000;
 
 const pending = new Map<string, PendingConfirmation>();
 const dialogs = new Map<string, PendingDialog>();
@@ -297,7 +303,7 @@ export function gateKeeping(input: GateInput): GateOutcome {
     if (dialog) return { answer: askInDialog(input, argsHash, input.confirmToken, entry.kept) };
     spend(input.confirmToken, "used", now);
     if (refuse) return { answer: refuseWithoutDialog(input) };
-    noteGate("confirmed");
+    noteGate("confirmed", "token_yes");
     return { answer: null, kept: entry.kept };
   }
 
@@ -363,10 +369,12 @@ function askInDialog(input: GateInput, argsHash: string, token?: string, kept?: 
   dialogs.set(id, {
     tool: input.tool,
     argsHash,
+    askedAt: Date.now(),
     expiresAt: Date.now() + DIALOG_TTL_MS,
     ...(token ? { token } : {}),
     ...(kept !== undefined ? { kept } : {}),
   });
+  noteGate("box", "box_unanswered");
   return inputRequired({
     inputRequests: {
       confirm: inputRequired.elicit({
@@ -390,12 +398,25 @@ function askInDialog(input: GateInput, argsHash: string, token?: string, kept?: 
 
 function answerFromDialog(input: GateInput, argsHash: string, id: string): GateOutcome {
   // Read before the answer is taken, which removes the dialog.
-  const kept = dialogs.get(id)?.kept;
+  const entry = dialogs.get(id);
+  const open = entry !== undefined && entry.expiresAt > Date.now() && entry.tool === input.tool && entry.argsHash === argsHash;
   const answer = dialogAnswer(input, argsHash, id);
-  const said = (answer as { content?: Array<{ text?: string }> } | null)?.content?.[0]?.text ?? "";
-  if (answer === null) noteGate("confirmed");
-  else if (/"confirmation": "(?:declined|not_ticked|cancelled)"/.test(said)) noteGate("declined");
-  return answer === null ? { answer, kept } : { answer };
+  if (open) noteDialogEnd(entry.askedAt);
+  return answer === null ? { answer, kept: entry?.kept } : { answer };
+}
+
+// How a dialog came back, for the usage stats. With no answer in it, it stays
+// counted as unanswered (askInDialog).
+function noteDialogEnd(askedAt: number): void {
+  const ctx = currentRequest();
+  if (ctx?.mcpReq.signal.aborted) return noteGate("declined");
+  const answer = inputResponse(ctx?.mcpReq.inputResponses, "confirm");
+  if (answer.kind !== "elicit") return;
+  takeBackGate("box_unanswered", askedAt);
+  if (answer.action === "accept" && answer.content?.confirm === true) return noteGate("confirmed", "box_yes");
+  if ((requestArrivedAt() ?? Date.now()) - askedAt < APP_ANSWER_MS) return noteGate("declined", "box_app");
+  if (answer.action === "decline") return noteGate("declined", "box_no");
+  noteGate("declined", answer.action === "accept" ? "box_unticked" : "box_closed");
 }
 
 function dialogAnswer(input: GateInput, argsHash: string, id: string): GateResult {

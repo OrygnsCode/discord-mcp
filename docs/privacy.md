@@ -36,7 +36,8 @@ no ID for your install.
   token, or one that only lists its tools, sends nothing.
 - A day's tool counts are sent with the next day's report.
 - The setup wizard sends one short report when it ends, including when you
-  quit it.
+  quit it. After a first setup it also asks how you found discord-mcp. Enter
+  skips that, and nothing is sent for it then.
 
 ### What a daily report holds
 
@@ -54,7 +55,9 @@ app that is not on the list, described below.
 | Servers | How many servers the bots are in: `0`, `1`, `2-5`, `6-20`, or `21+`. With `DISCORD_MCP_ALLOWED_SERVERS` set, only those count. |
 | Largest server | Members of the largest one: `<50`, `50-500`, `500-5k`, or `5k+`. |
 | Install age | Days since the install first reported: `0`, `1-7`, `8-30`, `31-90`, or `90+`. |
+| Days used | On how many of the last seven days the install was used: `1`, `2-3`, or `4+`. |
 | First of week, month, ever | Whether today is the install's first active day of the week, of the month, and ever. This is how weekly and monthly use is counted without an ID. |
+| Date | The day it is sent, in UTC. |
 | Report number | A random number, new each day, so a report sent twice is counted once. |
 
 And for each of the last few days it was used (up to seven):
@@ -62,7 +65,7 @@ And for each of the last few days it was used (up to seven):
 | Field | Values |
 |---|---|
 | Tools | Each tool called that day, with how often, and how often it failed: `1-9`, `10-99`, or `100+`. |
-| Confirmations | How many previews were shown, confirmed, declined, and confirmed too late, in the same bands. |
+| Confirmations | How many previews were shown, confirmed, declined, and confirmed too late, in the same bands. Also how many were confirmed without a confirmation box, how many boxes were shown, and how those ended: yes, no, closed, sent without the tick, closed by the app itself (back in under two seconds without a yes), or not answered. |
 | Errors | Failed calls by kind (missing permission, a role the bot ranks below, intents off, rate limited, not found, a name more than one thing has, invalid parameters, a server limit or missing boost, a file or link that did not work, an expired or used confirmation, no token, network, an error from Discord, other), in the same bands. |
 | Error numbers | For failed calls that fit none of those kinds: the tool and the number Discord answered with (like `50035`, or the HTTP status), never its message, in the same bands. At most 30 a day. |
 | AI apps | Which apps from the fixed list were used that day. For an app not on the list, the name it gives itself, cut to lowercase letters, digits and dashes (at most 32 characters, no long numbers, nothing with an `@`), up to three a day. |
@@ -78,13 +81,20 @@ Every value is one of a fixed list, or a version number.
 | Path | First setup, adding a bot, re-registering, or upgrading. |
 | Outcome | Completed, unfinished, cancelled, or failed. |
 | Apps | Where it registered the server: Claude Desktop, Claude Code, Cursor, Windsurf, or a printed snippet. |
-| What went wrong along the way | Any of these: a token prompt that could not hide what was typed; a token that came with spaces, quotes, or invisible characters to take out; Ctrl+V or other keys typed where the token should have been pasted; a token with characters no token has; a token Discord rejected, and whether it looked like the Client Secret, the Public Key, or an ID; Discord answering busy, blocked, or with an error of its own; a connection that worked only on a second try; intents that were off; a bot in no server yet, or whose servers could not be listed; a copy out of npx's cache that failed; an app config file that was not valid JSON. |
+| What went wrong along the way | Any of these: a token prompt that could not hide what was typed; a token that came with spaces, quotes, or invisible characters to take out; Ctrl+V or other keys typed where the token should have been pasted; Enter pressed with nothing pasted; a token with characters no token has; a token Discord rejected, and whether it looked like the Client Secret, the Public Key, or an ID; Discord answering busy, blocked, or with an error of its own; a connection that worked only on a second try; intents that were off; a bot in no server yet, or whose servers could not be listed; a copy out of npx's cache that failed; an app config file that was not valid JSON. |
+| Token | For a setup that got to the bot token: whether one was accepted, how many were entered (`0`, `1`, `2-3`, or `4+`), and how long it took (`<1m`, `1-5m`, `5-15m`, or `15m+`). With several bots, this is about the first. |
 | Step | For a setup that did not complete, the step it stopped at: starting, the token, the intents, naming the bot, the invite, the default server, saving, or registering. |
 | Error | For a setup that failed, the kind of error (network, certificate, files, terminal, a Node.js older than it supports, or other) and its code from a fixed list, like `ENOTFOUND` or `EPERM`. When it failed on a file, which of its own files that was: the settings folder, `.env`, `bots.json`, the AI app's config file or its backup, or other. Never the path. |
+| Date | The day it is sent, in UTC. |
 | Report number | A random number, so a report sent twice is counted once. |
 
 The error's own text is never sent. It can hold your file paths, your user
 name, or even your bot token.
+
+If you say how you found discord-mcp, the answer is sent by itself: which of
+the choices it was (an AI, a directory, GitHub or npm, Google, YouTube, Reddit
+or Discord, a friend, or somewhere else), with the date, the version, how it
+was installed, and a report number of its own. It is only added to a count.
 
 ### Where it goes
 

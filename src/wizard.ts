@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { VERSION } from "./config.js";
-import { sendSetupEvent, SETUP_CODES, type SetupEvent } from "./usageReport.js";
+import { FOUND, sendFound, sendSetupEvent, SETUP_CODES, type Found, type SetupEvent } from "./usageReport.js";
 import { usageSwitch } from "./usageStats.js";
 import {
   envFilePath,
@@ -96,7 +96,8 @@ const input: {
   waiter: ((line: string | undefined) => void) | undefined;
   ended: boolean;
   started: boolean;
-  lastWasCR: boolean;
+  // When a carriage return last ended a line.
+  returnAt: number | undefined;
   error: unknown;
   // Told what has been typed so far on the line being read, after each piece
   // of input.
@@ -107,7 +108,7 @@ const input: {
   waiter: undefined,
   ended: false,
   started: false,
-  lastWasCR: false,
+  returnAt: undefined,
   error: undefined,
   typed: undefined,
 };
@@ -122,6 +123,11 @@ function deliverLine(line: string | undefined): void {
   }
 }
 
+// How close behind a \r a \n belongs to it. Later than that it is an Enter of
+// its own: on macOS and Linux, Enter is \r where the token is typed, since
+// that is hidden, and \n at the question after it.
+const PAIR_MS = 250;
+
 function feedInput(text: string): void {
   for (const ch of text) {
     if (ch === ETX) {
@@ -130,12 +136,12 @@ function feedInput(text: string): void {
       deliverLine(undefined);
       return;
     }
-    if (ch === "\n" && input.lastWasCR) {
+    if (ch === "\n" && input.returnAt !== undefined && performance.now() - input.returnAt < PAIR_MS) {
       // The tail of a \r\n pair; the \r already delivered the line.
-      input.lastWasCR = false;
+      input.returnAt = undefined;
       continue;
     }
-    input.lastWasCR = ch === "\r";
+    input.returnAt = ch === "\r" ? performance.now() : undefined;
     if (ch === "\r" || ch === "\n") {
       const line = input.buffer;
       input.buffer = "";
@@ -301,13 +307,9 @@ async function fetchAppInfo(token: string): Promise<{ app?: AppInfo; status: num
   };
 }
 
-// Where Ctrl+V does not paste, how to.
+// What pastes in a terminal on this system, where Ctrl+V may not.
 const PASTE_KEY =
-  process.platform === "win32"
-    ? "Paste with a right-click instead."
-    : process.platform === "darwin"
-      ? "Paste with Cmd+V instead."
-      : "Paste with Ctrl+Shift+V or a right-click instead.";
+  process.platform === "win32" ? "a right-click" : process.platform === "darwin" ? "Cmd+V" : "Ctrl+Shift+V or a right-click";
 
 // Pastes that cannot be sent at all: what to say, and what the report notes.
 const UNSENDABLE: Partial<Record<TokenShape, { trouble: SetupTrouble; say: string[] }>> = {
@@ -315,7 +317,7 @@ const UNSENDABLE: Partial<Record<TokenShape, { trouble: SetupTrouble; say: strin
     trouble: "token_ctrl_v",
     say: [
       "Ctrl+V came through as a key instead of pasting the token. Some terminals",
-      `do that while typing is hidden. ${PASTE_KEY}`,
+      `do that while typing is hidden. Paste with ${PASTE_KEY} instead.`,
     ],
   },
   control: {
@@ -404,18 +406,25 @@ function savedFileOf(err: unknown): SetupFile {
   return file ?? "other";
 }
 
+// The first bot's token step, for the report: when it began, how long it took
+// once it is done, and how many tokens were entered.
+const tokenStep: { from?: number; took?: number; tries: number } = { tries: 0 };
+
 // Notes something that went wrong along the way, once, for the report.
 function note(trouble: SetupTrouble): void {
   const list = (setup.trouble ??= []);
   if (!list.includes(trouble)) list.push(trouble);
 }
 
-// The setup report goes once, however the wizard ends.
-let reported = false;
-async function sendReportOnce(): Promise<void> {
-  if (reported) return;
-  reported = true;
-  await sendSetupEvent(setup).catch(() => false);
+// The setup report goes once, however the wizard ends. Asked for again, it is
+// the same one, so whoever ends the process can wait for it.
+let report: Promise<unknown> | undefined;
+function sendReportOnce(): Promise<unknown> {
+  if (!report && tokenStep.from !== undefined) {
+    const { from, took, tries } = tokenStep;
+    setup.token = { accepted: took !== undefined, tries, ms: took ?? performance.now() - from };
+  }
+  return (report ??= sendSetupEvent(setup).catch(() => false));
 }
 
 const CANCELLED = "\nSetup cancelled. Nothing was changed beyond any step already confirmed.";
@@ -426,6 +435,9 @@ const CANCELLED = "\nSetup cancelled. Nothing was changed beyond any step alread
 // passed on by npm, so a second one within a second is that same press; a
 // later one stops at once.
 let interruptedAt: number | undefined;
+// Setup is done and the question after it is up (askHowFound). Ctrl+C then
+// ends the question, and nothing else.
+let afterSetup = false;
 function onInterrupt(): void {
   const now = Date.now();
   if (interruptedAt !== undefined) {
@@ -433,8 +445,13 @@ function onInterrupt(): void {
     return;
   }
   interruptedAt = now;
+  if (afterSetup) {
+    input.ended = true;
+    deliverLine(undefined);
+    return;
+  }
   // Already ending, and reported: nothing was cancelled.
-  if (reported) process.exit(130);
+  if (report) process.exit(130);
   if (input.waiter) {
     input.ended = true;
     deliverLine(undefined);
@@ -502,6 +519,8 @@ export async function runWizard(): Promise<void> {
     }
 
     await runFreshSetup(cfg);
+    // Whatever goes wrong in it, the setup before it is done.
+    if (!hasExisting && setup.outcome === "completed") await askHowFound().catch(() => undefined);
   } catch (err) {
     if (err instanceof Cancelled) {
       setup.outcome = "cancelled";
@@ -517,6 +536,57 @@ export async function runWizard(): Promise<void> {
   } finally {
     process.stdin.pause();
     await sendReportOnce();
+  }
+}
+
+// How long the last question waits before it skips itself, so that a setup
+// run by something other than a person still ends.
+const FOUND_WAIT_MS = 60_000;
+
+// The one question for us, after everything else is done and said: how they
+// found this. Only after a first setup, at a terminal, with usage stats on.
+// The setup report goes out while it is open, so closing the window here
+// loses nothing. However it is left, the setup stays done.
+async function askHowFound(): Promise<void> {
+  if (!usageSwitch().on || !process.stdin.isTTY || input.ended) return;
+  afterSetup = true;
+  void sendReportOnce();
+  // Lines typed before the question was there are not answers to it. A
+  // terminal hands them over one at a time, so they get a moment to arrive.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  input.lines.length = 0;
+  if (input.ended) return;
+  const options = Object.entries(FOUND) as Array<[Found, string]>;
+  console.log(`  ${bold("One last thing: how did you find discord-mcp?")} ${dim("(Enter skips it)")}`);
+  options.forEach(([, label], i) => console.log(`    ${bold(String(i + 1))}. ${label}`));
+  let found: Found | undefined;
+  for (let asked = 0; asked < 2 && !found; asked += 1) {
+    process.stdout.write(`  Choose 1-${options.length} ${dim("[skip]")}: `);
+    const answer = (await lineWithin(FOUND_WAIT_MS))?.trim();
+    if (answer === undefined) console.log("");
+    if (!answer || answer.toLowerCase() === "q") break;
+    found = /^\d+$/.test(answer) ? options[Number(answer) - 1]?.[0] : undefined;
+    if (!found && asked === 0) console.log(yellow(`  Type a number from 1 to ${options.length}, or press Enter to skip.`));
+  }
+  if (found) console.log("  Thank you!");
+  console.log("");
+  // What is typed from here on is for the shell, and Ctrl+C ends at once.
+  process.stdin.pause();
+  afterSetup = false;
+  if (found) await sendFound(found);
+}
+
+// The next line typed, or undefined when none came in that time or the input
+// ended.
+async function lineWithin(ms: number): Promise<string | undefined> {
+  const timer = setTimeout(() => {
+    input.ended = true;
+    deliverLine(undefined);
+  }, ms);
+  try {
+    return await nextLine();
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -748,6 +818,8 @@ async function setupBot(opts: {
   console.log(`  These steps on video: ${underline(WALKTHROUGH_PORTAL_STEPS)}\n`);
 
   setup.step = "token";
+  const firstBot = tokenStep.from === undefined;
+  if (firstBot) tokenStep.from = performance.now();
   let token = "";
   let app: AppInfo | undefined;
   let sameTokenAgain = false;
@@ -755,9 +827,15 @@ async function setupBot(opts: {
     if (!sameTokenAgain) {
       const pasted = await askHidden("  Paste the bot token");
       token = cleanToken(pasted);
-      if (!token) continue;
+      if (!token) {
+        note("token_empty");
+        console.log(yellow(`  Nothing arrived. Paste the token with ${PASTE_KEY}, then press Enter.`));
+        continue;
+      }
+      const shape = tokenShape(token);
+      if (firstBot && shape !== "ctrl_v") tokenStep.tries += 1;
       if (token !== pasted) note("token_cleaned");
-      const unsendable = UNSENDABLE[tokenShape(token)];
+      const unsendable = UNSENDABLE[shape];
       if (unsendable) {
         note(unsendable.trouble);
         for (const line of unsendable.say) console.log(yellow(`  ${line}`));
@@ -770,6 +848,7 @@ async function setupBot(opts: {
     const lookup = await fetchAppInfo(token);
     app = lookup.app;
     if (app) {
+      if (firstBot) tokenStep.took = performance.now() - tokenStep.from!;
       console.log(`${green("ok.")} This is ${bold(app.botUsername)} (app: ${app.name}).`);
     } else if (lookup.status === 401) {
       console.log(red("rejected."));
@@ -821,9 +900,15 @@ async function setupBot(opts: {
   if (opts.askName) {
     setup.step = "name";
     const suggested = suggestBotName(app.botUsername, opts.takenNames);
-    const answer = await ask(
-      `\n  Short name to tell this bot apart ${dim(`[${suggested}]`)}: `
-    );
+    console.log("");
+    const prompt = `  Short name to tell this bot apart ${dim(`[${suggested}]`)}: `;
+    let answer = await ask(prompt);
+    // A bot's name is shown in the chat, so a token pasted here by mistake
+    // must not become one.
+    while (answer.length > 50 && tokenShape(cleanToken(answer)) === "ok") {
+      console.log(yellow("  That is a token, not a name. Type a short name, or press Enter to use the one shown."));
+      answer = await ask(prompt);
+    }
     name = answer ? uniqueBotName(answer, opts.takenNames) : suggested;
     console.log(`  Named ${bold(name)}.`);
   }

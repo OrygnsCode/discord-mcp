@@ -3,11 +3,12 @@
 //
 //   POST /discord-mcp/v1/ping    the daily report of an install
 //   POST /discord-mcp/v1/setup   one setup wizard run
+//   POST /discord-mcp/v1/found   how someone found it, asked after a first setup
 //   GET  /discord-mcp/v1/stats   the counts, for whoever holds STATS_TOKEN
 //
 // It answers nothing outside those paths.
 //
-// Both POST paths must stay up for good: every published version sends to
+// The POST paths must stay up for good: every published version sends to
 // them, including versions that can no longer be updated. Every value is
 // checked against a fixed list or pattern; anything else is counted as
 // "other" or dropped, so a report can never add a row of its own making.
@@ -22,7 +23,7 @@ const MAX_TOOLS = 250;
 // The most rows one report adds to: a week of every tool, used and failed,
 // and of error numbers, the most a client sends. A real report adds a few
 // dozen.
-const MAX_ROWS = 2800;
+const MAX_ROWS = 3200;
 // Tool and error number pairs a day can carry, and the shape of a number.
 const MAX_CODES = 30;
 const CODE_RE = /^(?:\d{1,6}|http_\d{3}|none)$/;
@@ -51,12 +52,17 @@ const BOTS = new Set(['1', '2-3', '4+']);
 const SERVERS = new Set(['0', '1', '2-5', '6-20', '21+']);
 const LARGEST = new Set(['<50', '50-500', '500-5k', '5k+']);
 const AGES = new Set(['0', '1-7', '8-30', '31-90', '90+']);
+// Since 2.6.0: on how many of the last seven days it was used.
+const USED = new Set(['1', '2-3', '4+']);
 const COUNTS = new Set(['1-9', '10-99', '100+']);
 // Since 2.2.0 the client also counts expired confirmations, failed calls
 // per tool (a day's `failed`), and the error kinds hierarchy, ambiguous,
 // server_limit, file, confirm and discord_error. An older client never
-// sends them.
-const GATE = new Set(['preview', 'confirmed', 'declined', 'expired']);
+// sends them. From 2.6.0, also how a confirmation was given or ended.
+const GATE = new Set([
+  'preview', 'confirmed', 'declined', 'expired', 'token_yes', 'box', 'box_yes', 'box_no', 'box_closed', 'box_unticked',
+  'box_app', 'box_unanswered',
+]);
 // Since 2.3.0 also no_server, community_required, blueprint_invalid,
 // discord_5xx, timeout and internal.
 const ERRORS = new Set([
@@ -85,17 +91,23 @@ const SETUP_CODES = new Set([
 ]);
 const SETUP_TROUBLE = new Set([
   'input_visible', 'token_cleaned', 'token_ctrl_v', 'token_control', 'token_unusable', 'token_secret', 'token_id', 'token_public_key',
-  'token_rejected', 'discord_429', 'discord_403', 'discord_5xx', 'discord_other', 'network_retry',
+  'token_rejected', 'token_empty', 'discord_429', 'discord_403', 'discord_5xx', 'discord_other', 'network_retry',
   'intents_off', 'no_servers', 'servers_unlisted', 'npx_copy_failed', 'config_invalid',
 ]);
 const NODE_RE = /^[1-9]\d$/;
+// The wizard's token step: whether one was accepted, how many were entered,
+// and how long it took.
+const ACCEPTED = new Set(['yes', 'no']);
+const TRIES = new Set(['0', '1', '2-3', '4+']);
+const TOOK = new Set(['<1m', '1-5m', '5-15m', '15m+']);
+const FOUND = new Set(['ai', 'directory', 'github', 'google', 'youtube', 'community', 'friend', 'other']);
+const KINDS = { ping: [cleanPing, pingRows], setup: [cleanSetup, setupRows], found: [cleanFound, foundRows] };
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (request.method === 'POST' && (url.pathname === `${BASE}/ping` || url.pathname === `${BASE}/setup`)) {
-      return receive(request, env, url.pathname === `${BASE}/ping` ? 'ping' : 'setup');
-    }
+    const kind = url.pathname.startsWith(`${BASE}/`) ? url.pathname.slice(BASE.length + 1) : '';
+    if (request.method === 'POST' && Object.hasOwn(KINDS, kind)) return receive(request, env, kind);
     // Everything else is private. A failed check answers 404, like an
     // address that does not exist, and an unset STATS_TOKEN refuses all.
     if (request.method === 'GET' && url.pathname === `${BASE}/stats` && (await authorized(request, env))) {
@@ -149,8 +161,9 @@ async function receive(request, env, kind) {
   const now = Date.now();
   const today = isoDay(now);
   const country = typeof request.cf?.country === 'string' && COUNTRY_RE.test(request.cf.country) ? request.cf.country : 'XX';
-  const clean = kind === 'ping' ? cleanPing(body, now) : cleanSetup(body);
-  const rows = kind === 'ping' ? pingRows(clean, today, country) : setupRows(clean, today);
+  const [cleaned, rowsOf] = KINDS[kind];
+  const clean = cleaned(body, now);
+  const rows = rowsOf(clean, today, country);
 
   // One transaction: the report's number, the counts, the log. A number
   // seen before (a report sent again after an answer that never arrived)
@@ -169,12 +182,18 @@ async function receive(request, env, kind) {
          FROM json_each(?1) WHERE (${fresh}) = 1
          ON CONFLICT (day, metric, key) DO UPDATE SET n = n + 1`,
       ).bind(JSON.stringify(rows), body.nonce),
-      env.DB.prepare(`INSERT INTO log (ts, kind, body) SELECT ?1, ?3, ?4 WHERE (${fresh}) = 1`).bind(
-        new Date(now).toISOString(),
-        body.nonce,
-        kind,
-        JSON.stringify({ ...clean, country }),
-      ),
+      // How someone found it is only counted: in the log it would sit next to
+      // the setup report it came after.
+      ...(kind === 'found'
+        ? []
+        : [
+            env.DB.prepare(`INSERT INTO log (ts, kind, body) SELECT ?1, ?3, ?4 WHERE (${fresh}) = 1`).bind(
+              new Date(now).toISOString(),
+              body.nonce,
+              kind,
+              JSON.stringify({ ...clean, country }),
+            ),
+          ]),
     ]);
   } catch (err) {
     console.error('report not recorded', String(err));
@@ -275,6 +294,7 @@ export function cleanPing(body, now) {
     servers: pick(body.servers, SERVERS, 'unknown'),
     largest: pick(body.largest, LARGEST, 'unknown'),
     age: pick(body.age, AGES),
+    ...(body.used !== undefined ? { used: pick(body.used, USED) } : {}),
     first: { week: first.week === true, month: first.month === true, ever: first.ever === true },
     days,
   };
@@ -283,8 +303,10 @@ export function cleanPing(body, now) {
 // From 2.1.1 a run also says which major Node.js it ran on and what went
 // wrong along the way; one that did not complete, where it stopped; and one
 // that failed, the kind of error and its code. From 2.3.0 a run that failed
-// on files also says which of its files. Earlier versions send none of
-// these, and nothing is counted for a field that is not there.
+// on files also says which of its files. From 2.6.0 a run that got to the
+// token step says how that went.
+// Earlier versions send none of these, and nothing is counted for a field
+// that is not there.
 export function cleanSetup(body) {
   const outcome = pick(body.outcome, OUTCOMES);
   const trouble = Array.isArray(body.trouble) ? body.trouble.slice(0, SETUP_TROUBLE.size) : [];
@@ -297,11 +319,21 @@ export function cleanSetup(body) {
     apps: [...new Set((Array.isArray(body.apps) ? body.apps : []).slice(0, 5).map((a) => pick(a, SETUP_APPS)))],
     ...(body.node !== undefined ? { node: typeof body.node === 'string' && NODE_RE.test(body.node) ? body.node : 'other' } : {}),
     ...(trouble.length > 0 ? { trouble: [...new Set(trouble.map((t) => pick(t, SETUP_TROUBLE)))] } : {}),
+    ...(body.tries !== undefined ? { accepted: pick(body.accepted, ACCEPTED), tries: pick(body.tries, TRIES), took: pick(body.took, TOOK) } : {}),
     ...(outcome !== 'completed' && body.step !== undefined ? { step: pick(body.step, SETUP_STEPS) } : {}),
     ...(outcome === 'failed' && body.error !== undefined ? { error: pick(body.error, SETUP_ERRORS) } : {}),
     ...(outcome === 'failed' && body.error !== undefined && body.code !== undefined ? { code: pick(body.code, SETUP_CODES) } : {}),
     ...(outcome === 'failed' && body.error === 'files' && body.file !== undefined ? { file: pick(body.file, SETUP_FILES) } : {}),
   };
+}
+
+// How someone found discord-mcp, from a fixed list, after a first setup.
+export function cleanFound(body) {
+  return { v: version(body.v), install: pick(body.install, INSTALLS), found: pick(body.found, FOUND) };
+}
+
+export function foundRows(r, today) {
+  return r.install === 'source' ? [[today, 'dev_pings', 'found']] : [[today, 'found', r.found]];
 }
 
 // The rows a report adds one to. A report from a source checkout is
@@ -328,6 +360,15 @@ export function pingRows(r, today, country) {
   if (r.first.week) rows.push([today, 'first_week', firstKey]);
   if (r.first.month) rows.push([today, 'first_month', firstKey]);
   if (r.first.ever) rows.push([today, 'first_ever', firstKey]);
+  // By how long it has been installed: a new install cannot have used many
+  // days yet. In a container without a saved state every day is the first.
+  // used_days counts an install on each day it is used; used_week only on its
+  // first day of a week, so that over a week each install counts once.
+  if (r.used) {
+    const key = `${r.ctx === 'container' ? 'container' : r.age}|${r.used}`;
+    rows.push([today, 'used_days', key]);
+    if (r.first.week) rows.push([today, 'used_week', key]);
+  }
   for (const d of r.days) {
     rows.push([d.d, 'reports', '']);
     for (const [tool, band] of Object.entries(d.tools)) rows.push([d.d, 'tool', `${tool}|${band}`]);
@@ -352,6 +393,7 @@ export function setupRows(r, today) {
   for (const app of r.apps) rows.push([today, 'setup_app', app]);
   if (r.node) rows.push([today, 'setup_node', `${r.outcome}|${r.node}`]);
   for (const t of r.trouble ?? []) rows.push([today, 'setup_trouble', `${r.outcome}|${t}`]);
+  if (r.tries) rows.push([today, 'setup_token', `${r.accepted}|${r.tries}|${r.took}`]);
   if (r.step) rows.push([today, 'setup_step', `${r.outcome}|${r.step}`]);
   if (r.error) rows.push([today, 'setup_error', `${r.step ?? '-'}|${r.error}`]);
   if (r.code) rows.push([today, 'setup_code', `${r.error}|${r.code}`]);
@@ -396,7 +438,7 @@ async function stats(db, days) {
   const perDay = {};
   const totals = {};
   for (const { day, metric, key, n } of results) {
-    if (['pings', 'first_week', 'first_month', 'first_ever', 'reports', 'dev_pings'].includes(metric) && key !== 'setup' && key !== 'container') {
+    if (['pings', 'first_week', 'first_month', 'first_ever', 'reports', 'dev_pings'].includes(metric) && key !== 'setup' && key !== 'found' && key !== 'container') {
       perDay[day] ??= { pings: 0, first_week: 0, first_month: 0, first_ever: 0, reports: 0, dev_pings: 0 };
       perDay[day][metric] += n;
       continue;

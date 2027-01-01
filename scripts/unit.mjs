@@ -11694,8 +11694,8 @@ try {
     await new Promise((r) => setTimeout(r, 50));
     check(sent.length === 1 && sent[0].url === "https://telemetry.orygn.tech/discord-mcp/v1/ping", `usage: the first call that reached Discord sends today's report (${sent.length})`);
     const r = sent[0]?.body ?? {};
-    check(JSON.stringify(Object.keys(r).sort()) === JSON.stringify(["age", "app", "bots", "ctx", "day", "days", "first", "install", "largest", "nonce", "os", "s", "servers", "v"]), `usage: the report holds these fields and nothing else (${Object.keys(r).sort().join(",")})`);
-    check(r.s === 1 && r.day === today && /^[0-9a-f]{32}$/.test(r.nonce) && r.app === "claude-desktop" && r.install === "source" && r.bots === "1" && r.servers === "2-5" && r.largest === "50-500" && r.age === "0", "usage: with these values");
+    check(JSON.stringify(Object.keys(r).sort()) === JSON.stringify(["age", "app", "bots", "ctx", "day", "days", "first", "install", "largest", "nonce", "os", "s", "servers", "used", "v"]), `usage: the report holds these fields and nothing else (${Object.keys(r).sort().join(",")})`);
+    check(r.s === 1 && r.day === today && /^[0-9a-f]{32}$/.test(r.nonce) && r.app === "claude-desktop" && r.install === "source" && r.bots === "1" && r.servers === "2-5" && r.largest === "50-500" && r.age === "0" && r.used === "1", "usage: with these values");
     check(r.first?.week === true && r.first.month === true && r.first.ever === true, "usage: and today as the install's first day");
     const y = r.days?.[0];
     check(r.days?.length === 1 && y.d === yesterday && y.tools.send_message === "10-99" && y.tools.read_messages === "1-9" && y.gate.preview === "1-9" && y.gate.confirmed === "1-9" && y.errors.permission === "1-9" && JSON.stringify(y.failed) === JSON.stringify({ send_message: "1-9" }) && y.apps.sort().join() === "claude-desktop,cursor", `usage: yesterday's counts, added up across processes and banded (${JSON.stringify(y)})`);
@@ -11873,6 +11873,339 @@ try {
     else process.env.DISCORD_MCP_DATA_DIR = saved.data;
     process.env.DISCORD_MCP_TELEMETRY = saved.tel;
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// --- usage stats: how confirmations end ---
+{
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const stats = await import("../dist/usageStats.js");
+  const report = await import("../dist/usageReport.js");
+  const { gateDestructive, gateKeeping, __testing: gate } = await import("../dist/safety.js");
+  const { runInRequest, requestArrivedAt } = await import("../dist/requestContext.js");
+  const { runWithActingContext } = await import("../dist/discord/actingContext.js");
+  const saved = Object.fromEntries(["DISCORD_MCP_DATA_DIR", "DISCORD_MCP_TELEMETRY", "DISCORD_MCP_CONFIRM", "DISCORD_MCP_SAFE_MODE"].map((k) => [k, process.env[k]]));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dmcp-gate-"));
+  process.env.DISCORD_MCP_DATA_DIR = dir;
+  process.env.DISCORD_MCP_TELEMETRY = "on";
+  delete process.env.DISCORD_MCP_CONFIRM;
+  delete process.env.DISCORD_MCP_SAFE_MODE;
+  const FORM = { elicitation: { form: {} } };
+  const call = (input, { state, responses, aborted = false, app = FORM, arrivedAt } = {}) => {
+    const controller = new AbortController();
+    if (aborted) controller.abort();
+    const ctx = { mcpReq: { requestState: () => state, inputResponses: responses, signal: controller.signal } };
+    return runInRequest({ ctx, clientCapabilities: () => app, ...(arrivedAt ? { arrivedAt } : {}) }, () => runWithActingContext(() => gateKeeping(input).answer));
+  };
+  const g = { tool: "delete_channel", args: { channel: "1" }, previewSummary: "Would delete #general." };
+  const tokenOf = (res) => JSON.parse(res.content[0].text).data.confirm_token;
+  const counts = () => ({ ...(stats.__testing.running()?.tally.gate ?? {}) });
+  // What one piece of work added to the counts.
+  const added = (fn) => {
+    const before = counts();
+    const out = fn();
+    const after = counts();
+    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])];
+    return { out, added: Object.fromEntries(keys.map((k) => [k, (after[k] ?? 0) - (before[k] ?? 0)]).filter(([, n]) => n !== 0)) };
+  };
+  const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+  const openBox = (input = g, opts = {}) => call({ ...input, confirmToken: tokenOf(call(input, opts)) }, opts);
+  const aged = (ask, ms) => { gate.dialogs.get(ask.requestState).askedAt -= ms; return ask; };
+  const reply = (action, content) => ({ confirm: { action, ...(content ? { content } : {}) } });
+  const yes = reply("accept", { confirm: true });
+  try {
+    stats.__testing.reset();
+    stats.startCounting({ hasBot: true });
+
+    let r = added(() => call(g));
+    check(same(r.added, { preview: 1 }), `gate stats: a preview counts as one (${JSON.stringify(r.added)})`);
+    const token = tokenOf(r.out);
+    r = added(() => call({ ...g, confirmToken: token }));
+    check(same(r.added, { box: 1, box_unanswered: 1 }) && r.out.resultType === "input_required", `gate stats: a dialog that opened counts as one, and as not answered yet (${JSON.stringify(r.added)})`);
+
+    // Every way a dialog comes back, from somebody who took their time and
+    // from an app that did it by itself.
+    const ways = [
+      ["a ticked yes", yes, { confirmed: 1, box_yes: 1 }, { confirmed: 1, box_yes: 1 }],
+      ["a no", reply("decline"), { declined: 1, box_no: 1 }, { declined: 1, box_app: 1 }],
+      ["closed", reply("cancel"), { declined: 1, box_closed: 1 }, { declined: 1, box_app: 1 }],
+      ["sent without the tick", reply("accept", { confirm: false }), { declined: 1, box_unticked: 1 }, { declined: 1, box_app: 1 }],
+      ["sent with no form in it", reply("accept"), { declined: 1, box_unticked: 1 }, { declined: 1, box_app: 1 }],
+      ["a tick that is a word, not a tick", reply("accept", { confirm: "true" }), { declined: 1, box_unticked: 1 }, { declined: 1, box_app: 1 }],
+      ["an action nobody knows", reply("whatever"), {}, {}],
+      ["no answer in it", {}, {}, {}],
+      ["nothing at all", undefined, {}, {}],
+    ];
+    for (const [name, responses, slow, quick] of ways) {
+      for (const [ms, want] of [[9000, slow], [0, quick]]) {
+        const ask = aged(openBox(), ms);
+        r = added(() => call(g, { state: ask.requestState, responses }));
+        // An answer takes back the not-answered its dialog opened with.
+        check(same(r.added, want.confirmed || want.declined ? { ...want, box_unanswered: -1 } : want) && (r.out === null) === (want.confirmed === 1), `gate stats: ${name}, after ${ms / 1000} s (${JSON.stringify(r.added)})`);
+        const second = added(() => call(g, { state: ask.requestState, responses }));
+        check(same(second.added, {}) && second.out?.isError === true, `gate stats: ${name}: the same answer sent again counts nothing`);
+      }
+    }
+    {
+      const ask = aged(openBox(), 9000);
+      r = added(() => call(g, { state: ask.requestState, responses: yes, aborted: true }));
+      check(same(r.added, { declined: 1 }), `gate stats: a call cancelled while the dialog was open (${JSON.stringify(r.added)})`);
+    }
+    // Two seconds is the line, and it is the answer arriving that counts, not
+    // how long the tool then took to get to the gate.
+    for (const [ms, want] of [[1999, "box_app"], [2000, "box_no"]]) {
+      const ask = openBox();
+      const askedAt = gate.dialogs.get(ask.requestState).askedAt;
+      r = added(() => call(g, { state: ask.requestState, responses: reply("decline"), arrivedAt: askedAt + ms }));
+      check(r.added[want] === 1, `gate stats: a no after ${ms} ms counts as ${want} (${JSON.stringify(r.added)})`);
+    }
+    {
+      const ask = aged(openBox(), 8000);
+      const askedAt = gate.dialogs.get(ask.requestState).askedAt;
+      r = added(() => call(g, { state: ask.requestState, responses: reply("cancel"), arrivedAt: askedAt + 300 }));
+      check(r.added.box_app === 1, `gate stats: closed by the app at once, then eight seconds of the tool's own work, is still the app (${JSON.stringify(r.added)})`);
+      const scope = runInRequest({}, () => requestArrivedAt());
+      check(Math.abs(scope - Date.now()) < 1000 && requestArrivedAt() === undefined, "gate stats: a call knows when it arrived");
+    }
+
+    // After its time, and things that are no answer to a dialog.
+    {
+      const ask = openBox();
+      gate.dialogs.get(ask.requestState).expiresAt = Date.now() - 1;
+      r = added(() => call(g, { state: ask.requestState, responses: yes }));
+      check(same(r.added, {}) && r.out.isError === true, `gate stats: a yes after the dialog's time is no yes, and it stays not answered (${JSON.stringify(r.added)})`);
+      // Opened before midnight: that day's count is closed, and today's is
+      // not made less for it.
+      const night = openBox();
+      gate.dialogs.get(night.requestState).askedAt -= 86_400_000;
+      r = added(() => call(g, { state: night.requestState, responses: yes }));
+      check(same(r.added, { confirmed: 1, box_yes: 1 }), `gate stats: one opened the day before is not taken off today's (${JSON.stringify(r.added)})`);
+      r = added(() => call(g, { state: "made-up", responses: yes }));
+      check(same(r.added, {}) && r.out.isError === true, "gate stats: an answer to no dialog of ours counts nothing");
+      const mine = aged(openBox(), 9000);
+      const other = { ...g, args: { channel: "2" } };
+      r = added(() => call(other, { state: mine.requestState, responses: yes }));
+      check(same(r.added, {}) && r.out.isError === true, "gate stats: nor does one for another action");
+      r = added(() => call(g, { state: mine.requestState, responses: yes }));
+      check(same(r.added, { confirmed: 1, box_yes: 1, box_unanswered: -1 }), "gate stats: and the right one still counts after it");
+    }
+
+    // The token alone, where the app shows no dialog.
+    r = added(() => call({ ...g, confirmToken: tokenOf(call(g, { app: {} })) }, { app: {} }));
+    check(same(r.added, { preview: 1, confirmed: 1, token_yes: 1 }) && r.out === null, `gate stats: a yes by the token alone (${JSON.stringify(r.added)})`);
+    {
+      const t = tokenOf(call(g, { app: {} }));
+      gate.pending.get(t).expiresAt = Date.now() - 1;
+      r = added(() => call({ ...g, confirmToken: t }, { app: {} }));
+      check(same(r.added, { expired: 1 }), `gate stats: a token after its time (${JSON.stringify(r.added)})`);
+      r = added(() => call({ ...g, confirmToken: "0".repeat(32) }, { app: {} }));
+      check(same(r.added, {}), "gate stats: a made-up token counts nothing");
+      const dry = tokenOf(call(g, { app: {} }));
+      r = added(() => call({ ...g, confirmToken: dry, dryRun: true }, { app: {} }));
+      check(same(r.added, {}), "gate stats: a dry run with a token counts nothing");
+    }
+    // A plan that only a dialog confirms.
+    {
+      const plan = { ...g, tool: "execute_build_plan", dialogOnly: true };
+      r = added(() => call(plan));
+      const ask = aged(r.out, 5000);
+      check(same(r.added, { box: 1, box_unanswered: 1 }), "gate stats: a dialog with no preview of its own");
+      r = added(() => call(plan, { state: ask.requestState, responses: yes }));
+      check(same(r.added, { confirmed: 1, box_yes: 1, box_unanswered: -1 }), "gate stats: and its yes");
+    }
+    process.env.DISCORD_MCP_CONFIRM = "dialog";
+    r = added(() => call(g, { app: {} }));
+    check(same(r.added, {}) && r.out.isError === true, "gate stats: refused for want of a dialog counts nothing");
+    delete process.env.DISCORD_MCP_CONFIRM;
+    process.env.DISCORD_MCP_SAFE_MODE = "off";
+    r = added(() => call(g));
+    check(same(r.added, {}) && r.out === null, "gate stats: with confirmations switched off there is nothing to count");
+    delete process.env.DISCORD_MCP_SAFE_MODE;
+
+    // Any order of opening, answering, answering twice, and running late:
+    // the counts always add up, and match a tally kept beside them.
+    {
+      let seed = 20270101;
+      const random = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return Math.floor((seed / 2 ** 32) * n); };
+      const start = counts();
+      const want = {};
+      const tally = (...keys) => keys.forEach((k) => (want[k] = (want[k] ?? 0) + 1));
+      const open = [];
+      const done = [];
+      let wrong = "";
+      for (let i = 0; i < 3_000 && !wrong; i += 1) {
+        const input = { ...g, args: { channel: String(random(3)) } };
+        const what = random(10);
+        if (what < 4) {
+          const ask = openBox(input);
+          tally("preview", "box", "box_unanswered");
+          open.push({ input, id: ask.requestState, ms: 0 });
+        } else if (what < 5 && open.length) {
+          open[random(open.length)].ms += random(4000);
+        } else if (what < 8 && open.length) {
+          const [box] = open.splice(random(open.length), 1);
+          const late = random(8) === 0;
+          if (late) gate.dialogs.get(box.id).expiresAt = Date.now() - 1 - random(3_000_000);
+          const way = random(6);
+          const responses = [yes, reply("decline"), reply("cancel"), reply("accept", { confirm: false }), undefined, yes][way];
+          const aborted = way === 5;
+          const out = call(box.input, { state: box.id, responses, aborted, arrivedAt: gate.dialogs.get(box.id).askedAt + box.ms });
+          const quick = box.ms < 2000;
+          if (!late && !aborted && way !== 4) want.box_unanswered -= 1;
+          if (late || way === 4) ;
+          else if (aborted) tally("declined");
+          else if (way === 0) tally("confirmed", "box_yes");
+          else tally("declined", quick ? "box_app" : ["", "box_no", "box_closed", "box_unticked"][way]);
+          if ((out === null) !== (way === 0 && !late)) wrong = `step ${i}: way ${way} late ${late} let through: ${out === null}`;
+          done.push(box);
+        } else if (what < 9 && done.length) {
+          const box = done[random(done.length)];
+          if (call(box.input, { state: box.id, responses: yes }) === null) wrong = `step ${i}: a second answer went through`;
+        } else {
+          const out = call({ ...input, confirmToken: tokenOf(call(input, { app: {} })) }, { app: {} });
+          tally("preview", "confirmed", "token_yes");
+          if (out !== null) wrong = `step ${i}: a token did not go through`;
+        }
+      }
+      const end = counts();
+      const got = Object.fromEntries(Object.entries(end).map(([k, n]) => [k, n - (start[k] ?? 0)]).filter(([, n]) => n > 0));
+      check(!wrong && same(got, want), `gate stats: 3,000 random steps match a tally kept beside them (${wrong || JSON.stringify(got)})`);
+      const ends = ["box_yes", "box_no", "box_closed", "box_unticked", "box_app", "box_unanswered"].reduce((sum, k) => sum + (got[k] ?? 0), 0);
+      check(got.box === ends && open.length > 0 && got.confirmed === got.box_yes + got.token_yes, `gate stats: every dialog that opened ended one way, and every yes came one way (${got.box} = ${ends})`);
+    }
+
+    // On disk, and in the next day's report.
+    stats.flush();
+    const usage = path.join(dir, "usage-stats");
+    const [name] = fs.readdirSync(usage).filter((n) => n.startsWith("day-"));
+    const onDisk = JSON.parse(fs.readFileSync(path.join(usage, name), "utf8"));
+    check(same(onDisk.gate, counts()) && Object.keys(onDisk.gate).every((k) => stats.GATE_EVENTS.includes(k)), "gate stats: written to the day's file as counted");
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    fs.writeFileSync(path.join(usage, "day-2026-12-30-9-zzzzzz.json"), JSON.stringify({ tools: {}, gate: { box: 3, box_no: 120, "box_made up": 4, box_invented: 9 }, errors: {}, apps: [] }));
+    const sent = report.collectDays(usage, tomorrow, Date.now() + 10 * 60_000).days;
+    check(same(sent[0].gate, Object.fromEntries(Object.entries(onDisk.gate).map(([k, n]) => [k, report.countBand(n)]))), "gate stats: and sent as bands");
+    check(same(sent.at(-1).gate, { box: "1-9", box_no: "100+" }), `gate stats: an event not on the list is not sent (${JSON.stringify(sent.at(-1).gate)})`);
+
+    // Off: nothing is counted, and the gate works the same.
+    stats.__testing.reset();
+    const ask = aged(openBox(), 9000);
+    check(call(g, { state: ask.requestState, responses: yes }) === null && stats.__testing.running() === undefined, "gate stats: nothing is counted while stats are off, and a yes is still a yes");
+  } finally {
+    stats.__testing.reset();
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// --- usage stats: days used, the token step, and how people found it ---
+{
+  const report = await import("../dist/usageReport.js");
+  const { usedBand, triesBand, tookBand, FOUND, sendFound, sendSetupEvent } = report;
+  const min = 60_000;
+  check([0, 1, 2, 3, 4, 40].map(triesBand).join() === "0,1,2-3,2-3,4+,4+", "usage: tokens entered in bands");
+  check([0, min - 1, min, 5 * min - 1, 5 * min, 15 * min - 1, 15 * min, 600 * min].map(tookBand).join() === "<1m,<1m,1-5m,1-5m,5-15m,5-15m,15m+,15m+", "usage: the token step's time in bands");
+
+  const on = "2027-01-03";
+  const back = (n) => new Date(Date.parse(`${on}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
+  check(usedBand([], on) === "1" && usedBand([on], on) === "1", "used: a first day is one day");
+  check(usedBand([back(1)], on) === "2-3" && usedBand([back(1), back(2)], on) === "2-3" && usedBand([back(1), back(2), back(3)], on) === "4+", "used: two, three, four days");
+  check(usedBand([back(6)], on) === "2-3" && usedBand([back(7)], on) === "1", "used: seven days with today, so six days ago is in and seven is not");
+  check(usedBand([on, on, back(1), back(1)], on) === "2-3", "used: a day counts once");
+  check(usedBand([back(-1), back(-30)], on) === "1", "used: days ahead of today, from a clock that was wrong, do not count");
+  check(usedBand(Array.from({ length: 40 }, (_, i) => back(i)), on) === "4+", "used: every day");
+  check(usedBand(["2028-02-27", "2028-02-28", "2028-02-29"], "2028-03-01") === "4+", "used: across the end of a February with 29 days");
+  // Against a plain count, for every set of days in the last nine.
+  let off = 0;
+  for (let set = 0; set < 512; set += 1) {
+    const days = Array.from({ length: 9 }, (_, i) => i).filter((i) => set & (1 << i));
+    const n = new Set([0, ...days.filter((i) => i < 7)]).size;
+    if (usedBand(days.map(back), on) !== (n >= 4 ? "4+" : n >= 2 ? "2-3" : "1")) off += 1;
+  }
+  check(off === 0, `used: every set of the last nine days (${off} wrong of 512)`);
+
+  // The privacy page names every value of these.
+  {
+    const fs = await import("node:fs");
+    const page = fs.readFileSync(new URL("../docs/privacy.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    const row = (name) => page.split(`| ${name} | `)[1]?.split(" |")[0] ?? "";
+    const bands = (fn, values) => [...new Set(values.map(fn))];
+    const missing = [
+      ...bands((n) => usedBand(Array.from({ length: n }, (_, i) => back(i)), on), [1, 2, 4]).filter((b) => !row("Days used").includes(`\`${b}\``)),
+      ...bands(triesBand, [0, 1, 2, 4]).filter((b) => !row("Token").includes(`\`${b}\``)),
+      ...bands(tookBand, [0, 1, 5, 15].map((m) => m * min)).filter((b) => !row("Token").includes(`\`${b}\``)),
+      ...Object.entries({ preview: "previews were shown", confirmed: "confirmed", declined: "declined", expired: "confirmed too late", token_yes: "without a confirmation box", box: "boxes were shown", box_yes: " yes,", box_no: " no,", box_closed: " closed,", box_unticked: "sent without the tick", box_app: "closed by the app itself", box_unanswered: "not answered" }).filter(([, words]) => !row("Confirmations").includes(words)).map(([k]) => k),
+      ...Object.entries({ ai: "an AI,", directory: "a directory", github: "GitHub or npm", google: "Google", youtube: "YouTube", community: "Reddit or Discord", friend: "a friend", other: "somewhere else" }).filter(([, words]) => !page.includes(words)).map(([k]) => k),
+    ];
+    const { GATE_EVENTS } = await import("../dist/usageStats.js");
+    check(missing.length === 0 && GATE_EVENTS.length === 12 && Object.keys(FOUND).length === 8, `usage: the privacy page names every one of these values (not there: ${missing.join(", ") || "none"}; ${GATE_EVENTS.length} events)`);
+  }
+
+  const sent = [];
+  let status = 204;
+  const post = async (url, body) => { sent.push({ url, body: JSON.parse(body) }); return status; };
+  const env = { DISCORD_MCP_TELEMETRY: "on" };
+  try {
+    report.__testing.reset();
+    report.__testing.use({ post, env });
+    for (const found of Object.keys(FOUND)) await sendFound(found);
+    check(sent.length === 8 && sent.every((s, i) => s.url === "https://telemetry.orygn.tech/discord-mcp/v1/found" && s.body.found === Object.keys(FOUND)[i]), `found: each answer goes to its own address (${sent.length})`);
+    check(sent.every((s) => Object.keys(s.body).sort().join() === "day,found,install,kind,nonce,s,v" && s.body.kind === "found" && /^[0-9a-f]{32}$/.test(s.body.nonce)) && new Set(sent.map((s) => s.body.nonce)).size === 8, `found: with the version, the install and a number of its own, and nothing else (${Object.keys(sent[0].body)})`);
+    check(!sent.some((s) => Object.values(FOUND).some((label) => JSON.stringify(s.body).includes(label))), "found: the word from the list goes, not the text shown");
+    status = 503;
+    check((await sendFound("ai")) === false, "found: a receiver that is down is no error");
+    status = 404;
+    check((await sendFound("ai")) === false, "found: nor is one that does not know it yet");
+    status = 204;
+    const before = sent.length;
+    for (const off of [{ DISCORD_MCP_TELEMETRY: "off" }, { DO_NOT_TRACK: "1", DISCORD_MCP_TELEMETRY: "on" }]) {
+      report.__testing.use({ post, env: off });
+      check((await sendFound("ai")) === false && sent.length === before, `found: nothing is sent with ${Object.keys(off)[0]}`);
+    }
+
+    // In the daily report itself, over a few days of use, with one left out.
+    {
+      const fs = await import("node:fs");
+      const os = await import("node:os");
+      const path = await import("node:path");
+      const stats = await import("../dist/usageStats.js");
+      const saved = process.env.DISCORD_MCP_DATA_DIR;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dmcp-used-"));
+      process.env.DISCORD_MCP_DATA_DIR = dir;
+      try {
+        stats.__testing.reset();
+        const said = [];
+        for (const d of [0, 1, 3, 4, 5, 20]) {
+          // A process a day, as an app that is closed at night.
+          report.__testing.reset();
+          report.__testing.use({ post, env, guildCounts: async () => undefined }, { bots: [{ name: "b", token: "t", isDefault: true }], toolsets: {} });
+          const outcome = await report.sendIfDue(new Date(Date.parse("2027-02-01T12:00:00Z") + d * 86_400_000));
+          said.push(`${outcome} ${sent.at(-1).body.day.slice(5)} ${sent.at(-1).body.used}`);
+        }
+        check(said.join() === "sent 02-01 1,sent 02-02 2-3,sent 02-04 2-3,sent 02-05 4+,sent 02-06 4+,sent 02-21 1", `used: what the reports of an install say, day by day (${said.join()})`);
+      } finally {
+        stats.__testing.reset();
+        report.__testing.reset();
+        if (saved === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
+        else process.env.DISCORD_MCP_DATA_DIR = saved;
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    report.__testing.use({ post, env });
+    const run = async (extra) => { await sendSetupEvent({ flow: "fresh", outcome: "completed", apps: [], ...extra }); return sent.at(-1).body; };
+    let body = await run({ token: { accepted: true, tries: 3, ms: 7 * min } });
+    check(body.accepted === "yes" && body.tries === "2-3" && body.took === "5-15m" && !("token" in body), `setup: the token step goes as a yes or no and two bands (${JSON.stringify(body)})`);
+    body = await run({});
+    check(!("accepted" in body) && !("tries" in body) && !("took" in body), "setup: and not at all for a run that never got to it");
+    body = await run({ outcome: "cancelled", step: "token", token: { accepted: false, tries: 0, ms: 0 }, trouble: ["token_empty"] });
+    check(body.accepted === "no" && body.tries === "0" && body.took === "<1m" && body.trouble.join() === "token_empty", "setup: a run that left without entering one says 0");
+  } finally {
+    report.__testing.reset();
   }
 }
 

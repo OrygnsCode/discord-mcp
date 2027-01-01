@@ -35,8 +35,8 @@ const show = (title, entries, limit = 15) => {
   for (const [k, n] of list) console.log(`  ${String(n).padStart(5)}  ${k}`);
   console.log("");
 };
-for (const metric of ["version", "app", "os", "install", "ctx", "country", "bots", "servers", "largest", "age", "active_app"]) {
-  show(metric, totals[metric]);
+for (const metric of ["version", "app", "os", "install", "ctx", "country", "bots", "servers", "largest", "age", "used_days", "used_week", "active_app"]) {
+  show(metric, totals[metric], metric.startsWith("used_") ? 30 : 15);
 }
 // Tools: installs-days that used each, whatever the band.
 const tools = {};
@@ -45,7 +45,7 @@ for (const [key, n] of Object.entries(totals.tool ?? {})) {
   tools[name] = (tools[name] ?? 0) + n;
 }
 show("tools (install-days)", tools, 40);
-show("gate", totals.gate);
+show("gate", totals.gate, 40);
 show("errors", totals.error);
 show("failed calls by tool (install-days)", totals.tool_failed, 40);
 show("unsorted errors (tool|number|band)", totals.error_code, 40);
@@ -57,4 +57,6 @@ show("setup errors (step|kind)", totals.setup_error);
 show("setup error codes (kind|code)", totals.setup_code, 30);
 show("setup files that failed (file|code)", totals.setup_file);
 show("setup trouble (outcome|what)", totals.setup_trouble, 40);
+show("setup token step (accepted|tokens entered|time)", totals.setup_token, 40);
 show("setup Node.js (outcome|major)", totals.setup_node);
+show("how people found it", totals.found);

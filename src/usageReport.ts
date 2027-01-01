@@ -88,6 +88,8 @@ export interface Report {
   servers?: string;
   largest?: string;
   age: string;
+  // Since 2.6.0: on how many of the last seven days it was used.
+  used: string;
   first: { week: boolean; month: boolean; ever: boolean };
   days: ReportDay[];
 }
@@ -112,6 +114,24 @@ export function sizeBand(members: number): string {
 
 export function ageBand(days: number): string {
   return days <= 0 ? "0" : days <= 7 ? "1-7" : days <= 30 ? "8-30" : days <= 90 ? "31-90" : "90+";
+}
+
+// On how many of the seven days up to and including `day` it was used.
+export function usedBand(active: string[], day: string): string {
+  const from = utcDay(new Date(Date.parse(`${day}T00:00:00Z`) - 6 * 86_400_000));
+  const n = new Set([...active, day].filter((d) => d >= from && d <= day)).size;
+  return n >= 4 ? "4+" : n >= 2 ? "2-3" : "1";
+}
+
+// How many tokens were entered in the setup wizard, and how long that step
+// took.
+export function triesBand(n: number): string {
+  return n >= 4 ? "4+" : n >= 2 ? "2-3" : n === 1 ? "1" : "0";
+}
+
+export function tookBand(ms: number): string {
+  const minutes = ms / 60_000;
+  return minutes >= 15 ? "15m+" : minutes >= 5 ? "5-15m" : minutes >= 1 ? "1-5m" : "<1m";
 }
 
 // --- where and how it runs ---
@@ -443,6 +463,7 @@ export async function sendIfDue(now: Date = new Date()): Promise<"sent" | "skipp
         bots: botsBand(config.bots.length),
         ...(counts ? { servers: serversBand(counts.servers), largest: sizeBand(counts.largest) } : {}),
         age: ageBand(daysBetween(state.first_seen, day)),
+        used: usedBand(state.active, day),
         first,
         days,
       };
@@ -514,6 +535,7 @@ export const SETUP_TROUBLE = [
   "token_id", // rejected, and shaped like an ID
   "token_public_key", // rejected, and shaped like the Public Key
   "token_rejected", // rejected, any other shape
+  "token_empty", // Enter pressed with nothing pasted
   "discord_429", // Discord turned the connection away for a while
   "discord_403", // Discord refused the connection
   "discord_5xx", // Discord had an error of its own
@@ -539,6 +561,9 @@ export interface SetupEvent {
   code?: (typeof SETUP_CODES)[number];
   file?: (typeof SETUP_FILES)[number];
   trouble?: Array<(typeof SETUP_TROUBLE)[number]>;
+  // The first bot's token step, for a run that got to it: whether a token was
+  // accepted, how many were entered, and how long it took. Sent as bands.
+  token?: { accepted: boolean; tries: number; ms: number };
 }
 
 // One report when the wizard ends: which path it took, how it ended, which
@@ -561,11 +586,41 @@ export async function sendSetupEvent(event: SetupEvent): Promise<boolean> {
     outcome: event.outcome,
     apps: [...new Set(event.apps)].slice(0, 5),
     ...(trouble.length > 0 ? { trouble } : {}),
+    ...(event.token ? { accepted: event.token.accepted ? "yes" : "no", tries: triesBand(event.token.tries), took: tookBand(event.token.ms) } : {}),
     ...(event.outcome !== "completed" && event.step ? { step: event.step } : {}),
     ...(failed ? { error: event.error, code: event.code ?? "none" } : {}),
     ...(failed && event.error === "files" ? { file: event.file ?? "other" } : {}),
   };
   return sendOutcome(await deps.post(endpoint(`${REPORT_PATH}/setup`), JSON.stringify(body))) === "sent";
+}
+
+// How someone found discord-mcp, as they can say at the end of their first
+// setup.
+export const FOUND = {
+  ai: "An AI told me",
+  directory: "A directory or list of MCP servers",
+  github: "GitHub or npm",
+  google: "Google",
+  youtube: "YouTube",
+  community: "Reddit or Discord",
+  friend: "A friend",
+  other: "Somewhere else",
+} as const;
+export type Found = keyof typeof FOUND;
+
+// The answer goes on its own, with nothing from the setup report beside it.
+export async function sendFound(found: Found): Promise<boolean> {
+  if (!usageSwitch(deps.env).on) return false;
+  const body = {
+    s: SCHEMA,
+    kind: "found",
+    day: utcDay(),
+    nonce: randomBytes(16).toString("hex"),
+    v: VERSION,
+    install: installKind(deps.env),
+    found,
+  };
+  return sendOutcome(await deps.post(endpoint(`${REPORT_PATH}/found`), JSON.stringify(body))) === "sent";
 }
 
 // For tests: swap what sends and what counts servers, and reset the

@@ -11,7 +11,8 @@
 --   reports         ''                      installs whose counts for that
 --                                           day arrived (day = the day used)
 --   tool            name|band               installs that called the tool
---   gate            event|band              previews, confirmations, declines
+--   gate            event|band              previews, confirmations, declines,
+--                                           and how each dialog came back
 --   error           class|band              failed calls by class
 --   active_app      app                     AI apps used that day
 --   dev_pings       ''                      reports from source checkouts,
@@ -19,6 +20,10 @@
 --   setup           flow|outcome            wizard runs
 --   setup_app       app                     where the wizard registered it
 --   setup_version, setup_os, setup_install  the value
+--   setup_token     accepted|tries|time     the wizard's token step
+--   used_days       age|days                of the last seven, days used
+--   used_week       age|days                the same, once per install a week
+--   found           where                   how people found it
 CREATE TABLE daily (
   day TEXT NOT NULL,
   metric TEXT NOT NULL,

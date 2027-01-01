@@ -246,6 +246,119 @@ try {
   const countsAfter = await db.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM daily").first();
   check(countsAfter.n - countsBefore.n <= 12, `one report adds at most a dozen counts (${countsAfter.n - countsBefore.n})`);
 
+  // The token step: tokens entered and how long it took, with where the run
+  // stopped.
+  check((await metricRows("setup_token")) === 0, "a run from before 2.6.0, with no token step, counts none");
+  await setupRun({ outcome: "completed", accepted: "yes", tries: "2-3", took: "5-15m" });
+  await setupRun({ outcome: "cancelled", step: "token", accepted: "no", tries: "0", took: "<1m", trouble: ["token_empty"] });
+  // A second bot's token, given up on: the first one's was accepted.
+  await setupRun({ outcome: "cancelled", step: "token", accepted: "yes", tries: "1", took: "<1m" });
+  await setupRun({ outcome: "cancelled", step: "token", accepted: true, tries: "17", took: "C:\\Users\\someone" });
+  await setupRun({ outcome: "failed", step: "save", error: "files", tries: "1" });
+  const tokenRows = (await db.prepare("SELECT key FROM daily WHERE metric = 'setup_token' ORDER BY key").all()).results.map((r) => r.key).join();
+  check(tokenRows === "no|0|<1m,other|1|other,other|other|other,yes|1|<1m,yes|2-3|5-15m", `the token step is counted by whether one was accepted, how many were entered, and the time, and anything not on the lists as other (${tokenRows})`);
+  check((await count(today, "setup_trouble", "cancelled|token_empty")) === 1, "and Enter with nothing pasted is a kind of trouble it knows");
+
+  // How people found it: its own address, one count, nothing else.
+  const foundRun = (extra, headers) => send("/discord-mcp/v1/found", { s: 1, kind: "found", day: today, nonce: hex(next++), v: "2.6.0", install: "npx", found: "google", ...extra }, headers);
+  const sumAll = async () => (await db.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM daily").first()).n;
+  let sum = await sumAll();
+  res = await foundRun({});
+  check(res.status === 204 && (await count(today, "found", "google")) === 1 && (await sumAll()) === sum + 1, "how someone found it: one count, and no other");
+  const answer = { s: 1, kind: "found", day: today, nonce: hex(next++), v: "2.6.0", install: "npx", found: "friend" };
+  await send("/discord-mcp/v1/found", answer);
+  await send("/discord-mcp/v1/found", answer);
+  check((await count(today, "found", "friend")) === 1, "the same answer sent twice counts once");
+  await foundRun({ found: "my friend Bob told me" });
+  await foundRun({ found: 4 });
+  await foundRun({ found: undefined });
+  check((await count(today, "found", "other")) === 3 && (await metricRows("found")) === 3, "anything not on the list is other");
+  const foundLog = await db.prepare("SELECT COUNT(*) AS c FROM log WHERE kind = 'found' OR body LIKE '%friend%' OR body LIKE '%Bob%'").first();
+  check(foundLog.c === 0, `and the log holds none of it, so no answer sits next to the setup it came after (${foundLog.c})`);
+  sum = await sumAll();
+  await foundRun({ install: "source" });
+  check((await count(today, "dev_pings", "found")) === 1 && (await sumAll()) === sum + 1, "one from a source checkout is counted apart");
+  const withFound = await (await mf.dispatchFetch("http://localhost/discord-mcp/v1/stats?days=2", { headers: { authorization: "Bearer test-stats-token" } })).json();
+  check(withFound.perDay[today].dev_pings === (await count(today, "dev_pings")) && withFound.totals.dev_pings.found === 1 && withFound.totals.found.google === 1, `and is no daily report in the stats (${withFound.perDay[today].dev_pings})`);
+  check((await send("/discord-mcp/v1/found", { found: "google" })).status === 400 && (await send("/discord-mcp/v1/found", "nope")).status === 400, "one that is no report at all: 400");
+  const noWay = ["/discord-mcp/v1/found/", "/discord-mcp/v1/Found", "/discord-mcp/v1/", "/discord-mcp/v1/constructor", "/discord-mcp/v1/__proto__", "/discord-mcp/v1/toString", "/discord-mcp/v1/ping/x", "/opa-mcp/v1/found", "/found"];
+  const wayAnswers = [];
+  for (const path of noWay) wayAnswers.push((await send(path, { ...answer, nonce: hex(next++) })).status);
+  check(wayAnswers.every((s) => s === 404), `and no other address takes one (${wayAnswers})`);
+
+  // Days used: on every report, and once more for an install's first day of
+  // a week. A container without saved state is always on its first day.
+  await db.prepare("DELETE FROM daily WHERE metric IN ('used_days', 'used_week')").run();
+  await send("/discord-mcp/v1/ping", report({ first: { week: false } }));
+  check((await metricRows("used_days")) === 0 && (await metricRows("used_week")) === 0, "a report from before 2.6.0, with no days used, counts none");
+  await send("/discord-mcp/v1/ping", report({ used: "4+", age: "31-90", first: { week: true } }));
+  await send("/discord-mcp/v1/ping", report({ used: "4+", age: "31-90", first: { week: false } }));
+  await send("/discord-mcp/v1/ping", report({ used: "1", age: "0", ctx: "container", first: { week: true, month: true, ever: true } }));
+  await send("/discord-mcp/v1/ping", report({ used: "7 days", age: "0", first: {} }));
+  await send("/discord-mcp/v1/ping", report({ used: 3, age: "ages", first: {} }));
+  await send("/discord-mcp/v1/ping", report({ used: "4+", install: "source", first: { week: true } }));
+  const usedRows = async (metric) => (await db.prepare("SELECT key, n FROM daily WHERE metric = ?1 ORDER BY key").bind(metric).all()).results.map((r) => `${r.key}=${r.n}`).join();
+  check((await usedRows("used_days")) === "0|other=1,31-90|4+=2,container|1=1,other|other=1", `days used are counted by the install's age, containers apart (${await usedRows("used_days")})`);
+  check((await usedRows("used_week")) === "31-90|4+=1,container|1=1", `and once per install a week (${await usedRows("used_week")})`);
+
+  // The most a report can add: every tool used and failed, every error and
+  // error number, every event, every app, on seven days, all in full.
+  {
+    const { ERROR_CLASSES: errors, GATE_EVENTS: events } = await import("../../dist/usageStats.js");
+    const most = report({ used: "4+", first: { week: true, month: true, ever: true }, days: Array.from({ length: 7 }, (_, i) => ({
+      d: daysAgo(i + 20),
+      tools: Object.fromEntries(names.map((n) => [n, "100+"])),
+      failed: Object.fromEntries(names.map((n) => [n, "100+"])),
+      gate: Object.fromEntries(events.map((e) => [e, "100+"])),
+      errors: Object.fromEntries(errors.map((e) => [e, "100+"])),
+      codes: Object.fromEntries(names.slice(0, 30).map((n, j) => [`${n}|http_${400 + j}`, "100+"])),
+      apps: ["claude-desktop", "claude-code", "cursor", "vscode", "windsurf", "cline", "codex", "zed", "goose", "other"],
+      others: ["one-app", "two-app", "three-app"],
+    })) });
+    const { cleanPing, pingRows } = await import("../src/worker.js");
+    const rows = pingRows(cleanPing(most, Date.now()), today, "DE");
+    const lastDay = rows.filter((r) => r[0] === daysAgo(26));
+    const perDay = 1 + names.length * 2 + events.length + errors.length + 30 + 10 + 3;
+    check(lastDay.length === perDay, `the fullest week there is, ${rows.length} counts, loses nothing of its last day (${lastDay.length} of ${perDay})`);
+  }
+
+  // Garbage in any field: answered, and never a count or a log line made of it.
+  {
+    await db.prepare("DELETE FROM daily").run();
+    await db.prepare("DELETE FROM log").run();
+    let seed = 7;
+    const random = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return Math.floor((seed / 2 ** 32) * n); };
+    const junk = () => [null, 0, -1, 1e99, true, "", "zzjunk", "zzjunk|1-9", ["zzjunk"], { zzjunk: "1-9" }, { zzjunk: { zzjunk: 1 } }, "__proto__", "constructor", "zz'; DROP TABLE daily; --", "z".repeat(3000), [[[]]], { length: 9 }, "4+", "1-9"][random(19)];
+    const shapes = {
+      ping: () => report({ used: "4+" }),
+      setup: () => ({ s: 1, kind: "setup", day: today, nonce: "", v: "2.6.0", os: "linux", install: "npx", node: "24", flow: "fresh", outcome: "failed", apps: ["cursor"], trouble: ["token_empty"], accepted: "yes", tries: "1", took: "<1m", step: "save", error: "files", code: "EPERM", file: "env" }),
+      found: () => ({ s: 1, kind: "found", day: today, nonce: "", v: "2.6.0", install: "npx", found: "ai" }),
+    };
+    const answers = new Set();
+    const sends = [];
+    for (let i = 0; i < 600; i += 1) {
+      const kind = Object.keys(shapes)[i % 3];
+      const body = shapes[kind]();
+      for (let j = 0; j <= random(4); j += 1) {
+        const fields = Object.keys(body).filter((k) => k !== "s");
+        const field = fields[random(fields.length)];
+        if (field === "days" && random(2)) body.days[0][Object.keys(body.days[0])[random(5)]] = junk();
+        else body[field] = junk();
+      }
+      // The number stays a real one, or nothing past it would be tried.
+      body.nonce = hex(next++);
+      sends.push(send(`/discord-mcp/v1/${kind}`, body).then((r) => answers.add(r.status)));
+      if (sends.length % 50 === 0) await Promise.all(sends);
+    }
+    await Promise.all(sends);
+    const stored = (await db.prepare("SELECT metric, key FROM daily").all()).results;
+    const logged = (await db.prepare("SELECT body FROM log").all()).results;
+    check([...answers].join() === "204" && stored.every((r) => !/zz|proto|constructor|DROP/.test(r.key)) && logged.length === 400 && logged.every((r) => !/zz|proto|constructor|DROP/.test(r.body)), `600 reports with garbage in them are answered, and none of it is kept (${[...answers]}; ${stored.length} counts, ${logged.length} log lines)`);
+    await db.prepare("DELETE FROM daily").run();
+    await setupRun({ flow: "fresh", outcome: "completed", apps: ["claude-desktop"] });
+    for (let i = 0; i < 4; i += 1) await send("/discord-mcp/v1/ping", report({ days: [{ d: daysAgo(1), tools: { send_message: "10-99" } }] }));
+  }
+
   // The private stats.
   const get = (path, headers = {}) => mf.dispatchFetch(`http://localhost${path}`, { headers });
   check((await get("/discord-mcp/v1/stats")).status === 404 && (await get("/discord-mcp/v1/stats", { authorization: "Bearer wrong-token-xxxxx" })).status === 404, "stats without the token: not found");
@@ -357,6 +470,20 @@ try {
   const lostTrouble = [];
   for (const t of client.SETUP_TROUBLE) if (!(await kept("setup_trouble", `completed|${t}`))) lostTrouble.push(t);
   check(lostTrouble.length === 0 && !(await kept("setup_trouble", "completed|other")), `and every kind of trouble, all at once (not kept: ${lostTrouble.join(", ") || "none"})`);
+  // The bands and words the client can send for what 2.6.0 added.
+  for (const tries of [0, 1, 2, 4]) for (const minutes of [0, 1, 5, 15]) for (const accepted of [true, false]) await client.sendSetupEvent({ flow: "fresh", outcome: "completed", apps: [], token: { accepted, tries, ms: minutes * 60_000 } });
+  const tokenKeys = (await sdb.prepare("SELECT key FROM daily WHERE metric = 'setup_token' ORDER BY key").all()).results.map((r) => r.key);
+  check(tokenKeys.length === 32 && !tokenKeys.some((k) => k.includes("other")), `and every band of the token step (${tokenKeys.length})`);
+  const foundSent = [];
+  for (const word of Object.keys(client.FOUND)) foundSent.push(await client.sendFound(word));
+  const foundKeys = (await sdb.prepare("SELECT key, n FROM daily WHERE metric = 'found'").all()).results;
+  check(foundSent.every(Boolean) && foundKeys.length === Object.keys(client.FOUND).length && foundKeys.every((r) => r.n === 1 && r.key in client.FOUND), `and every answer to how they found it (${foundKeys.map((r) => r.key).join()})`);
+  const used = (await sdb.prepare("SELECT metric, key FROM daily WHERE metric IN ('used_days', 'used_week') ORDER BY metric").all()).results;
+  check(used.map((r) => `${r.metric} ${r.key.split("|")[1]}`).join() === "used_days 1,used_week 1", `and the days used, from the client's first report (${JSON.stringify(used)})`);
+  const bandsSent = ["0", ...Array.from({ length: 7 }, (_, i) => String(i))].map((n) => client.usedBand(Array.from({ length: Number(n) }, (_, i) => daysAgo(i)), today));
+  for (const band of new Set(bandsSent)) await fetch(`${url}/discord-mcp/v1/ping`, { method: "POST", body: JSON.stringify(report({ used: band, age: "90+" })) });
+  check((await kept("used_days", "90+|1")) && (await kept("used_days", "90+|2-3")) && (await kept("used_days", "90+|4+")) && !(await kept("used_days", "90+|other")), "in every band the client has");
+
   const major = process.versions.node.split(".")[0];
   check(await kept("setup_node", `completed|${major}`), `and the Node.js it runs on (${major})`);
   await served.dispose();

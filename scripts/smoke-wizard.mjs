@@ -16,7 +16,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const entry = join(root, "dist", "index.js");
 const stub = pathToFileURL(join(root, "scripts", "smoke-wizard-stub.mjs")).href;
 const { CI_VARIABLES } = await import(pathToFileURL(join(root, "dist", "usageStats.js")).href);
-const { SETUP_CODES, SETUP_TROUBLE, SETUP_FILES } = await import(pathToFileURL(join(root, "dist", "usageReport.js")).href);
+const { SETUP_CODES, SETUP_TROUBLE, SETUP_FILES, FOUND } = await import(pathToFileURL(join(root, "dist", "usageReport.js")).href);
 const major = process.versions.node.split(".")[0];
 
 let failures = 0;
@@ -64,6 +64,8 @@ async function runWizard(name, discord, answers, opts = {}) {
     env,
     stdio: ["pipe", "pipe", "pipe"],
   });
+  // A run that ended before all was typed fails on what it did, not here.
+  child.stdin.on("error", () => {});
   let out = "";
   child.stdout.on("data", (d) => {
     out += d.toString();
@@ -84,12 +86,18 @@ async function runWizard(name, discord, answers, opts = {}) {
     : [];
   const reports = calls.filter((c) => c.url.endsWith("/discord-mcp/v1/setup")).map((c) => JSON.parse(c.body));
   const report = reports.at(-1) ?? {};
+  const found = calls.filter((c) => c.url.endsWith("/discord-mcp/v1/found")).map((c) => JSON.parse(c.body));
   return {
     code,
     out: out.replace(/\x1b\[[0-9;]*m/g, ""),
     discord: calls.filter((c) => c.url.startsWith("https://discord.com/")),
     report,
     reports: reports.length,
+    terminal: env.SMOKE_TTY !== undefined,
+    found,
+    // Everything that went anywhere but Discord.
+    elsewhere: calls.filter((c) => !c.url.startsWith("https://discord.com/") && !c.url.startsWith("answered ")),
+    answered: calls.filter((c) => c.url.startsWith("answered ")).map((c) => c.url.slice("answered ".length)),
     trouble: report.trouble ?? [],
     box,
   };
@@ -105,7 +113,56 @@ function checkReport(name, r) {
   check(r.report.error === "files" ? SETUP_FILES.includes(r.report.file) : !("file" in r.report), `${name}: which file only for a files error, and only from the list (${r.report.file})`);
   check(!body.includes(token) && !body.includes(r.box) && !body.includes("smokebot") && !/\d{17,}/.test(body.replace(r.report.nonce, "")), `${name}: no token, path, bot name, or ID in the report`);
   check(!r.out.includes(token), `${name}: the token is never printed`);
+  // The token step: for a run that got to it, and only that one.
+  const asked = r.out.includes("Paste the bot token");
+  const accepted = r.out.includes("This is smokebot") ? "yes" : "no";
+  check(asked ? r.report.accepted === accepted && ["0", "1", "2-3", "4+"].includes(r.report.tries) && ["<1m", "1-5m", "5-15m", "15m+"].includes(r.report.took) : !("accepted" in r.report) && !("tries" in r.report) && !("took" in r.report), `${name}: ${asked ? "whether a token was accepted, and how many and how long it took in bands" : "nothing about a token step it never got to"} (${r.report.accepted}, ${r.report.tries}, ${r.report.took})`);
+  // How they found it: asked only after a first setup at a terminal, and an
+  // answer, if any, goes on its own with nothing that says who or where.
+  const question = r.out.includes(QUESTION);
+  check(!question || (r.terminal && r.report.flow === "fresh" && r.report.outcome === "completed"), `${name}: ${question ? "the question is for a first setup that is done, at a terminal" : "not asked how they found it"}`);
+  check(r.found.length <= (question ? 1 : 0) && r.elsewhere.length === r.reports + r.found.length, `${name}: ${question ? "at most one answer to the question" : "no question, and no answer to it"} (${r.found.length}), and nothing else sent`);
+  for (const f of r.found) {
+    check(Object.keys(f).sort().join() === "day,found,install,kind,nonce,s,v" && f.found in FOUND && f.nonce !== r.report.nonce, `${name}: the answer holds the word, the version and the install, under a number of its own (${Object.keys(f)})`);
+  }
 }
+
+const QUESTION = "how did you find discord-mcp?";
+
+// Types into a terminal: each piece once the text it waits for has appeared
+// after the one before, or so many milliseconds later. null closes the input.
+function typist(pieces) {
+  let at = 0;
+  let from = 0;
+  return (text, child) => {
+    while (at < pieces.length) {
+      const [wait, piece, later = 0] = pieces[at];
+      const found = text.indexOf(wait, from);
+      if (found === -1) return;
+      from = found + wait.length;
+      at += 1;
+      if (later) setTimeout(() => child.stdin.write(piece), later);
+      else if (piece === null) child.stdin.end();
+      else child.stdin.write(piece);
+    }
+  };
+}
+
+// A bot already set up, for the runs that are not a first setup.
+const haveBot = (box) => {
+  mkdirSync(join(box, "home"), { recursive: true });
+  writeFileSync(join(box, "home", ".env"), `DISCORD_TOKEN=${token}\n`);
+};
+
+// A first setup of one bot, typed at a terminal.
+const FIRST_SETUP = [
+  ["How many?", "1\r"],
+  ["(input is hidden): ", `${token}\r`],
+  ["Choose 1-3 [1]: ", "\r"],
+  ["once the bot is in the server", "\r"],
+  ["Where should the server be registered?", ""],
+  ["]: ", "\r"],
+];
 
 // Answers for a run that goes all the way: how many bots, the token, the
 // invite level, the bot is in the server, where to register. The bot is in
@@ -143,6 +200,7 @@ try {
   check(rejects.discord.length === 1, `rejects: only the secret went to Discord (${rejects.discord.length} calls)`);
   check(rejects.code === 0 && rejects.out.includes("Setup cancelled."), `rejects: q still quits cleanly (${rejects.code})`);
   check(rejects.report.outcome === "cancelled" && rejects.report.step === "token" && !("error" in rejects.report) && !("code" in rejects.report), "rejects: reports cancelled at the token step, with no error or code");
+  check(rejects.report.tries === "2-3" && rejects.report.accepted === "no", `rejects: three tokens, since Ctrl+V as a key is none (${rejects.report.tries}, ${rejects.report.accepted})`);
   check(["token_secret", "token_unusable", "token_ctrl_v", "token_control", "input_visible"].every((t) => rejects.trouble.includes(t)) && rejects.trouble.length === 5, `rejects: and what went wrong on the way (${rejects.trouble.join(", ")})`);
 
   // At a terminal the token is hidden, so the prompt says how much arrived:
@@ -218,6 +276,121 @@ try {
     }
   }
 
+  // The one question after a first setup at a terminal.
+  {
+    const first = FIRST_SETUP;
+    const ask = "[skip]: ";
+    const atTheEnd = (name, pieces, opts = {}) =>
+      runWizard(name, "fine", null, {
+        ...opts,
+        env: { SMOKE_TTY: "80", ...(opts.env ?? {}) },
+        onOutput: typist([...(opts.pieces ?? first), ...pieces]),
+      });
+    const last = Object.keys(FOUND).length;
+    const started = Date.now();
+    const runs = Object.fromEntries(
+      await Promise.all(
+        Object.entries({
+          google: () => atTheEnd("found-google", [[ask, "4\r"]]),
+          first: () => atTheEnd("found-first", [[ask, "1\r\n"]]),
+          last: () => atTheEnd("found-last", [[ask, ` ${last} \r`]]),
+          // As macOS and Linux send Enter: \r while the token is hidden, and
+          // \n everywhere else.
+          unix: () => atTheEnd("found-unix", [[ask, "7\n"]], { pieces: first.map(([wait, piece]) => [wait, wait.includes("hidden") ? piece : piece.replace("\r", "\n")]), env: { SMOKE_LATENCY: "100" } }),
+          // One Enter that arrives in two pieces is still one: the \n of it
+          // does not answer the next question, which then gets a 2.
+          split: () => atTheEnd("found-split", [[ask, "\r"]], { pieces: [...first.slice(0, 2), ["Choose 1-3 [1]: ", "2\r"], ...first.slice(3)], env: { SMOKE_SPLIT_ENTER: "1" } }),
+          enter: () => atTheEnd("found-enter", [[ask, "\r"]]),
+          q: () => atTheEnd("found-q", [[ask, "Q\r"]]),
+          second: () => atTheEnd("found-second", [[ask, `${last + 1}\r`], [ask, "2\r"]]),
+          twice: () => atTheEnd("found-twice", [[ask, "reddit\r"], [ask, "0\r"]]),
+          closed: () => atTheEnd("found-closed", [[ask, null]]),
+          closedHalf: () => atTheEnd("found-closed-half", [[ask, "4"], ["", null]]),
+          ctrlC: () => atTheEnd("found-ctrl-c", [[ask, String.fromCharCode(3)]]),
+          alone: () => atTheEnd("found-alone", [], { env: { SMOKE_SHORT_WAIT: "1" } }),
+          aloneAfter: () => atTheEnd("found-alone-after", [[ask, "x\r"]], { env: { SMOKE_SHORT_WAIT: "1" } }),
+          // Enter pressed a few times too many, and a stray number, on the
+          // question before.
+          ahead: () => atTheEnd("found-ahead", [[ask, "5\r", 400]], { pieces: [...first.slice(0, -1), ["]: ", "\r\r3\r\r"]], env: { SMOKE_TYPED_AHEAD: "Two steps left:" } }),
+          // Not a terminal, though its input stays open.
+          piped: () => runWizard("found-piped", "fine", null, { onOutput: typist([first[0], ["Paste the bot token: ", `${token}\n`], ...first.slice(2)]) }),
+          off: () => atTheEnd("found-off", [[ask, "4\r"]], { env: { DISCORD_MCP_TELEMETRY: "off" } }),
+          dnt: () => atTheEnd("found-dnt", [[ask, "4\r"]], { env: { DO_NOT_TRACK: "1" } }),
+          broken: () => atTheEnd("found-broken", [], { env: { SMOKE_STDIN_ERROR: "[skip]" } }),
+          hang: () => atTheEnd("found-hang", [[ask, "4\r"]], { env: { SMOKE_TELEMETRY: "hang" } }),
+          slow: () => atTheEnd("found-slow", [[ask, "4\r"]], { env: { SMOKE_TELEMETRY: "slow" } }),
+          slowEnter: () => atTheEnd("found-slow-enter", [[ask, "\r"]], { env: { SMOKE_TELEMETRY: "slow" } }),
+          offline: () => atTheEnd("found-offline", [[ask, "4\r"]], { env: { SMOKE_TELEMETRY: "offline" } }),
+          refused: () => atTheEnd("found-refused", [[ask, "4\r"]], { env: { SMOKE_TELEMETRY: "404" } }),
+          // Not a first setup: the same bot set up from scratch, one added,
+          // and the app registered again.
+          scratch: () => atTheEnd("found-scratch", [], { before: haveBot, pieces: [["Choose 1-4 [1]: ", "3\r"], ...first] }),
+          added: () => atTheEnd("found-added", [], { before: haveBot, pieces: [["Choose 1-4 [1]: ", "1\r"], first[1], ["Short name", "\r"], first[2], first[3]] }),
+          again: () => atTheEnd("found-again", [], { before: haveBot, pieces: [["Choose 1-4 [1]: ", "2\r"], ...first.slice(4)] }),
+          // Left before it was done.
+          left: () => atTheEnd("found-left", [], { pieces: [...first.slice(0, -1), ["]: ", "q\r"]] }),
+        }).map(async ([name, run]) => [name, await run()])
+      )
+    );
+    console.log(`   (${Object.keys(runs).length} runs in ${Math.round((Date.now() - started) / 1000)} s)`);
+    for (const [name, r] of Object.entries(runs)) {
+      if (!["off", "dnt"].includes(name)) checkReport(`found-${name}`, r);
+      check(r.code === 0 && !r.out.includes("could not") && !/\n\s+at /.test(r.out), `found-${name}: ends well, whatever became of the question (${r.code})`);
+    }
+    const asked = ["google", "unix", "first", "last", "enter", "q", "second", "twice", "closed", "closedHalf", "ctrlC", "alone", "aloneAfter", "ahead", "broken", "hang", "slow", "slowEnter", "offline", "refused"];
+    for (const name of asked) {
+      const r = runs[name];
+      check(r.out.split(QUESTION).length === 2 && r.out.indexOf("Setup complete.") < r.out.indexOf(QUESTION) && r.out.indexOf("Two steps left:") < r.out.indexOf(QUESTION), `found-${name}: asked once, after everything else was said`);
+      check(r.report.outcome === "completed" && !r.out.includes("Setup cancelled") && !r.out.includes("The terminal stopped"), `found-${name}: the setup stays completed (${r.report.outcome})`);
+      check(r.elsewhere[0].url.endsWith("/setup"), `found-${name}: the setup report is out before an answer`);
+    }
+    for (const name of ["piped", "scratch", "added", "again", "left", "off", "dnt"]) check(!runs[name].out.includes(QUESTION), `found-${name}: not asked`);
+    check(["off", "dnt"].every((name) => runs[name].elsewhere.length === 0 && runs[name].out.includes("Setup complete.") && !runs[name].out.includes("usage stats")), "found: with usage stats off nothing is sent and nothing is asked");
+    const said = (name) => runs[name].found.map((f) => f.found).join();
+    for (const [name, want] of [["google", "google"], ["unix", "friend"], ["first", "ai"], ["last", "other"], ["second", "directory"], ["ahead", "youtube"], ["hang", "google"], ["slow", "google"], ["offline", "google"], ["refused", "google"]]) {
+      check(said(name) === want && runs[name].out.includes("Thank you!"), `found-${name}: the answer is ${want} (${said(name)})`);
+    }
+    for (const name of ["enter", "slowEnter", "q", "twice", "closed", "closedHalf", "ctrlC", "alone", "aloneAfter", "broken"]) {
+      check(said(name) === "" && !runs[name].out.includes("Thank you!"), `found-${name}: no answer, and none is sent (${said(name)})`);
+    }
+    check(runs.hang.elsewhere.map((c) => c.listening).join() === "true,false", `found: once answered, what is typed next is left for the shell (${runs.hang.elsewhere.map((c) => c.listening)})`);
+    check(runs.slow.answered.join() === "setup,found" && runs.slowEnter.answered.join() === "setup", `found: it stays until a slow receiver has taken what was sent (${runs.slow.answered}; ${runs.slowEnter.answered})`);
+    const link = (name) => runs[name].out.match(/permissions=(\d+)/)?.[1];
+    check(link("split") !== undefined && link("split") !== link("google") && runs.split.report.outcome === "completed", `found-split: the 2 chose the second access level (${link("split")}, not ${link("google")})`);
+    const times = (name) => runs[name].out.split(ask).length - 1;
+    check(times("enter") === 1 && times("q") === 1 && times("second") === 2 && times("twice") === 2 && times("aloneAfter") === 2, `found: an answer that is not on the list is asked for once more, and no more than that (${["enter", "q", "second", "twice", "aloneAfter"].map(times)})`);
+    check(runs.twice.out.split("Type a number from 1 to 8, or press Enter to skip.").length === 2, "found: and it says what it takes, once");
+    const listed = [...runs.google.out.slice(runs.google.out.indexOf(QUESTION)).matchAll(/^ {4}(\d)\. (.+)$/gm)].map((m) => `${m[1]} ${m[2].trim()}`);
+    check(listed.join("|") === Object.values(FOUND).map((label, i) => `${i + 1} ${label}`).join("|"), `found: every choice is listed, in order (${listed.length})`);
+    check(runs.google.out.slice(runs.google.out.indexOf(QUESTION)).split("\n").every((l) => l.length <= 78), "found: and fits a narrow window");
+  }
+
+  // The token step: how many were entered and how long it took, for the
+  // first bot only.
+  {
+    const bands = (r) => `${r.report.tries} in ${r.report.took}`;
+    const [none, three, long, later, two, second, asName, quitEarly] = await Promise.all([
+      runWizard("token-none", "fine", ["1", "", "", "q"]),
+      runWizard("token-three", "fine", ["1", "", ctrlV, unusable, `${token}${String.fromCharCode(27)}[D`, token, "", "", ""], { env: { SMOKE_MINUTES: "7" } }),
+      runWizard("token-long", "rejects", ["1", secret, "q"], { env: { SMOKE_MINUTES: "20" } }),
+      runWizard("token-later", "fine", allTheWay, { env: { SMOKE_MINUTES: "2,40" } }),
+      runWizard("token-two-bots", "fine", ["2", token, "", "", "", "", unusable, unusable, unusable, unusable, token, "", "", "", "", "", ""], { env: { SMOKE_MINUTES: "3,40" } }),
+      runWizard("token-second", "fine", ["2", token, "", "", "", "", "q"]),
+      runWizard("token-as-name", "fine", ["2", token, token, token, "main.test.bot", "", "", token, ...Array(6).fill("")]),
+      runWizard("token-quit-early", "fine", ["q"]),
+    ]);
+    for (const [name, r] of Object.entries({ none, three, long, later, two, second, asName, quitEarly })) checkReport(`token-${name}`, r);
+    check(none.out.split("Nothing arrived. Paste the token with ").length === 3 && none.trouble.includes("token_empty") && bands(none) === "0 in <1m" && none.report.step === "token", `token-none: Enter with nothing pasted says so each time, and is no token entered (${bands(none)}, ${none.trouble})`);
+    check(none.discord.length === 0, "token-none: and nothing goes to Discord");
+    check(bands(three) === "2-3 in 5-15m" && three.report.outcome === "completed" && three.trouble.includes("token_empty"), `token-three: three tokens, with nothing pasted and Ctrl+V as a key not among them (${bands(three)}, ${three.report.outcome})`);
+    check(bands(long) === "1 in 15m+" && long.report.outcome === "cancelled", `token-long: a run that gave up on the token says how long it tried (${bands(long)})`);
+    check(bands(later) === "1 in 1-5m" && later.report.outcome === "completed", `token-later: what came after the token does not count (${bands(later)})`);
+    check(bands(second) === "1 in <1m" && second.report.accepted === "yes" && second.report.outcome === "cancelled" && second.report.step === "token", `token-second: given up at the second bot's token, the first one's is still accepted (${bands(second)}, ${second.report.accepted}, ${second.report.step})`);
+    const names = JSON.parse(readFileSync(join(asName.box, "home", "bots.json"), "utf8"));
+    check(asName.out.split("That is a token, not a name.").length === 3 && asName.report.outcome === "completed" && !JSON.stringify(names).includes(`"name":"${token}`) && /"name":"main.test.bot"/.test(JSON.stringify(names)), `token-as-name: a token pasted as the bot's name is asked for again, and a name with dots is a name (${asName.report.outcome})`);
+    check(bands(two) === "1 in 1-5m" && two.report.outcome === "completed" && two.trouble.includes("token_unusable"), `token-two-bots: only the first bot's (${bands(two)}, ${two.report.outcome})`);
+  }
+
   // Discord busy once, then fine: the same token is checked again on Enter,
   // and setup runs to the end. The token is pasted the way copying leaves it.
   const messy = `  "${String.fromCharCode(0x200b)}${token}"  `;
@@ -225,6 +398,7 @@ try {
   checkReport("busy", busy);
   check(busy.out.includes("HTTP 429") && busy.out.includes("Press Enter to try again"), "busy: says Discord is turning requests away, and offers to try again");
   check(busy.discord.length >= 3 && busy.discord.every((c) => c.auth === `Bot ${token}`), "busy: the same token is tried again, cleaned of what copying added");
+  check(busy.report.tries === "1" && busy.report.took === "<1m", `busy: the same token checked again is one token (${busy.report.tries}, ${busy.report.took})`);
   check(busy.code === 0 && busy.out.includes("Setup complete.") && busy.out.includes("This is smokebot"), `busy: setup completes (${busy.code})`);
   const saved = readFileSync(join(busy.box, "home", ".env"), "utf8");
   check(saved.includes(`DISCORD_TOKEN=${token}\n`) && saved.includes("DISCORD_MCP_GUILD=100000000000000003"), "busy: the clean token and the default server are saved");
@@ -432,6 +606,25 @@ try {
     checkReport("ctrl-c-mid-step", midStep);
     check(midStep.code === 130 && Date.now() - started < 10000 && midStep.out.includes("Setup cancelled."), `ctrl-c-mid-step: stops at once with 130 (${midStep.code}, ${Date.now() - started} ms)`);
     check(midStep.report.outcome === "cancelled" && midStep.report.step === "token", `ctrl-c-mid-step: reported cancelled at the token step (${JSON.stringify(midStep.report)})`);
+    // At the question after a first setup: it ends the question only, also
+    // when the press arrives twice; one a good second later stops at once.
+    for (const [name, presses, code] of [["ctrl-c-found", [0], 0], ["ctrl-c-found-twice", [0, 0], 0], ["ctrl-c-found-again", [0, 1300], 130]]) {
+      const type = typist(FIRST_SETUP);
+      let pressed = false;
+      const r = await runWizard(name, "fine", null, {
+        // Held up by a receiver that does not answer, so the later press
+        // finds it still ending.
+        env: { SMOKE_TTY: "80", ...(code ? { SMOKE_TELEMETRY: "hang" } : {}) },
+        onOutput: (text, child) => {
+          type(text, child);
+          if (pressed || !text.includes("[skip]: ")) return;
+          pressed = true;
+          for (const ms of presses) setTimeout(() => child.kill("SIGINT"), ms);
+        },
+      });
+      checkReport(name, r);
+      check(r.code === code && r.report.outcome === "completed" && !r.out.includes("Setup cancelled") && r.found.length === 0, `${name}: the setup stays completed, and nothing is answered (${r.code}, ${r.report.outcome})`);
+    }
   } else {
     console.log("skip: Ctrl+C runs (no signals to send a child on Windows; CI runs them on Linux and macOS)");
   }

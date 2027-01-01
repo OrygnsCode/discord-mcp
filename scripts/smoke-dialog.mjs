@@ -6,7 +6,7 @@
 //
 // Run with: node scripts/smoke-dialog.mjs
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,10 +20,10 @@ const check = (cond, label) => {
   if (!cond) failures++;
 };
 
-async function session({ declare = true, answer }) {
+async function session({ declare = true, answer, env = {} }) {
   const child = spawn(process.execPath, [join(root, "dist", "index.js")], {
     cwd: home,
-    env: { ...process.env, DISCORD_TOKEN: "", DISCORD_MCP_GUILD: "", DISCORD_MCP_TELEMETRY: "off", DISCORD_MCP_HOME: home, DISCORD_MCP_DATA_DIR: home, ...extra },
+    env: { ...process.env, DISCORD_TOKEN: "", DISCORD_MCP_GUILD: "", DISCORD_MCP_TELEMETRY: "off", DISCORD_MCP_HOME: home, DISCORD_MCP_DATA_DIR: home, ...extra, ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   let buf = "";
@@ -42,7 +42,9 @@ async function session({ declare = true, answer }) {
         asked.push(m.params);
         const reply = answer(m.params, asked.length);
         if (reply === "never") continue;
-        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: reply }) + "\n");
+        const send = () => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, ...(reply.error ? { error: reply.error } : { result: reply.result ?? reply }) }) + "\n");
+        if (reply.afterMs) setTimeout(send, reply.afterMs);
+        else send();
       } else if (m.id !== undefined && waiting.has(m.id)) {
         waiting.get(m.id)(m);
         waiting.delete(m.id);
@@ -69,7 +71,23 @@ async function session({ declare = true, answer }) {
     try { env = JSON.parse(text); } catch { env = { summary: text }; }
     return { ...env, isError: r.result?.isError === true, raw: r };
   };
-  return { call, asked, close: () => child.kill() };
+  // Ends the way an app ends it, by closing the input.
+  const end = () => new Promise((resolve) => { child.on("exit", resolve); child.stdin.end(); setTimeout(() => child.kill(), 10000).unref(); });
+  // Calls a tool and gives up on it once its dialog is open.
+  const abandon = (name, args) => {
+    const n = id++;
+    const before = asked.length;
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: n, method: "tools/call", params: { name, arguments: args } }) + "\n");
+    return new Promise((resolve) => {
+      const look = setInterval(() => {
+        if (asked.length === before) return;
+        clearInterval(look);
+        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: n } }) + "\n");
+        setTimeout(resolve, 300);
+      }, 20);
+    });
+  };
+  return { call, abandon, asked, close: () => child.kill(), end };
 }
 
 const bp = { roles: [], categories: [] };
@@ -123,6 +141,64 @@ for (const [label, reply, expect] of [
   const done = await s.call("delete_blueprint", { blueprint: "dialog-three", confirm_token: preview.data.confirm_token });
   check(/^Deleted/.test(done.summary) && s.asked.length === 0, "no elicitation: the token deletes, no dialog");
   s.close();
+}
+
+{
+  // How each dialog ended is counted for the usage stats, in the day's file:
+  // by a person, who takes a few seconds, and by an app that closes it at
+  // once. Nothing is sent, since no call here reaches Discord.
+  const ways = [
+    ["yes", accept(), 2500],
+    ["no", { action: "decline" }, 2500],
+    ["closed", { action: "cancel" }, 2500],
+    ["unticked", { action: "accept", content: { confirm: false } }, 2500],
+    ["by-the-app", { action: "cancel" }, 0],
+    ["quick-yes", accept(), 0],
+  ];
+  const counted = join(home, "counted");
+  const env = { DISCORD_TOKEN: "not.a.token", DISCORD_MCP_TELEMETRY: "on", DISCORD_MCP_TELEMETRY_URL: "https://telemetry.invalid", DO_NOT_TRACK: "", CI: "", GITHUB_ACTIONS: "", DISCORD_MCP_DATA_DIR: counted };
+  const s = await session({
+    env,
+    answer: ({ message }) => {
+      const way = ways.find(([name]) => message.includes(`count-${name}`));
+      if (way) return { result: way[1], afterMs: way[2] };
+      if (message.includes("count-error")) return { error: { code: -32603, message: "no" } };
+      return message.includes("count-empty") ? { result: {} } : "never";
+    },
+  });
+  const ends = await Promise.all(
+    ways.map(async ([name]) => {
+      await s.call("save_blueprint", { name: `count-${name}`, blueprint: bp });
+      const preview = await s.call("delete_blueprint", { blueprint: `count-${name}` });
+      return s.call("delete_blueprint", { blueprint: `count-${name}`, confirm_token: preview.data.confirm_token });
+    })
+  );
+  check(ends.map((e) => /^Deleted/.test(e.summary)).join() === "true,false,false,false,false,true", `counted: only the two yeses deleted anything (${ends.map((e) => e.summary.slice(0, 30)).join(" / ")})`);
+  // And the ones no answer comes back from: an app that answers with an
+  // error or with nothing, one that gives up on the call, and one that is
+  // closed with the dialog open.
+  const token = async (name) => {
+    await s.call("save_blueprint", { name, blueprint: bp });
+    return { blueprint: name, confirm_token: (await s.call("delete_blueprint", { blueprint: name })).data.confirm_token };
+  };
+  for (const name of ["count-error", "count-empty"]) await s.call("delete_blueprint", await token(name));
+  await s.abandon("delete_blueprint", await token("count-gone"));
+  const open = await token("count-open");
+  const before = s.asked.length;
+  void s.call("delete_blueprint", open).catch(() => undefined);
+  for (let i = 0; i < 100 && s.asked.length === before; i += 1) await new Promise((r) => setTimeout(r, 20));
+  for (const name of ["count-error", "count-empty", "count-gone", "count-open"]) check(!(await s.call("get_blueprint", { blueprint: name })).isError, `counted: ${name} is still there`);
+  await s.end();
+  const t = await session({ env, declare: false, answer: accept });
+  await t.call("save_blueprint", { name: "count-token", blueprint: bp });
+  const preview = await t.call("delete_blueprint", { blueprint: "count-token" });
+  await t.call("delete_blueprint", { blueprint: "count-token", confirm_token: preview.data.confirm_token });
+  await t.end();
+  const files = readdirSync(join(counted, "usage-stats")).filter((n) => n.startsWith("day-"));
+  const gate = {};
+  for (const f of files) for (const [k, n] of Object.entries(JSON.parse(readFileSync(join(counted, "usage-stats", f), "utf8")).gate)) gate[k] = (gate[k] ?? 0) + n;
+  const want = { preview: 11, box: 10, box_yes: 2, box_no: 1, box_closed: 1, box_unticked: 1, box_app: 1, box_unanswered: 4, confirmed: 3, declined: 4, token_yes: 1 };
+  check(JSON.stringify(Object.entries(gate).sort()) === JSON.stringify(Object.entries(want).sort()), `counted: every way a confirmation ended, on disk (${JSON.stringify(gate)})`);
 }
 
 try {

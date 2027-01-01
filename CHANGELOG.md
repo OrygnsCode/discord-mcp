@@ -5,6 +5,27 @@ The format follows Keep a Changelog, and the project follows semantic
 versioning. Version 1.0.0 marked the public launch; releases since follow
 semver.
 
+## Unreleased
+
+### Added
+
+- After a first setup, the wizard asks how you found discord-mcp. Enter
+  skips it.
+- Pressing Enter in the wizard with no token pasted now says so, and how to
+  paste on your system.
+
+### Fixed
+
+- On macOS and Linux, the wizard ignored the first Enter after the token.
+- A token pasted where the wizard asks for a bot's name is no longer taken as
+  the name.
+
+### Changed
+
+- The usage stats also say on how many days of the last week it was used, how
+  the token step of setup went, and how confirmations ended. Every value is
+  listed in docs/privacy.md.
+
 ## 2.5.0 (2026-12-24)
 
 ### Added
