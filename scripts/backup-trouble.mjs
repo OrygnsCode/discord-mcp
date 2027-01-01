@@ -427,12 +427,12 @@ export async function trouble(check) {
       const { s, member, raw, call } = await world({ admin: false });
       member.permissions = String(P.Administrator);
       const c = await raw("compare_backup", { backup: "ok" });
-      check(/1 changed/.test(c.summary) && /gained administrator/.test(text(c.data.changed)), `compare: says what changed whether or not the bot could change it (${text(c.data.changed)})`);
+      check(/1 changed/.test(c.summary) && /gained Administrator/.test(text(c.data.changed)), `compare: says what changed whether or not the bot could change it (${text(c.data.changed)})`);
       const nothing = await raw("restore_backup", { backup: "ok" });
-      check(/There is nothing this can put back/.test(nothing.summary) && /The role "Member" keeps administrator, which it did not have in the backup/.test(nothing.summary), `restore: a power the bot cannot take away is said, with whose it is (${nothing.summary})`);
+      check(/There is nothing this can put back/.test(nothing.summary) && /The role "Member" keeps Administrator, which it did not have in the backup/.test(nothing.summary), `restore: a power the bot cannot take away is said, with whose it is (${nothing.summary})`);
       s.guild.name = "x";
       const r = await call("restore_backup", { backup: "ok" });
-      check(/The role \\"Member\\" keeps administrator/.test(text(r.preview.data.preview.look_at)) && !/ it is as in the backup/.test(r.summary) && /1 thing\(s\) are not as in the backup/.test(r.summary), `restore: before and after (${r.summary})`);
+      check(/The role \\"Member\\" keeps Administrator/.test(text(r.preview.data.preview.look_at)) && !/ it is as in the backup/.test(r.summary) && /1 thing\(s\) are not as in the backup/.test(r.summary), `restore: before and after (${r.summary})`);
     }
 
     // --- whether it is as in the backup ------------------------------------
@@ -481,7 +481,7 @@ export async function trouble(check) {
       });
       s.dropChannel(named(s, "VIP lounge")[0].id);
       const p = await raw("restore_backup", { backup: "ok" });
-      check(/@everyone can do more than in the backup \(connect\) in \\"VIP lounge\\" \(voice\)/.test(text(p.data.preview.look_at)), `restore: a channel that comes back more open than it was is named, with whose doing it is (${text(p.data.preview.look_at)})`);
+      check(/@everyone can do more than in the backup \(Connect\) in \\"VIP lounge\\" \(voice\)/.test(text(p.data.preview.look_at)), `restore: a channel that comes back more open than it was is named, with whose doing it is (${text(p.data.preview.look_at)})`);
       const r = await raw("restore_backup", { backup: "ok", confirm_token: p.data.confirm_token });
       check(!/ it is as in the backup/.test(r.summary) && r.data.not_as_in_backup?.length === 1, `restore: and not called as in the backup afterwards (${r.summary})`);
     }

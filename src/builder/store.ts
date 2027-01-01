@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { dataDir } from "../home.js";
 import type { Blueprint } from "./blueprint.js";
 import type { PlanStep, RemoveRequest } from "./planner.js";
+import { ONBOARDING_USES_IT } from "../discord/onboardingChannels.js";
 
 // Staged plans, one JSON file each in the data folder. Files rather than
 // memory because a plan has to outlive the process that made it: Claude
@@ -63,9 +64,15 @@ export function isValidPlanId(id: string): boolean {
 // hold a role that a step deletes is shown, but is not part of what was
 // approved: it moves whenever someone joins, and Discord often holds back
 // the count (a few reads every two minutes), so a plan was refused as
-// "changed" when nothing it does had.
+// "changed" when nothing it does had. That onboarding uses a channel is not
+// part of it either: the advice is to take it out, and then run the plan.
 function approvedPart(step: PlanStep): PlanStep {
-  if (step.action !== "delete_role") return step;
+  if (step.action !== "delete_role") {
+    if (!step.risks?.includes(ONBOARDING_USES_IT)) return step;
+    const { risks, ...rest } = step;
+    const others = risks.filter((r) => r !== ONBOARDING_USES_IT);
+    return others.length > 0 ? { ...rest, risks: others } : rest;
+  }
   const { risks: _risks, ...rest } = step as PlanStep & { risks?: unknown };
   const details = (rest as { details?: { loses?: unknown } }).details;
   const loses = Array.isArray(details?.loses) ? details.loses.filter((l) => typeof l !== "string" || !/^the role\b/.test(l)) : details?.loses;

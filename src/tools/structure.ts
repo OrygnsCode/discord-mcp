@@ -24,13 +24,14 @@ import {
   computeChannelPermissions,
   computeGuildPermissions,
   belowRole,
-  describePermissions,
+  permissionWords,
   highestRole,
   settableInChannel,
   type RoleLite,
 } from "../discord/preflight.js";
 import { KEPT_ITS_CATEGORYS, makeChannel } from "../builder/makeChannel.js";
-import { movableRoles } from "../backup/write.js";
+import { applyRoleOrder, movableRoles } from "../backup/write.js";
+import { hidesFromOnboarding, onboardingLeft } from "../discord/onboardingChannels.js";
 import { resolveOne, noSingleMatch } from "../discord/resolve.js";
 import { describeRateLimit } from "../discord/client.js";
 import { gatewayKeepsCacheFresh, isGatewayBot } from "../discord/gateway.js";
@@ -239,7 +240,7 @@ export function registerStructureTools(
             ? ` The original keeps the bot from managing it; the copy lets the bot alone manage it, so it can be changed and undone.` +
               (leftCategory ? " So the copy no longer follows its category's permissions." : "")
             : "") +
-          (beyond !== 0n && !asCategory ? ` The copy is without ${describePermissions(beyond).join(", ")} in its permissions, which the bot may not set.` : "") +
+          (beyond !== 0n && !asCategory ? ` The copy is without ${permissionWords(beyond, "channel").join(", ")} in its permissions, which the bot may not set.` : "") +
           (kept ? ` ${KEPT_ITS_CATEGORYS}` : "") +
           undoNote(recorded),
         {
@@ -402,6 +403,12 @@ export function registerStructureTools(
       });
       const opens = await accessFromMove(rest, guildId, all, taken);
       const opening = taken.filter((t) => [...opens.see, ...opens.join, ...opens.history, ...opens.channels].some((c) => c.id === t.channel.id));
+      const leavesOnboarding = await hidesFromOnboarding(
+        rest,
+        guildId,
+        await getRoles(rest, guildId),
+        taken.map((t) => ({ id: t.channel.id, name: t.channel.name, type: t.channel.type, before: t.channel.permission_overwrites ?? [], after: t.overwrites ?? [] }))
+      );
       const gate = gateMove({
         tool: "reorder_channels",
         grants: opens,
@@ -481,11 +488,16 @@ export function registerStructureTools(
           said = { summary: String(stopped) };
         }
         const moved = done.map((u) => channelLabel(byId.get(u.id)!));
+        const hiddenOnes = leavesOnboarding.filter((c) => movedIds.has(c.id));
         return fail(
           `Moved ${moved.length} of ${requests.length - 1} channel(s) into their new categories (${moved.join(", ")}), ` +
             `then Discord refused the next, so the rest was not moved and the order was not set: ${said.summary ?? "no reason given"}` +
             // What a channel that did move needs said, as a finished move says it.
-            [...done.flatMap((u) => (warningOf.has(u.id) ? [warningOf.get(u.id)!] : [])), ...(recorded.warning ? [recorded.warning] : [])]
+            [
+              ...done.flatMap((u) => (warningOf.has(u.id) ? [warningOf.get(u.id)!] : [])),
+              ...(hiddenOnes.length > 0 ? [onboardingLeft(hiddenOnes)] : []),
+              ...(recorded.warning ? [recorded.warning] : []),
+            ]
               .map((w) => ` ${w}`)
               .join("") +
             undoNote(recorded),
@@ -534,7 +546,12 @@ export function registerStructureTools(
           ),
           ...changeData(recorded),
         },
-        [...warnings, ...clampedNote, ...(recorded.warning ? [recorded.warning] : [])]
+        [
+          ...warnings,
+          ...clampedNote,
+          ...(leavesOnboarding.length > 0 ? [onboardingLeft(leavesOnboarding)] : []),
+          ...(recorded.warning ? [recorded.warning] : []),
+        ]
       );
     })
   );
@@ -567,19 +584,24 @@ export function registerStructureTools(
     },
     guarded(async ({ guild, moves, confirm_token }) => {
       const { rest, guildId } = await enter(config, guild);
-      const roles = await getRoles(rest, guildId);
+      // As they are this moment: the whole order is sent, and one from half a
+      // minute ago would take back what somebody moved since.
+      const roles = await getRoles(rest, guildId, { fresh: !gatewayKeepsCacheFresh(rest) });
       const perms = await botPermissions(rest, guildId);
       requirePermissions(perms, [[P.ManageRoles, "Manage Roles"]], "in this server");
 
       // Discord lets a bot move only roles below its own highest role, and
-      // not to a position above it. The bot's own position number itself is
+      // not to a place above it. The bot's own place is
       // allowed: Discord moves the role in just below the bot's (seen live,
       // every acceptance run). Said here by name, since Discord's own refusal
       // is a bare "Missing Permissions".
       const botUser = await getBotUser(rest);
       const botRoleIds = ((await rest.get(Routes.guildMember(guildId, botUser.id))) as APIGuildMember).roles;
       const botTop = roles.filter((r) => botRoleIds.includes(r.id)).sort((a, b) => compareRolesLowToHigh(b, a))[0];
-      const body = [];
+      // Places in the list, as list_roles shows them, not Discord's numbers
+      // (see simulateRoleOrder).
+      const highest = botTop ? simulateRoleOrder(roles, guildId, []).indexOf(botTop.id) + 1 : 0;
+      const body: Array<{ id: string; position: number }> = [];
       for (const move of moves) {
         const resolution = resolveOne(
           move.role,
@@ -597,11 +619,14 @@ export function registerStructureTools(
             `${quoted(target.name)} is not below the bot's highest role, ${quoted(botTop.name)}, so Discord does not let the bot move it. Nothing was changed.`
           );
         }
-        if (move.position > botTop.position) {
+        if (move.position > highest) {
           return fail(
-            `Position ${move.position} is above the bot's highest role, ${quoted(botTop.name)} at position ${botTop.position}, ` +
-              `so Discord does not let the bot move a role there. The highest it can place a role is position ${botTop.position}. Nothing was changed.`
+            `Position ${move.position} is above the bot's highest role, ${quoted(botTop.name)}, ` +
+              `so Discord does not let the bot move a role there. The highest it can place a role is position ${highest}. Nothing was changed.`
           );
+        }
+        if (body.some((b) => b.id === target.id)) {
+          return fail(`${quoted(target.name)} is in moves twice. Give each role one position. Nothing was changed.`, { error_kind: "validation" });
         }
         body.push({ id: resolution.match.id, position: move.position });
       }
@@ -609,7 +634,16 @@ export function registerStructureTools(
       // A role with powers Discord limits by role order, moving above a role
       // it was below, lets its holders use them on the people with that role.
       const orderBefore = simulateRoleOrder(roles, guildId, []);
-      const flips = hierarchyFlips(roles, guildId, orderBefore, simulateRoleOrder(roles, guildId, body));
+      // The roles the bot may move in the order asked for. All of them are
+      // sent: Discord settles two roles at one position by their age, so a
+      // role moved to another's place alone could stay where it was.
+      const movable = new Set(movableRoles(roles, guildId, botTop).map((r) => r.id));
+      const wanted = simulateRoleOrder(roles, guildId, body).filter((id) => movable.has(id));
+      const orderAfter = [...wanted, ...orderBefore.filter((id) => !movable.has(id))];
+      if (orderAfter.every((id, i) => id === orderBefore[i])) {
+        return ok("The roles are already in that order. Nothing was changed.", { moved: 0, changed: false });
+      }
+      const flips = hierarchyFlips(roles, guildId, orderBefore, orderAfter);
       const flipKey = (list: HierarchyFlip[]) => list.map((f) => `${f.risen.id}>${f.over.id}`).sort();
       if (flips.length > 0) {
         const lines = flipLines(flips);
@@ -617,7 +651,7 @@ export function registerStructureTools(
           tool: "reorder_roles",
           args: {
             moves: [...body].sort((a, b) => a.id.localeCompare(b.id)),
-            flips: flipKey(flips),
+            flips: flips.map((f) => `${f.risen.id}>${f.over.id}:${f.powers}`).sort(),
           },
           confirmToken: confirm_token,
           previewSummary:
@@ -630,13 +664,10 @@ export function registerStructureTools(
         if (gate) return gate;
       }
 
-      const before = movableRoles(roles, guildId, botTop).map((r) => r.id);
-      const answer = (await rest.patch(Routes.guildRoles(guildId), {
-        body,
-        reason: "Reordered via discord-mcp",
-      })) as APIRole[] | undefined;
+      const before = orderBefore.filter((id) => movable.has(id));
+      const answer = (await applyRoleOrder(rest, guildId, roles, botRoleIds, wanted, "Reordered via discord-mcp"))?.roles as APIRole[] | undefined;
       invalidateRoles(guildId);
-      const after = Array.isArray(answer) ? [...answer].sort(compareRolesLowToHigh).map((r) => r.id).filter((id) => before.includes(id)) : before;
+      const after = answer ? [...answer].sort(compareRolesLowToHigh).map((r) => r.id).filter((id) => movable.has(id)) : wanted;
       const recorded = await recordChange(
         rest,
         guildId,

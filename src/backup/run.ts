@@ -1,4 +1,5 @@
 import { DiscordAPIError, RateLimitError, type REST } from "@discordjs/rest";
+import { onboardingRefusal } from "../discord/onboardingChannels.js";
 import { Routes } from "discord-api-types/v10";
 import { holdCandidates, stuckFrom, stuckWarning, withSyncedHeld } from "../builder/categorySync.js";
 import { KEPT_ITS_CATEGORYS, makeChannel as createChannel } from "../builder/makeChannel.js";
@@ -796,7 +797,7 @@ export async function runSteps(input: RunInput): Promise<RunOutcome> {
           // What went through before this has to be recorded, so from there
           // on nothing is thrown.
           if (!answer && (!(one instanceof DiscordAPIError) || one.status !== 400) && !(one instanceof RateLimitError)) throw one;
-          refused.push({ field, why: one instanceof DiscordAPIError && one.status === 400 ? one.message : whyFailed(one, "") });
+          refused.push({ field, why: onboardingRefusal(one) ?? (one instanceof DiscordAPIError && one.status === 400 ? one.message : whyFailed(one, "")) });
         }
       }
       if (refused.length === fieldsOf.length) throw err;
@@ -926,6 +927,8 @@ function partly(refused: readonly Refused[], of: number): Done {
 function whyFailed(err: unknown, sofar?: string): string {
   const held = describeRateLimit(err, sofar);
   if (held) return held;
+  const onboarding = onboardingRefusal(err);
+  if (onboarding) return onboarding;
   if (err instanceof DiscordAPIError) {
     if (err.status === 403) return `Discord refused (403, code ${err.code}): the bot is missing a permission for this, or it is above the bot's role.`;
     return `Discord refused (${err.status}): ${err.message.split("\n").slice(0, 3).join(" ")}`;

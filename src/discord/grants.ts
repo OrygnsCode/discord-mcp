@@ -455,22 +455,26 @@ export interface RoleMove {
 }
 
 // The role order after a reorder, low to high, @everyone left out. Each
-// listed role lands at the position asked for and the rest keep their order
-// around it, as Discord does with a partial list; moves are placed lowest
-// first so a later one does not push an earlier one off its spot.
+// listed role lands at the place asked for, 1 being the lowest, and the rest
+// keep their order around it. A place is not always Discord's own number for
+// it: roles made through the API all have position 1, and a deleted role
+// leaves a gap. list_roles shows the places.
 export function simulateRoleOrder(roles: RoleLite[], guildId: string, moves: RoleMove[]): string[] {
   const order = roles
     .filter((r) => r.id !== guildId)
     .sort(compareRolesLowToHigh)
     .map((r) => r.id);
-  const placed = [...moves].sort((a, b) => a.position - b.position);
+  // Lowest first, so a later one does not push an earlier one off its spot.
+  // Two sent to one place keep the order they have between them.
+  const placed = [...moves].sort((a, b) => a.position - b.position || order.indexOf(a.id) - order.indexOf(b.id));
   const moved = new Set(placed.map((m) => m.id));
-  const rest = order.filter((id) => !moved.has(id));
+  const list = order.filter((id) => !moved.has(id));
+  let last = -1;
   for (const move of placed) {
-    const index = Math.max(0, Math.min(move.position - 1, rest.length));
-    rest.splice(index, 0, move.id);
+    last = Math.min(Math.max(move.position - 1, last + 1), list.length);
+    list.splice(last, 0, move.id);
   }
-  return rest;
+  return list;
 }
 
 export interface HierarchyFlip {

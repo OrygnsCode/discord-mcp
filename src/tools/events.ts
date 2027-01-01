@@ -18,6 +18,7 @@ import type { ServerConfig } from "../config.js";
 import { resolveOne } from "../discord/resolve.js";
 import { gateDestructive } from "../safety.js";
 import { quoted } from "../discord/names.js";
+import { timeWords } from "../timezones.js";
 import { CONFIRM_STEPS } from "./grantGate.js";
 import { ok, fail } from "../envelope.js";
 import {
@@ -442,7 +443,7 @@ export function registerEventTools(
         dryRun: dry_run,
         confirmToken: confirm_token,
         previewSummary:
-          `Would cancel ${quoted(found.name)} (starts ${found.scheduled_start_time}, ` +
+          `Would cancel ${quoted(found.name)} (starts ${timeWords(found.scheduled_start_time)}, ` +
           `${found.user_count ?? 0} interested).`,
         previewDetails: eventDigest(found),
         state: { name: found.name, starts: found.scheduled_start_time },

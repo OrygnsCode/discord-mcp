@@ -5,13 +5,15 @@ import type { GuildChannelLite } from "../discord/guildData.js";
 import {
   ALL_PERMISSIONS,
   belowRole,
+  communityNeedsAdministrator,
   compareRolesLowToHigh,
   computeGuildPermissions,
-  describePermissions,
+  permissionWords,
   settableInChannel,
   type RoleLite,
 } from "../discord/preflight.js";
 import { describeRateLimit } from "../discord/client.js";
+import { onboardingRefusal } from "../discord/onboardingChannels.js";
 import { isImageField } from "../discord/images.js";
 import { emojiSlots, soundSlots, stickerSlots } from "../discord/limits.js";
 import { entryChannelType, itemLabel, type BuildRecord, type ItemKind, type Overwrite, type RecordEntry } from "./records.js";
@@ -161,7 +163,10 @@ export type UndoAction =
   | { type: "delete"; entry: number; kind: ItemKind; id: string; name: string; lines: string[] }
   | { type: "member"; entry: number; name: string; member: string; role: string; add: boolean; lines: string[] }
   | { type: "unban"; entry: number; name: string; member: string; lines: string[] }
-  | { type: "skip"; entry: number; name: string; lines: string[] };
+  | { type: "skip"; entry: number; name: string; lines: string[] }
+  // Cannot be done as things are, and can be once the person has seen to
+  // what its lines say: it is not marked undone.
+  | { type: "blocked"; entry: number; name: string; lines: string[] };
 
 const SETTING_NAMES: Record<string, string> = {
   system_channel_id: "system messages channel",
@@ -213,8 +218,8 @@ function show(field: string, v: unknown): string {
 function permissionChange(from: unknown, to: unknown): string {
   const a = BigInt(String(from ?? "0"));
   const b = BigInt(String(to ?? "0"));
-  const added = describePermissions(b & ~a);
-  const removed = describePermissions(a & ~b);
+  const added = permissionWords(b & ~a);
+  const removed = permissionWords(a & ~b);
   return [
     added.length ? `gives back ${added.join(", ")}` : "",
     removed.length ? `takes away ${removed.join(", ")}` : "",
@@ -431,6 +436,20 @@ export function planUndo(record: BuildRecord, live: UndoLive): UndoAction[] {
           const [was, then, is] = [hasCommunity(before), hasCommunity(after), hasCommunity(now[field])];
           // Already back, or switched by somebody else since.
           if (was === is || then !== is) continue;
+          if (live.botRoles && computeGuildPermissions(live.botRoles, String(e.id), live.roles) !== ALL_PERMISSIONS) {
+            // What goes with it (its channels, the media filter) cannot
+            // change without it either.
+            restores.push({
+              type: "blocked",
+              entry: i,
+              name: e.name,
+              lines: [
+                `The server's settings stay as they are, with Community ${is ? "on" : "off"}: ${communityNeedsAdministrator(was)} ` +
+                  `Turn it ${was ? "on" : "off"} in Server Settings, or make the bot an administrator, then undo this again.`,
+              ],
+            });
+            return;
+          }
           const features = (now[field] as string[]).filter((f) => f !== COMMUNITY);
           fields[field] = was ? [...features, COMMUNITY] : features;
           lines.push(`Community: ${is ? "on" : "off"} back to ${was ? "on" : "off"}.`);
@@ -955,6 +974,10 @@ export async function executeUndo(
       finish(action.entry, "skipped", action.name, action.lines);
       continue;
     }
+    if (action.type === "blocked") {
+      finish(action.entry, "failed", action.name, action.lines);
+      continue;
+    }
     const e = record.entries[action.entry];
     // Why a channel's name or topic has to wait, when it does.
     let held: unknown;
@@ -986,7 +1009,7 @@ export async function executeUndo(
         // by that name and leaving the rest undone.
         markCreated(action.entry, created.id);
         const notes: string[] = [];
-        if (!resumed && beyond !== 0n) notes.push(`Without ${describePermissions(beyond).join(", ")}, which the bot does not have itself.`);
+        if (!resumed && beyond !== 0n) notes.push(`Without ${permissionWords(beyond).join(", ")}, which the bot does not have itself.`);
         if (!resumed) {
           try {
             if (e.below) {
@@ -1125,7 +1148,7 @@ export async function executeUndo(
           beyond |= (allow | deny) & ~allowed;
           return { ...o, allow: (allow & allowed).toString(), deny: (deny & allowed).toString() };
         });
-        if (beyond !== 0n) notes.push(`Without ${describePermissions(beyond).join(", ")} in its permissions, which the bot may not set.`);
+        if (beyond !== 0n) notes.push(`Without ${permissionWords(beyond, "channel").join(", ")} in its permissions, which the bot may not set.`);
         const resumed = resumeTarget(e, (id) => existingChannels.has(id));
         const making = resumed ? undefined : await makeChannel(rest, guildId, body, reason);
         if (making?.kept) notes.push(KEPT_ITS_CATEGORYS);
@@ -1357,7 +1380,7 @@ export async function executeUndo(
       }
     } catch (err) {
       const message =
-        (describeRateLimit(err, waits) ?? (err instanceof Error ? err.message : String(err))) + stuckNote(err);
+        (describeRateLimit(err, waits) ?? onboardingRefusal(err) ?? (err instanceof Error ? err.message : String(err))) + stuckNote(err);
       // Keeps the id of an item already recreated, so the next run resumes.
       const made = record.entries[action.entry].undo?.newId;
       finish(

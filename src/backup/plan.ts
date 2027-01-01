@@ -3,7 +3,7 @@ import { PermissionFlagsBits as P } from "discord-api-types/v10";
 import { channelLabel, describePowers, joinWords, powerClause, POWER_PERMISSIONS } from "../discord/grants.js";
 import { plainText, quoted } from "../discord/names.js";
 import { emojiSlots, soundSlots, stickerSlots } from "../discord/limits.js";
-import { ALL_PERMISSIONS, belowRole, computeGuildPermissions, describePermissions, type RoleLite } from "../discord/preflight.js";
+import { ALL_PERMISSIONS, belowRole, communityNeedsAdministrator, computeGuildPermissions, permissionWords, type RoleLite } from "../discord/preflight.js";
 import { sortGroup } from "../tools/categoryMove.js";
 import {
   canonical,
@@ -270,7 +270,7 @@ const seenAs = (...parts: unknown[]): string => createHash("sha256").update(cano
 
 function permissionDifference(what: string, now: string, copy: string): Difference {
   const [a, b] = [BigInt(now), BigInt(copy)];
-  return { what, gives: describePermissions(b & ~a), takes: describePermissions(a & ~b) };
+  return { what, gives: permissionWords(b & ~a), takes: permissionWords(a & ~b) };
 }
 
 export function roleLabel(name: string): string {
@@ -296,7 +296,7 @@ function settingsDifference(what: string, about: string, now: { allow: string; d
   for (let bit = 1n; bit <= all; bit <<= 1n) {
     if ((all & bit) === 0n) continue;
     const [is, was] = [at(now, bit), at(copy, bit)];
-    const name = describePermissions(bit)[0] ?? `permission ${bit}`;
+    const name = permissionWords(bit, "channel")[0] ?? `permission ${bit}`;
     const group = by.get(`${is}>${was}`);
     if (group) group.permissions.push(name);
     else by.set(`${is}>${was}`, { permissions: [name], now: is, copy: was });
@@ -432,7 +432,7 @@ export function planRestore(input: PlanInput): Plan {
   const lacks = (where: string, who: string, w: Pick<Withheld, "opens" | "closes">) => {
     for (const way of ["opens", "closes"] as const) {
       if (w[way] === 0n) continue;
-      const what = `${who} ${way === "opens" ? "can do more than" : "gets less than"} in the backup (${describePermissions(w[way]).join(", ")})`;
+      const what = `${who} ${way === "opens" ? "can do more than" : "gets less than"} in the backup (${permissionWords(w[way], "channel").join(", ")})`;
       short[way].set(what, [...(short[way].get(what) ?? []), where]);
     }
   };
@@ -454,9 +454,9 @@ export function planRestore(input: PlanInput): Plan {
       const lost = (had: bigint, gets: bigint, comes: string) => {
         const why = "the bot does not have that itself, and Discord lets a bot set only what it has";
         const [less, more] = [had & ~gets, gets & ~had];
-        if (less !== 0n) stays(`${key}:less`, `${cap(label)} ${comes} without ${describePermissions(less).join(", ")}, which it had in the backup: ${why}.`);
+        if (less !== 0n) stays(`${key}:less`, `${cap(label)} ${comes} without ${permissionWords(less).join(", ")}, which it had in the backup: ${why}.`);
         if (more === 0n) return;
-        const text = `${cap(label)} keeps ${describePermissions(more).join(", ")}, which it did not have in the backup: ${why}. Somebody with those permissions has to take it away.`;
+        const text = `${cap(label)} keeps ${permissionWords(more).join(", ")}, which it did not have in the backup: ${why}. Somebody with those permissions has to take it away.`;
         stays(`${key}:more`, text);
         if ((more & POWER_PERMISSIONS) !== 0n) risk(text);
       };
@@ -650,13 +650,19 @@ export function planRestore(input: PlanInput): Plan {
 
   // ----- the server's own settings, first the part others wait for
   const settings = usable("settings");
-  const wasCommunity = settings && copy.settings.community && !now.settings.community && !leftSetting(input.leave, "community");
+  const switchesCommunity = settings && copy.settings.community !== now.settings.community && !leftSetting(input.leave, "community");
+  const maySwitch = input.looking || acting.administrator;
+  if (switchesCommunity && !maySwitch) {
+    const on = copy.settings.community;
+    stays("settings:community", `Community stays ${on ? "off" : "on"}: ${communityNeedsAdministrator(on)}${on ? " Turn it on in Server Settings under Enable Community, then restore again." : ""}`);
+  }
+  const wasCommunity = switchesCommunity && maySwitch && copy.settings.community;
   // Discord turns it on only with both of its channels there.
   const willBe = (id: string | null) =>
     id !== null && (ids.channel(id) !== undefined || (wants("channels") && copy.channels.some((c) => c.id === id && CREATABLE_TYPES.has(c.type) && !left(c))));
   const turnsCommunityOn = wasCommunity && (input.looking || (willBe(copy.settings.rules_channel_id) && willBe(copy.settings.public_updates_channel_id)));
   if (wasCommunity && !turnsCommunityOn) stays("settings:community", "Community cannot be turned on again: its rules channel or updates channel is gone and not coming back.");
-  const turnsCommunityOff = settings && !copy.settings.community && now.settings.community && !leftSetting(input.leave, "community");
+  const turnsCommunityOff = switchesCommunity && maySwitch && !copy.settings.community;
   const communityThen = now.settings.community || turnsCommunityOn;
 
   // ----- channels

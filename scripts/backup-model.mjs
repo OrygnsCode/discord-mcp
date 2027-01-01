@@ -215,6 +215,7 @@ export function fakeServer({ pick = Math.random, admin = true, name = "Garden" }
           next[k] = v === null ? null : s.image({ icon: "icons", banner: "banners", splash: "splashes", discovery_splash: "discovery-splashes" }[k], bytes(v));
         } else if (k === "features") {
           const on = v.includes("COMMUNITY"), was = s.isCommunity();
+          if (on !== was) need(P.Administrator);
           if (on && !was) {
             if (!body.rules_channel_id || !body.public_updates_channel_id) no(400, 50035, "Community needs a rules and an updates channel");
             if ((body.explicit_content_filter ?? s.guild.explicit_content_filter) !== 2 || (body.verification_level ?? s.guild.verification_level) < 1) no(400, 50035, "Community needs a filter and a verification level");
@@ -1117,7 +1118,7 @@ export async function cases(check) {
       const { raw, call } = await toolsOver(s);
       const b = await raw("backup_server", { label: "blind", include_bans: true });
       check(b.warnings.some((w) => /^Not in it: the welcome screen, rules screening, AutoMod rules, and the server widget, since the bot needs Manage Server to read that\.$/.test(w)), `backup: parts it may not read are said to be missing (${b.warnings[0]})`);
-      check(b.warnings.some((w) => /A restore could not put all of this back yet: the bot is missing Manage Server.*permissions it may not hand out \(.*administrator/.test(w)), `backup: and so is what a restore would need (${b.warnings.at(-1)})`);
+      check(b.warnings.some((w) => /A restore could not put all of this back yet: the bot is missing Manage Server.*permissions it may not hand out \(.*Administrator/.test(w)), `backup: and so is what a restore would need (${b.warnings.at(-1)})`);
       s.botRole.permissions = everything;
       moveTime(60_000);
       const r = await raw("restore_backup", { backup: "blind", remove_newer: true });
@@ -1202,11 +1203,11 @@ export async function cases(check) {
       const r = await call("restore_backup", { backup: "ok" });
       check(!r.data.not_done && named("open").permission_overwrites.length === 0, `restore: a channel open to everyone in a closed category comes back open${who} (${text(named("open").permission_overwrites)})`);
       check(named("synced").permission_overwrites.length === 3 && allows(named("synced")), `restore: one that followed its category follows it again, with all it had from there${who}`);
-      check(named("own") && allows(named("own")) === admin && (admin || /can do more than|gets less than in the backup \(manage_roles\)/.test(text(r.preview.data))), `restore: a permission only an administrator may set is left out and said${who}`);
+      check(named("own") && allows(named("own")) === admin && (admin || /can do more than|gets less than in the backup \(Manage Permissions\)/.test(text(r.preview.data))), `restore: a permission only an administrator may set is left out and said${who}`);
       const copies = [];
       named("own").permission_overwrites.find((o) => o.id === mods.id).allow = String(P.ViewChannel | P.ManageRoles);
       for (const n of ["open", "synced", "own"]) copies.push(await call("clone_channel", { channel: n, new_name: `${n}-copy` }));
-      check(copies.every((x) => !x.isError) && named("open-copy").permission_overwrites.length === 0 && allows(named("synced-copy")) && named("own-copy") && allows(named("own-copy")) === admin && (admin || /without manage_roles/.test(copies[2].summary)), `clone: the same goes for a copy${who} (${copies.map((x) => x.summary).join(" ")}; ${text(["open-copy", "synced-copy", "own-copy"].map((n) => named(n)?.permission_overwrites))})`);
+      check(copies.every((x) => !x.isError) && named("open-copy").permission_overwrites.length === 0 && allows(named("synced-copy")) && named("own-copy") && allows(named("own-copy")) === admin && (admin || /without Manage Permissions/.test(copies[2].summary)), `clone: the same goes for a copy${who} (${copies.map((x) => x.summary).join(" ")}; ${text(["open-copy", "synced-copy", "own-copy"].map((n) => named(n)?.permission_overwrites))})`);
       if (admin) {
         const plan = await call("plan_server_build", { blueprint: { roles: [], categories: [], channels: [] }, update_existing: true, remove: { channels: ["open-copy"] } });
         const built = await raw("execute_build_plan", { plan_id: plan.data.plan_id });
@@ -1777,6 +1778,27 @@ export async function cases(check) {
       Object.assign(s.guild, { rules_channel_id: rules.id, public_updates_channel_id: staff.id, verification_level: 1, explicit_content_filter: 2 });
       const r = await call("restore_backup", { backup: "ok" });
       check(!r.data.not_done && !s.isCommunity() && s.guild.verification_level === 0 && s.guild.explicit_content_filter === 0 && /Community goes off/.test(text(r.preview.data.preview.look_at)), `restore: Community goes off before the settings only a server without it may have (${text(r.data.not_done)})`);
+    }
+
+    // --- Community, by a bot that is no administrator: Discord lets it
+    // turn that neither on nor off.
+    for (const had of [true, false]) {
+      const { s, rules, staff } = smallServer({ admin: false });
+      const turn = (on) => {
+        s.guild.features = on ? [...s.guild.features, "COMMUNITY", "NEWS"] : s.guild.features.filter((f) => !["COMMUNITY", "NEWS"].includes(f));
+        Object.assign(s.guild, { rules_channel_id: on ? rules.id : null, public_updates_channel_id: on ? staff.id : null, verification_level: 1, explicit_content_filter: 2 });
+      };
+      turn(had);
+      const { call } = await toolsOver(s);
+      await call("backup_server", { label: "ok" });
+      turn(!had);
+      s.guild.name = "Renamed";
+      const r = await call("restore_backup", { backup: "ok" });
+      check(
+        !r.isError && !r.data.not_done && s.guild.name !== "Renamed" && s.isCommunity() === !had &&
+          new RegExp(`Community stays ${had ? "off" : "on"}: Discord lets a bot turn Community ${had ? "on" : "off"} only when it is an administrator`).test(text(r.preview.data)),
+        `restore: Community ${had ? "gone" : "turned on"} since stays so without Administrator, the rest comes back (${r.summary} ${text(r.data.not_done)} ${text(r.preview.data).slice(0, 600)})`
+      );
     }
 
     // --- when something it needs could not be made

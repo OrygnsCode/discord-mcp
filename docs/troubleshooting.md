@@ -107,7 +107,14 @@ Announcement and stage channels require the server to have the Community
 feature enabled (Server Settings, Enable Community). Forum channels work
 without it. You can enable Community through discord-mcp with the update_server
 tool; it needs `rules_channel` and `public_updates_channel`, the two text
-channels Community requires.
+channels Community requires. Discord lets a bot do that only when it is an
+administrator. Without that, turn it on in Discord yourself.
+
+## Discord refuses to hide a channel (350003)
+
+The server's onboarding sends new members to that channel, so Discord wants it
+visible to everyone. Take it out of onboarding first, with update_onboarding or
+in Server Settings > Onboarding, then hide it.
 
 ## A destructive action did not happen
 

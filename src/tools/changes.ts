@@ -383,6 +383,11 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
       // the real server when its turn comes.
       let live = await undoLive(rest, guildId, records);
       const previews = await planInOrder(guildId, records, live, selected);
+      // Undoing stops at a change with a step that cannot be done now, and the
+      // older ones wait for it, so the preview does not promise them.
+      const stop = previews.findIndex((p) => p.actions.some((a) => a.type === "blocked"));
+      const reached = stop === -1 ? previews : previews.slice(0, stop + 1);
+      const waiting = previews.length - reached.length;
       // What the confirmation covers: these steps, as worded. The plan is
       // made again when the confirmed call arrives, and a server that moved
       // in between (a channel gained messages, a setting changed again) gives
@@ -391,16 +396,17 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
       // covered: it moves whenever someone joins, and Discord often holds the
       // count back.
       const planKey = createHash("sha256")
-        .update(JSON.stringify(previews.map((p) => [p.record.buildId, p.actions.map((a) => [a.type, a.name, a.lines.filter((line) => !HAVE_IT_NOW.test(line))])])))
+        .update(JSON.stringify(reached.map((p) => [p.record.buildId, p.actions.map((a) => [a.type, a.name, a.lines.filter((line) => !HAVE_IT_NOW.test(line))])])))
         .digest("hex")
         .slice(0, 16);
       const tally = (type: string) =>
-        previews.reduce((n, p) => n + p.actions.filter((a) => a.type === type || (type === "restore" && (a.type === "member" || a.type === "unban"))).length, 0);
+        reached.reduce((n, p) => n + p.actions.filter((a) => a.type === type || (type === "restore" && (a.type === "member" || a.type === "unban"))).length, 0);
       const recreate = tally("recreate");
       const restore = tally("restore");
       const remove = tally("delete");
       const skip = tally("skip");
-      const anything = recreate + restore + remove > 0 || records.length > 1;
+      const blocked = reached.flatMap((p) => p.actions.filter((a) => a.type === "blocked"));
+      const anything = recreate + restore + remove > 0 || (records.length > 1 && blocked.length === 0);
       const when = (r: BuildRecord) => new Date(r.createdAt).toISOString().replace("T", " ").slice(0, 16) + " UTC";
       const label =
         records.length === 1
@@ -412,10 +418,21 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
         restore ? `restore ${restore}` : "",
         remove ? `delete ${remove}` : "",
         skip ? `leave ${skip} as they are` : "",
+        blocked.length ? `not do ${blocked.length} that cannot be undone now` : "",
       ].filter(Boolean).join(", ");
+      // Nothing to agree to. Only a real call may mark what is left as it is
+      // as dealt with, and what can be undone later is left open.
+      if (!anything && blocked.length > 0) {
+        return fail(`Nothing was changed, and ${label} can still be undone. ${blocked.flatMap((a) => a.lines).join(" ")}`, { error_kind: "permission" });
+      }
+      if (!anything && dry_run) {
+        return ok(`Dry run: nothing would be undone. ${previews.flatMap((p) => p.actions.flatMap((a) => a.lines)).join(" ")}`, { executed: false });
+      }
       if (anything) {
-        const stepLines = previews.flatMap((p) => p.actions.flatMap((a) => a.lines));
-        const steps = undoStepCount(previews);
+        const waits =
+          waiting > 0 ? `It stops at change ${reached.at(-1)!.record.buildId}, which cannot be undone now, and ${waiting} older change(s) wait for that.` : "";
+        const stepLines = [...reached.flatMap((p) => p.actions.flatMap((a) => a.lines)), ...(waits ? [waits] : [])];
+        const steps = undoStepCount(reached);
         const gate = gateDestructive({
           tool: "undo_change",
           args: { changes: records.map((r) => r.buildId), guild: guildId, plan: planKey, only: selected ? [...selected].sort((a, b) => a - b) : null },
@@ -424,7 +441,7 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
           previewSummary:
             `Would undo ${label}: ${counts}` +
             (records.length > 1 ? " (each change is checked again when its turn comes)" : "") +
-            ".",
+            `.${waits ? ` ${waits}` : ""}`,
           // The person reads the steps themselves under this, so it says how
           // many there are rather than counting them by kind.
           dialogSummary:
@@ -434,7 +451,7 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
             `, in ${steps} step${steps === 1 ? "" : "s"}:`,
           note: "The preview lists every step; when you show it, show each line.",
           dialogLines: stepLines,
-          previewDetails: previews.map((p) => ({
+          previewDetails: reached.map((p) => ({
             change_id: p.record.buildId,
             ...(p.record.tool ? { by: p.record.tool } : {}),
             steps: p.actions.map((a) => ({ action: a.type, name: a.name, what: a.lines })),
@@ -551,7 +568,7 @@ export function registerChangeTools(server: McpServer, config: ServerConfig): vo
 // (a recreate is followed by lines on what cannot come back), and not what
 // it leaves as it is.
 export function undoStepCount(previews: ReadonlyArray<{ actions: ReadonlyArray<{ type: string }> }>): number {
-  return previews.reduce((n, p) => n + p.actions.filter((a) => a.type !== "skip").length, 0);
+  return previews.reduce((n, p) => n + p.actions.filter((a) => a.type !== "skip" && a.type !== "blocked").length, 0);
 }
 
 // The entries of a change that names in only point at: an item's id, its

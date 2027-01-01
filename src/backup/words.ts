@@ -1,6 +1,6 @@
 import { joinWords, powerClause, POWER_PERMISSIONS } from "../discord/grants.js";
 import { quoted } from "../discord/names.js";
-import { ALL_PERMISSIONS, belowRole, describePermissions, highestRole, settableInChannel, type RoleLite } from "../discord/preflight.js";
+import { ALL_PERMISSIONS, belowRole, highestRole, permissionWords, settableInChannel, type RoleLite } from "../discord/preflight.js";
 import { PART_WORDS, PARTS, type Part, type ServerCopy } from "./copy.js";
 import { happened, NEEDS, putBackWords, type Plan, type Step } from "./plan.js";
 import type { ReadResult } from "./read.js";
@@ -197,7 +197,7 @@ export function neededForRestore(copy: ServerCopy, read: Pick<ReadResult, "permi
       if (parent && sameOverwrites(parent.permission_overwrites, c.permission_overwrites)) continue;
       count(c.permission_overwrites.reduce((all, o) => all | BigInt(o.allow) | BigInt(o.deny), 0n) & ~may);
     }
-    if (places > 0) out.push(`${places} role${places === 1 ? " or channel uses" : "s or channels use"} permissions it may not hand out (${describePermissions(bits).join(", ")})`);
+    if (places > 0) out.push(`${places} role${places === 1 ? " or channel uses" : "s or channels use"} permissions it may not hand out (${permissionWords(bits).join(", ")})`);
   }
   const above = roles.filter((r) => r.id !== copy.guild && !r.managed && !belowRole(r, top)).map((r) => quoted(r.name));
   if (above.length > 0) out.push(`${above.length === 1 ? "one role is" : `${above.length} roles are`} not below the bot's own (${above.slice(0, 5).join(", ")}${above.length > 5 ? ", and more" : ""})`);

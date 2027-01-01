@@ -1,5 +1,5 @@
 import { PermissionFlagsBits } from "discord-api-types/v10";
-import { PERMISSION_PRESETS, belowRole, highestRole } from "./preflight.js";
+import { PERMISSION_BITS, PERMISSION_PRESETS, belowRole, highestRole, permissionName } from "./preflight.js";
 
 // Where the bot stands in a server: the permissions its tools use that it
 // lacks, and the roles above its own, which it cannot manage. Pure, so the
@@ -10,30 +10,7 @@ import { PERMISSION_PRESETS, belowRole, highestRole } from "./preflight.js";
 export const RECOMMENDED_PERMISSIONS: bigint = PERMISSION_PRESETS.admin!;
 const ADMINISTRATOR = PermissionFlagsBits.Administrator;
 
-// Permission names as Discord's server settings show them, where the
-// library's names differ.
-const SHOWN: Record<string, string> = {
-  ManageGuild: "Manage Server",
-  ManageGuildExpressions: "Manage Expressions",
-  CreateGuildExpressions: "Create Expressions",
-  CreateInstantInvite: "Create Invite",
-  ViewChannel: "View Channels",
-  ModerateMembers: "Timeout Members",
-  UseVAD: "Use Voice Activity",
-  Stream: "Video",
-  SendMessagesInThreads: "Send Messages in Threads",
-  UseExternalEmojis: "Use External Emoji",
-};
-
-// Some permissions have two names in the library (an old one kept for
-// compatibility); each is listed once, under the newer name.
-const NAME_OF = new Map<bigint, string>();
-for (const [name, bit] of Object.entries(PermissionFlagsBits)) NAME_OF.set(bit, name);
-
-export function permissionName(bit: bigint): string {
-  const flag = NAME_OF.get(bit) ?? "";
-  return SHOWN[flag] ?? flag.replace(/([a-z])([A-Z])/g, "$1 $2");
-}
+export { permissionName };
 
 export interface RoleHere {
   id: string;
@@ -45,8 +22,12 @@ export interface RoleHere {
 }
 
 export interface BotPlace {
-  // The bot's highest role, when it has one.
+  // The bot's highest role, when it has one. It can be a role people gave
+  // it, which others have too, so advice names `own` instead.
   top: RoleHere | undefined;
+  // The role Discord made for the bot when it was added, which nobody else
+  // can have.
+  own: RoleHere | undefined;
   administrator: boolean;
   // The recommended permissions it lacks in the server, as bits and as
   // Discord names them. A channel can still take more away.
@@ -79,13 +60,14 @@ export function botPlace(guildId: string, roles: RoleHere[], botRoleIds: string[
   const administrator = (have & ADMINISTRATOR) === ADMINISTRATOR;
   const missingBits = administrator
     ? []
-    : [...NAME_OF.keys()].filter((bit) => (RECOMMENDED_PERMISSIONS & bit) === bit && (have & bit) !== bit);
+    : PERMISSION_BITS.filter((bit) => (RECOMMENDED_PERMISSIONS & bit) === bit && (have & bit) !== bit);
   const ordinary = roles.filter((r) => r.id !== guildId && !botRoleIds.includes(r.id) && !r.managed && !r.tags?.bot_id);
   const above = ordinary.filter((r) => !belowRole(r, top)).sort((a, b) => b.position - a.position);
   const over = above.filter((r) => !isAdmin(r)).length;
   const of = ordinary.filter((r) => !isAdmin(r)).length;
   return {
     top,
+    own: roles.find((r) => botRoleIds.includes(r.id) && r.tags?.bot_id !== undefined),
     administrator,
     missingBits,
     missing: missingBits.map(permissionName),

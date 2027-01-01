@@ -3,12 +3,13 @@ import { PermissionFlagsBits } from "discord-api-types/v10";
 import type { GuildChannelLite } from "../discord/guildData.js";
 import {
   computeChannelPermissions,
-  describePermissions,
+  permissionWords,
   belowRole,
   highestRole,
   parsePermissionNames,
   PERMISSION_PRESETS,
   ALL_PERMISSIONS,
+  seenByAll,
   settableInChannel,
   type RoleLite,
 } from "../discord/preflight.js";
@@ -45,6 +46,7 @@ import {
 } from "./compare.js";
 import { gateBitsFor, gateBitsForType, SEND_FAMILY } from "./overwrites.js";
 import { hiddenKnownOnlyThrough } from "../discord/hiddenChannels.js";
+import { ONBOARDING_USES_IT, onboardingRisk } from "../discord/onboardingChannels.js";
 
 // The planner. Takes a blueprint plus a snapshot of the live server and
 // produces either an ordered, executable plan or a list of everything
@@ -160,6 +162,9 @@ export interface LiveState {
   // the system messages channel clears that setting, and Discord refuses to
   // delete the rules or updates channel of a Community server at all.
   channelUses?: Array<{ id: string; use: string; required: boolean; field?: string }>;
+  // The channels the server's onboarding sends new members to, for a plan
+  // that would hide one (see onboardingChannels.ts).
+  onboardingChannels?: ReadonlySet<string>;
   // Members per role, from Discord's member-counts endpoint. A role it
   // leaves out has none. Undefined when the count could not be read.
   roleMemberCounts?: Record<string, number>;
@@ -209,8 +214,8 @@ function overwritesEqual(
   return left.length === right.length && left.every((k, i) => k === right[i]);
 }
 
-function permissionNames(bits: bigint): string {
-  return describePermissions(bits).join(", ");
+function permissionNames(bits: bigint, where: "server" | "channel" = "server"): string {
+  return permissionWords(bits, where).join(", ");
 }
 
 function loosening(before: Privacy, after: Privacy, refs: RoleRefs): string | null {
@@ -328,7 +333,7 @@ export function buildPlan(
       if (badAllow !== 0n || badDeny !== 0n) {
         errors.push(
           `${label} ` +
-            [badAllow ? `allows ${permissionNames(badAllow)}` : "", badDeny ? `denies ${permissionNames(badDeny)}` : ""]
+            [badAllow ? `allows ${permissionNames(badAllow, "channel")}` : "", badDeny ? `denies ${permissionNames(badDeny, "channel")}` : ""]
               .filter(Boolean)
               .join(" and ") +
             ` for ${who}, which private_to, read_only, and posting_roles decide there. Change those instead.`
@@ -336,10 +341,10 @@ export function buildPlan(
       }
       const powerful = bits.allow & ~managed & SENSITIVE;
       if (powerful !== 0n) {
-        risks.push(`${who} gets ${permissionNames(powerful)} here`);
+        risks.push(`${who} gets ${permissionNames(powerful, "channel")} here`);
         // "id:" keys are roles on the server, @everyone among them.
         if (key.startsWith("id:")) {
-          handedOut.set(label, [...(handedOut.get(label) ?? []), `${who} gets ${permissionNames(powerful)}`]);
+          handedOut.set(label, [...(handedOut.get(label) ?? []), `${who} gets ${permissionNames(powerful, "channel")}`]);
         }
       }
     }
@@ -362,7 +367,7 @@ export function buildPlan(
       const w = want.get(k) ?? { allow: 0n, deny: 0n };
       bits |= w.allow | w.deny | (now.get(k)?.allow ?? 0n) | (now.get(k)?.deny ?? 0n);
       const gained = w.allow & ~(now.get(k)?.allow ?? 0n) & SENSITIVE;
-      if (gained !== 0n) risks.push(`${k === `id:${guildId}` ? "@everyone" : quoted(refs.display(k))} gets ${permissionNames(gained)} here`);
+      if (gained !== 0n) risks.push(`${k === `id:${guildId}` ? "@everyone" : quoted(refs.display(k))} gets ${permissionNames(gained, "channel")} here`);
     }
     return {
       apply: changed.map((k) => ({
@@ -1131,6 +1136,17 @@ export function buildPlan(
       }
     }
   }
+  // Hidden by this plan, while the server's onboarding sends people there.
+  const leavesOnboarding: GuildChannelLite[] = [];
+  const everyoneMay = BigInt(live.roles.find((r) => r.id === guildId)?.permissions ?? 0);
+  for (const s of channelUpdates.values()) {
+    const privacy = (s.details.apply as { privacy?: PrivacyApply }).privacy;
+    const channel = live.channels.find((c) => c.id === s.id);
+    if (!channel || privacy?.private !== true || !live.onboardingChannels?.has(channel.id) || !seenByAll(guildId, everyoneMay, channel.permission_overwrites ?? [])) continue;
+    leavesOnboarding.push(channel);
+    s.risks = [...(s.risks ?? []), ONBOARDING_USES_IT];
+  }
+  if (leavesOnboarding.length > 0) warnings.push(onboardingRisk(leavesOnboarding, ", and the build would stop there"));
   for (const s of channelUpdates.values()) steps.push({ ...s, order: order++ });
 
   // Deletions, last of all: if anything before them fails, nothing has been
@@ -1413,7 +1429,7 @@ export function buildPlan(
     const missing = needed & ~live.botPermissions;
     if (missing !== 0n) {
       const names = permissionNames(missing);
-      const one = describePermissions(missing).length === 1;
+      const one = permissionWords(missing).length === 1;
       warnings.push(
         `The bot lacks ${names}, so read-only channels this plan creates cannot take ` +
           `${one ? "it" : "them"} away from everyone. Give the bot's role ${names} to apply read-only fully.`

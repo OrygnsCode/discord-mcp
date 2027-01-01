@@ -66,6 +66,7 @@ import type { PreparedFiles } from "../discord/uploads.js";
 import { collectImages } from "../discord/messageImages.js";
 import { callMayChange } from "../requestContext.js";
 import { finishAnswer, settleAnswer } from "../safety.js";
+import { ONBOARDING_REFUSAL, ONBOARDING_REFUSED } from "../discord/onboardingChannels.js";
 import { copiesByItself, dailyBackup, dailyDue } from "../backup/make.js";
 
 // Helpers shared by every tool module: guild entry, entity resolution,
@@ -293,6 +294,9 @@ export function problemResult(err: unknown): CallToolResult {
           "two-factor authentication on the Discord account that owns the bot's app (or the team's owner), then try again.",
         { error_kind: "permission", discord_error: { code: err.code, status: err.status } }
       );
+    }
+    if (err.code === ONBOARDING_REFUSAL) {
+      return fail(ONBOARDING_REFUSED, { error_kind: "discord_error", discord_error: { code: err.code, status: err.status } });
     }
     if (err.status === 403) {
       // Changing a member or a role is refused for role order as often as

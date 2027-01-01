@@ -22,6 +22,7 @@ import {
 } from "../discord/preflight.js";
 import { gateDestructive } from "../safety.js";
 import { plainText, quoted } from "../discord/names.js";
+import { timeWords } from "../timezones.js";
 import { CONFIRM_STEPS } from "./grantGate.js";
 import { ok, fail } from "../envelope.js";
 import {
@@ -255,7 +256,7 @@ export function registerModerationTools(
         confirmToken: confirm_token,
         previewSummary:
           `Would lift the timeout on ${quoted(memberDisplayName(target))}, which runs until ` +
-          `${until}. They could talk, react, and join voice again at once.`,
+          `${timeWords(until)}. They could talk, react, and join voice again at once.`,
         previewDetails: {
           member: { id: target.user.id, name: memberDisplayName(target) },
           timed_out_until: until,
@@ -850,14 +851,14 @@ export function registerModerationTools(
         const runsUntil = new Date(now as string).toISOString();
         lifted.push(
           next === null
-            ? `lift the pause on ${what}, which runs until ${runsUntil}`
-            : `end the pause on ${what} at ${next} instead of ${runsUntil}`
+            ? `lift the pause on ${what}, which runs until ${timeWords(runsUntil)}`
+            : `end the pause on ${what} at ${timeWords(next)} instead of ${timeWords(runsUntil)}`
         );
       }
       if (lifted.length > 0) {
         const flagged = [
-          current.raid_detected_at ? `a raid at ${current.raid_detected_at}` : "",
-          current.dm_spam_detected_at ? `DM spam at ${current.dm_spam_detected_at}` : "",
+          current.raid_detected_at ? `a raid at ${timeWords(current.raid_detected_at)}` : "",
+          current.dm_spam_detected_at ? `DM spam at ${timeWords(current.dm_spam_detected_at)}` : "",
         ].filter(Boolean);
         // Until when each pause this would end runs, and what Discord noticed.
         const stands = {

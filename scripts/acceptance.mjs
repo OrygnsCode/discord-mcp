@@ -2619,7 +2619,7 @@ try {
     expect(
       narrowPreview.data?.executed === false &&
         narrowPreview.summary.includes(`Would let everyone see #${F.news}.`) &&
-        /which no longer denies [^.]*view_channel/.test(narrowPreview.summary ?? ""),
+        /which no longer denies [^.]*View Channel/.test(narrowPreview.summary ?? ""),
       "grants: an overwrite that would stop hiding a channel is previewed, saying it no longer denies view_channel"
     );
     const narrow = await callTool("set_channel_permissions", { channel: fids[F.news], target: "@everyone", deny: ["send_messages"], confirm_token: narrowPreview.data?.confirm_token });
@@ -2693,7 +2693,7 @@ try {
       const openAll = await callTool("clear_channel_permissions", { channel: privId, target: "@everyone" });
       expect(openAll.data?.executed === false && (openAll.summary ?? "").includes("Would let everyone see #omnitest-grant-priv."), "grants: clearing a private channel's denial for @everyone is previewed");
       const sendOnly = await callTool("set_channel_permissions", { channel: privId, target: "@everyone", deny: ["send_messages"] });
-      expect(sendOnly.data?.executed === false && /which no longer denies [^.]*view_channel/.test(sendOnly.summary ?? ""), "grants: an overwrite that would stop hiding it is previewed, saying why");
+      expect(sendOnly.data?.executed === false && /which no longer denies [^.]*View Channel/.test(sendOnly.summary ?? ""), "grants: an overwrite that would stop hiding it is previewed, saying why");
       const everyoneNow = (await overwrites()).find((o) => o.id === guildId);
       expect(everyoneNow && (BigInt(everyoneNow.deny) & VIEW) !== 0n, "grants: the channel stays private without a token");
       const quiet = await callTool("set_channel_permissions", { channel: privId, target: "omnitest-grant-low", allow: ["view_channel"], deny: ["send_messages"] });

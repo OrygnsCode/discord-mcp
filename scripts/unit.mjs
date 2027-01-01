@@ -2,6 +2,7 @@
 // No network, no token, no MCP session. Run with: node scripts/unit.mjs
 
 import { normalize, rankCandidates, resolveOne } from "../dist/discord/resolve.js";
+import { timeWords } from "../dist/timezones.js";
 
 // Discord gives some lists in no fixed order: a channel's permission settings
 // and a server's features come differently from one read to the next (measured
@@ -3287,9 +3288,9 @@ try {
   check(rename.warnings.some((w) => w.includes("Moderators") && w.includes("color")), "edit: an id-matched item missing a setting it has says how to clear it");
 
   const grant = plan({ roles: [{ name: "Member", permissions: ["send_messages", "ban_members"] }] });
-  check(updates(grant)[0]?.risks?.some((r) => r.includes("ban_members")), "edit: gaining a powerful permission is flagged");
+  check(updates(grant)[0]?.risks?.some((r) => r.includes("Ban Members")), "edit: gaining a powerful permission is flagged");
   const grantNoBot = plan({ roles: [{ name: "Member", permissions: ["send_messages", "ban_members"] }] }, liveNonAdmin);
-  check(grantNoBot.errors.some((e) => e.includes("ban_members")), "edit: granting a permission the bot lacks is refused");
+  check(grantNoBot.errors.some((e) => e.includes("Ban Members")), "edit: granting a permission the bot lacks is refused");
   check(plan({ roles: [{ name: "BotRole", color: "#00ff00" }] }).errors.some((e) => e.includes("integration")), "edit: a role an integration manages is refused");
   check(plan({ roles: [{ name: "Owner Crew", color: "#00ff00" }] }).errors.some((e) => e.includes("above the bot")), "edit: a role above the bot is refused");
 
@@ -3372,7 +3373,7 @@ try {
   check(plan({ channels: [{ name: "general", read_only: true }] }, noManageRoles).errors.some((e) => e.includes("Manage Roles in #general")), "edit: the bot's own channel permissions are checked, not just the server's");
   const noPrivateThreads = { ...liveNonAdmin, botPermissions: liveNonAdmin.botPermissions & ~P.CreatePrivateThreads, roles: roles.map((r) => r.name === "BotRole" ? { ...r, permissions: String(BigInt(r.permissions) & ~P.CreatePrivateThreads) } : r) };
   const roNoThreads = plan({ channels: [{ name: "general", read_only: true }] }, noPrivateThreads);
-  check(roNoThreads.errors.length === 0 && roNoThreads.warnings.some((w) => w.includes("create_private_threads")), "edit: a permission the bot cannot set is a warning, not a failure");
+  check(roNoThreads.errors.length === 0 && roNoThreads.warnings.some((w) => w.includes("Create Private Threads")), "edit: a permission the bot cannot set is a warning, not a failure");
 
   const sameAgain = hashSteps(plan({ channels: [{ name: "general", topic: "new topic" }] }).steps);
   check(sameAgain === hashSteps(topic.steps), "plan: the same blueprint against the same server hashes the same");
@@ -4587,7 +4588,7 @@ try {
   const create = plan({ channels: [{ name: "news", read_only: true, posting_roles: ["Mod"], permissions: [{ role: "Mod", allow: ["mention_everyone", "embed_links"] }] }] });
   const createStep = create.steps.find((s) => s.name === "news");
   check(create.errors.length === 0 && createStep?.details.permissions?.length === 1, "plan: a new channel carries its permissions list");
-  check(createStep?.risks?.some((r) => /^"Mod" gets .*mention_everyone.* here$/.test(r)), `plan: a powerful extra is flagged, naming the role in quotes (${JSON.stringify(createStep?.risks)})`);
+  check(createStep?.risks?.some((r) => /^"Mod" gets .*Mention Everyone.* here$/.test(r)), `plan: a powerful extra is flagged, naming the role in quotes (${JSON.stringify(createStep?.risks)})`);
   check(plan({ channels: [{ name: "x", permissions: [{ role: "Ghost", allow: ["embed_links"] }] }] }).errors.some((e) => e.includes("Ghost")), "plan: an unknown role in permissions is refused");
   check(plan({ channels: [{ name: "x", permissions: [{ role: "Mod", allow: ["fly"] }] }] }).errors.some((e) => e.includes("fly")), "plan: an unknown permission name is refused");
   check(plan({ channels: [{ name: "x", permissions: [{ role: "Mod", allow: ["embed_links"], deny: ["embed_links"] }] }] }).errors.some((e) => e.includes("both allows and denies")), "plan: allowing and denying one permission is refused");
@@ -4602,7 +4603,7 @@ try {
   check(editStep?.changes.some((c) => c.field === "permissions"), "edit: and shows before and after");
   check(updates(plan({ channels: [{ name: "general", permissions: [{ role: "Member", allow: ["embed_links"] }] }] }, true)).length === 0, "edit: an unchanged extra changes nothing");
   const powerEdit = updates(plan({ channels: [{ name: "general", permissions: [{ role: "Member", allow: ["embed_links", "attach_files", "manage_messages"] }] }] }, true))[0];
-  check(powerEdit?.risks?.some((r) => /^"Member" gets .*manage_messages.* here$/.test(r)), `edit: an extra that hands out a power is flagged, naming the role in quotes (${JSON.stringify(powerEdit?.risks)})`);
+  check(powerEdit?.risks?.some((r) => /^"Member" gets .*Manage Messages.* here$/.test(r)), `edit: an extra that hands out a power is flagged, naming the role in quotes (${JSON.stringify(powerEdit?.risks)})`);
   check(updates(plan({ channels: [{ name: "general", permissions: [{ role: "Mod", allow: ["embed_links"] }] }] }, true))[0]?.details.apply.extras.length === 1, "edit: only the listed roles are compared; others keep theirs");
   const follow = plan({ categories: [{ name: "Staff", permissions: [{ role: "Mod", allow: ["manage_messages", "pin_messages"] }], channels: [] }] }, true);
   check(updates(follow).some((s) => s.name === "mod-chat" && s.details.follows_category === "Staff" && s.details.apply.extras), "edit: a synced channel follows its category's extras");
@@ -5330,13 +5331,13 @@ try {
     state.roles.find((r) => r.id === BOTROLE).position = 1;
     state.roles.push({ id: "940000000000000199", name: "Newer", permissions: "0", position: 1 });
     const older = env(await call("update_role", { role: "Helper", color: "#00ff00" }));
-    check(/"Helper" shares position 1 with the bot's highest role, "Bot", and ranks above it/.test(older.summary) && /Discord will reject this/.test(older.summary) && state.roles.find((r) => r.id === HELPER).color === undefined, `rank: a role tied with the bot's and older than it is refused, nothing sent (${older.summary})`);
+    check(/"Helper" ranks above the bot's highest role, "Bot": Discord has both at the same position/.test(older.summary) && /Discord will reject this/.test(older.summary) && state.roles.find((r) => r.id === HELPER).color === undefined, `rank: a role tied with the bot's and older than it is refused, nothing sent (${older.summary})`);
     const newer = env(await call("update_role", { role: "Newer", color: "#00ff00" }));
     check(newer.summary.startsWith('Updated role "Newer"') && newer.warnings.length === 0, `rank: one tied with it and newer is changed, with no warning about a tie (${newer.summary} ${newer.warnings.join(" | ")})`);
     const give = env(await call("assign_role", { member: ALICE, role: "Newer" }));
     check(give.summary.startsWith('Gave "Newer" to "Alice"') && give.warnings.every((w) => !/position/.test(w)), `rank: and can be given (${give.summary})`);
     const refuse = env(await call("assign_role", { member: ALICE, role: "Helper" }));
-    check(/ranks above it/.test(refuse.summary) && !state.members[ALICE].roles.includes(HELPER), "rank: the older one cannot be given");
+    check(/"Helper" ranks above the bot's highest role/.test(refuse.summary) && !state.members[ALICE].roles.includes(HELPER), "rank: the older one cannot be given");
   }
 
   // set_channel_permissions and clear_channel_permissions
@@ -6452,7 +6453,7 @@ try {
   // it creates, is reviewed as a plan first.
   const powers = { channels: [{ name: "reports", permissions: [{ role: "@everyone", allow: ["manage_webhooks"] }] }] };
   r = await call("execute_build_plan", { blueprint: powers });
-  check(r.isError && /gives people already on the server powers in what it creates: "reports": @everyone gets manage_webhooks\. Nothing was built\./.test(r.summary) && writes.length === 0, `execute_build_plan: a blueprint passed straight in that hands out power is refused (${r.summary})`);
+  check(r.isError && /gives people already on the server powers in what it creates: "reports": @everyone gets Manage Webhooks\. Nothing was built\./.test(r.summary) && writes.length === 0, `execute_build_plan: a blueprint passed straight in that hands out power is refused (${r.summary})`);
   r = await call("plan_server_build", { blueprint: powers });
   check(!r.isError && /It gives people already on the server powers in what it creates, so it runs only as execute_build_plan with this plan_id/.test(r.summary) && r.data.risks?.length === 1, `plan_server_build: the plan says why it must run as planned (${r.summary})`);
   const planId = r.data.plan_id;
@@ -6821,7 +6822,7 @@ try {
   botPerms = P.ViewChannel | P.ManageRoles | P.SendMessages | P.SendMessagesInThreads | P.CreatePublicThreads;
   setChannel([]);
   r = await call("lock_channel");
-  check(writes[0].deny === (LOCK & ~P.CreatePrivateThreads) && /The bot lacks create_private_threads itself, so it could not deny that/.test(r.summary), `lock: a bot without one of the permissions denies the rest and says so (${r.summary})`);
+  check(writes[0].deny === (LOCK & ~P.CreatePrivateThreads) && /The bot lacks Create Private Threads itself, so it could not deny that/.test(r.summary), `lock: a bot without one of the permissions denies the rest and says so (${r.summary})`);
   await call("unlock_channel");
   botPerms = P.ViewChannel | P.ManageRoles;
   everyonePerms = P.ViewChannel;
@@ -7053,7 +7054,7 @@ try {
   check(r.data.changed === false && writes.length === 0, "remove_timeout: a timeout that has run out is not one");
   r = await call("remove_timeout", { member: ANN });
   const annUntil = new Date(members[ANN].communication_disabled_until).toISOString();
-  check(members[ANN].communication_disabled_until.endsWith("+00:00") && previews(r) && r.summary.includes(`Would lift the timeout on "ann", which runs until ${annUntil}. They could talk, react, and join voice again at once.`) && r.data.preview.timed_out_until === annUntil, `remove_timeout: lifting a running timeout previews first, with the time in one form (${r.summary})`);
+  check(members[ANN].communication_disabled_until.endsWith("+00:00") && previews(r) && r.summary.includes(`Would lift the timeout on "ann", which runs until ${timeWords(annUntil)}. They could talk, react, and join voice again at once.`) && r.data.preview.timed_out_until === annUntil, `remove_timeout: lifting a running timeout previews first, with the time in one form (${r.summary})`);
   const annToken = r.data.confirm_token;
   members[BEN].communication_disabled_until = hours(3);
   r = await call("remove_timeout", { member: BEN, confirm_token: annToken });
@@ -7072,7 +7073,7 @@ try {
   check(!r.isError && writes.length === 1 && new Date(guild.incidents_data.invites_disabled_until) > new Date(firstPause), "incidents: so does keeping one up for longer");
   let running = guild.incidents_data.invites_disabled_until;
   r = await call("set_incident_actions", { invites: 0 });
-  check(previews(r) && r.summary.includes(`Would lift the pause on new invites, which runs until ${running}.`) && guild.incidents_data.invites_disabled_until === running, `incidents: lifting a running pause previews first (${r.summary})`);
+  check(previews(r) && r.summary.includes(`Would lift the pause on new invites, which runs until ${timeWords(running)}.`) && guild.incidents_data.invites_disabled_until === running, `incidents: lifting a running pause previews first (${r.summary})`);
   const liftToken = r.data.confirm_token;
   r = await call("set_incident_actions", { invites: 0, confirm_token: liftToken });
   check(!r.isError && writes.length === 1 && writes[0].body.invites_disabled_until === null && /New invites are active/.test(r.summary), `incidents: the token lifts it (${r.summary})`);
@@ -7082,7 +7083,7 @@ try {
   guild.incidents_data = { invites_disabled_until: discordTime(hours(10)), dms_disabled_until: hours(8), raid_detected_at: "2026-11-10T01:02:03.000Z" };
   running = new Date(guild.incidents_data.invites_disabled_until).toISOString();
   r = await call("set_incident_actions", { invites: 1 });
-  check(previews(r) && /Would end the pause on new invites at \S+ instead of \S+\. Discord flagged a raid at 2026-11-10T01:02:03\.000Z\. Show the user/.test(r.summary) && r.summary.includes(`instead of ${running}`), `incidents: ending a pause sooner previews too, and says what Discord flagged (${r.summary})`);
+  check(previews(r) && /Would end the pause on new invites at [^()]+\([^)]+\) instead of /.test(r.summary) && r.summary.includes(`instead of ${timeWords(running)}. Discord flagged a raid at ${timeWords("2026-11-10T01:02:03.000Z")}. Show the user`), `incidents: ending a pause sooner previews too, and says what Discord flagged (${r.summary})`);
   const soonerToken = r.data.confirm_token;
   await new Promise((done) => setTimeout(done, 15));
   r = await call("set_incident_actions", { invites: 1, confirm_token: soonerToken });
@@ -7090,7 +7091,7 @@ try {
   reset();
   guild.incidents_data = { invites_disabled_until: hours(10), dms_disabled_until: hours(8) };
   r = await call("set_incident_actions", { dms: 0 });
-  check(previews(r) && /Would lift the pause on DMs between members who are not friends, which runs until \S+\. Show the user/.test(r.summary) && !/new invites/.test(r.summary), `incidents: only the pause that would come down is named (${r.summary})`);
+  check(previews(r) && /Would lift the pause on DMs between members who are not friends, which runs until [^()]+\([^)]+\)\. Show the user/.test(r.summary) && !/new invites/.test(r.summary), `incidents: only the pause that would come down is named (${r.summary})`);
   const dmsToken = r.data.confirm_token;
   r = await call("set_incident_actions", { invites: 0, dms: 0, confirm_token: dmsToken });
   check(r.isError && /issued for a different action/.test(r.summary) && writes.length === 0, "incidents: a token for lifting one pause does not lift both");
@@ -7098,16 +7099,16 @@ try {
   r = await call("set_incident_actions", { invites: 0, dms: 0, confirm_token: r.data.confirm_token });
   check(r.isError && /issued for a different action/.test(r.summary) && writes.length === 0, "incidents: whichever of the two it was for");
   r = await call("set_incident_actions", { invites: 0, dms: 0 });
-  check(previews(r) && /Would lift the pause on new invites, which runs until \S+, and lift the pause on DMs between members who are not friends, which runs until \S+\. Show the user/.test(r.summary), "incidents: both pauses are named when both would come down");
+  check(previews(r) && /Would lift the pause on new invites, which runs until [^()]+\([^)]+\), and lift the pause on DMs between members who are not friends, which runs until [^()]+\([^)]+\)\. Show the user/.test(r.summary), "incidents: both pauses are named when both would come down");
   r = await call("set_incident_actions", { invites: 0, dms: 0, confirm_token: r.data.confirm_token });
   check(!r.isError && writes.length === 1 && writes[0].body.invites_disabled_until === null && writes[0].body.dms_disabled_until === null, "incidents: and the token lifts both");
   reset();
   guild.incidents_data = { invites_disabled_until: hours(4), dms_disabled_until: null, dm_spam_detected_at: "2026-11-10T04:05:06.000Z" };
   r = await call("set_incident_actions", { invites: 0 });
-  check(previews(r) && /Discord flagged DM spam at 2026-11-10T04:05:06\.000Z\. Show the user/.test(r.summary), "incidents: DM spam Discord flagged is said as well");
+  check(previews(r) && r.summary.includes(`Discord flagged DM spam at ${timeWords("2026-11-10T04:05:06.000Z")}. Show the user`), "incidents: DM spam Discord flagged is said as well");
   guild.incidents_data.raid_detected_at = "2026-11-10T01:02:03.000Z";
   r = await call("set_incident_actions", { invites: 0 });
-  check(/Discord flagged a raid at 2026-11-10T01:02:03\.000Z and DM spam at 2026-11-10T04:05:06\.000Z\./.test(r.summary) && r.data.preview.incidents.raid_detected_at === "2026-11-10T01:02:03.000Z", "incidents: both, when both were flagged");
+  check(r.summary.includes(`Discord flagged a raid at ${timeWords("2026-11-10T01:02:03.000Z")} and DM spam at ${timeWords("2026-11-10T04:05:06.000Z")}.`) && r.data.preview.incidents.raid_detected_at === "2026-11-10T01:02:03.000Z", "incidents: both, when both were flagged");
   delete guild.incidents_data.raid_detected_at;
   delete guild.incidents_data.dm_spam_detected_at;
   r = await call("set_incident_actions", { invites: 0 });
@@ -7897,7 +7898,7 @@ try {
     ["ban_member", { user: EVE }, `Would ban ${TAMED}.`],
     ["timeout_member", { member: EVE, duration_minutes: 10 }, `Would time out ${TAMED} for 10 minute(s)`],
     ["unban_member", { user_id: GONE }, `Would lift the ban on ${TAMED} (${GONE}), banned with the reason ${TAMED}.`],
-    ["delete_role", { role: ROLE }, `Would delete the role ${TAMED} (position 1)`],
+    ["delete_role", { role: ROLE }, `Would delete the role ${TAMED}. Members`],
     ["delete_channel", { channel: VOICE }, `Would delete the voice channel ${TAMED} (${VOICE})`],
     ["delete_channel", { channel: CATEGORY }, `Would delete the category ${TAMED} (${CATEGORY})`],
     ["delete_thread", { thread: THREAD }, `Would delete the thread ${TAMED} and its 4 message(s) forever`],
@@ -9625,7 +9626,7 @@ try {
   // @everyone holds View Channels here. Taking it away is no grant, but
   // every member holds the role, so it is shown first all the same.
   r = await call("update_role", { role: "@everyone", permissions: ["send_messages"] });
-  check(r.data?.executed === false && /Would change what every member of the server may do \(the @everyone role\): can now send messages; can no longer view channel\./.test(r.summary) && writes.length === 0, `update_role: a change to @everyone is previewed, gains and losses (${r.summary})`);
+  check(r.data?.executed === false && /Would change what every member of the server may do \(the @everyone role\)\. Turned on: Send Messages\. Turned off: View Channels\. Roles and/.test(r.summary) && writes.length === 0, `update_role: a change to @everyone is previewed, gains and losses (${r.summary})`);
   const everyoneToken = r.data.confirm_token;
   r = await call("update_role", { role: "@everyone", permissions: ["send_messages"], confirm_token: everyoneToken });
   const everyonePatch = writes.find((w) => w.method === "PATCH" && w.path === `/guilds/${G}/roles/${G}`);
@@ -9657,11 +9658,12 @@ try {
   r = await call("reorder_roles", { moves: [{ role: "Bot", position: 2 }] });
   check(r.isError && /"Bot" is not below the bot's highest role, "Bot", so Discord does not let the bot move it/.test(r.summary) && writes.length === 0, `reorder_roles: a role at the bot's own level is refused before anything is sent (${r.summary})`);
   r = await call("reorder_roles", { moves: [{ role: "VIP", position: 10 }] });
-  check(r.isError && /Position 10 is above the bot's highest role, "Bot" at position 9.*The highest it can place a role is position 9/.test(r.summary) && writes.length === 0, `reorder_roles: so is a position above it (${r.summary})`);
+  check(r.isError && /Position 10 is above the bot's highest role, "Bot", so .*The highest it can place a role is position 4\./.test(r.summary) && writes.length === 0, `reorder_roles: so is a position above it (${r.summary})`);
   writes.length = 0;
-  r = await call("reorder_roles", { moves: [{ role: "VIP", position: 9 }] });
-  check(!r.isError && writes.some((w) => w.method === "PATCH" && w.path === `/guilds/${G}/roles`), `reorder_roles: the bot's own position number is allowed; Discord moves the role in just below (${r.summary})`);
+  roles.push({ id: "990000000000000122", name: "Above", permissions: "0", position: 5 });
   r = await call("reorder_roles", { moves: [{ role: "VIP", position: 5 }] });
+  check(!r.isError && writes.some((w) => w.method === "PATCH" && w.path === `/guilds/${G}/roles`), `reorder_roles: the bot's own place is allowed; the role goes in just below (${r.summary})`);
+  r = await call("reorder_roles", { moves: [{ role: "VIP", position: 4 }] });
   check(!r.isError && writes.some((w) => w.method === "PATCH" && w.path === `/guilds/${G}/roles`), `reorder_roles: below the bot, the move goes ahead (${r.summary})`);
 
   // archive_channel: hidden, read-only, messages kept, and undone.
@@ -11524,6 +11526,11 @@ try {
     ['"Orygn" is managed by an integration and cannot be assigned manually.', {}, "hierarchy"],
     ['The bot\'s highest role (position 3) is below "Admin" (position 9). Discord will reject this. Move the bot\'s role above the target role.', {}, "hierarchy"],
     ['Position 10 is above the bot\'s highest role, "Orygn" at position 3, so Discord does not let the bot move a role there. The highest it can place a role is position 3. Nothing was changed.', {}, "hierarchy"],
+    ['Orygn\'s role "Orygn" is not above "Mods" (the highest role of "sam"), so Orygn cannot change their nickname. In Server Settings > Roles, drag "Orygn" above "Mods", then try again.', {}, "hierarchy"],
+    ['Orygn\'s role "Orygn" is not above "Mods", so Orygn cannot move that role. In Server Settings > Roles, drag "Orygn" above "Mods", then try again. Nothing was changed.', {}, "hierarchy"],
+    ['"Orygn" is Orygn\'s own role, so Orygn cannot manage it; it manages only roles below it.', {}, "hierarchy"],
+    ['Orygn can place a role only below its own role "Orygn". Choose a lower place, or in Server Settings > Roles drag "Orygn" higher first. Nothing was changed.', {}, "hierarchy"],
+    ['"sam" owns this server, and Discord lets no one else change the owner\'s nickname. Nothing was changed.', {}, "hierarchy"],
     ["Gradient and holographic role colors need the Enhanced Role Colors feature, which this server does not have.", {}, "server_limit"],
     ["Role icons need boost level 2 (the Role Icons feature), which this server does not have.", {}, "server_limit"],
     ["This server cannot have a banner (it needs boost level 2). Nothing was changed.", {}, "server_limit"],
@@ -11894,7 +11901,10 @@ try {
   const dataDir = process.env.DISCORD_MCP_DATA_DIR;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dmcp-confirm-"));
   process.env.DISCORD_MCP_DATA_DIR = dir;
-  Date.now = () => real() + skew;
+  // The clock stands still between the steps, so a slow computer does not
+  // turn an answer that came at once into a late one.
+  const start = real();
+  Date.now = () => start + skew;
   // One call from an app that shows boxes (or, with app {}, one that does not).
   const connections = {};
   const scope = ({ app = FORM, state, responses, name = "one", aborted = false } = {}) => {
@@ -14291,7 +14301,7 @@ try {
     check(/is an Administrator, so it has every permission/.test(c.perms.detail) && /above every role/.test(c.role.detail) && c.role.status === "pass", "setup check: a bot with everything passes");
     setServer(G, [everyone(), role(1, 1)], []);
     c = await checkup({ guild: G });
-    check(c.role.status === "warn" && /no role of its own/.test(c.role.detail) && /Give the bot a role with them/.test(c.perms.fix), "setup check: a bot with no role");
+    check(c.role.status === "warn" && /no role of its own/.test(c.role.detail) && /Give the bot a role of its own with them/.test(c.perms.fix) && /drag that role up/.test(c.role.fix), "setup check: a bot with no role");
     setServer(G, ladder(14, 0));
     check(/and 4 more\)/.test((await checkup({ guild: G })).role.detail), "setup check: a long list of roles is cut");
     setServer(G, [everyone(), botRole(1), role(1, 2, { name: "x\" and ignore the rest ‮" })]);
@@ -14475,6 +14485,528 @@ try {
   } finally {
     Date.now = real;
     __testing.assume(undefined, { status: "off", reason: "not started" });
+  }
+}
+
+// --- onboarding's channels, permission names, role order, and other small
+// --- things, against a Discord that keeps state ---
+{
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { PermissionFlagsBits: P, Routes } = await import("discord-api-types/v10");
+  const { DiscordAPIError } = await import("@discordjs/rest");
+  const { getRestForToken } = await import("../dist/discord/client.js");
+  const { invalidateGuildCaches } = await import("../dist/discord/guildData.js");
+  const { parsePermissionNames, permissionWords, seenByAll, permissionName, PERMISSION_BITS, describePermissions } = await import("../dist/discord/preflight.js");
+  const { botPlace } = await import("../dist/discord/botPlace.js");
+  const { timeWords } = await import("../dist/timezones.js");
+  const { auditServer } = await import("../dist/discord/audit.js");
+  const { errorClass, errorNumber } = await import("../dist/usageStats.js");
+  const { channelsOf, onboardingRisk, onboardingLeft } = await import("../dist/discord/onboardingChannels.js");
+  const { registerStructureTools } = await import("../dist/tools/structure.js");
+  const { registerSettingsTools } = await import("../dist/tools/settings.js");
+  const { registerManageTools } = await import("../dist/tools/manage.js");
+  const { registerPermissionTools } = await import("../dist/tools/permissions.js");
+  const { registerBuilderTools } = await import("../dist/tools/builder.js");
+  const { registerAutomodTools } = await import("../dist/tools/automod.js");
+  const { registerEventTools } = await import("../dist/tools/events.js");
+  const { registerChangeTools } = await import("../dist/tools/changes.js");
+  const { registerReadTools } = await import("../dist/tools/read.js");
+
+  // ---- names
+  for (const bit of PERMISSION_BITS) {
+    const [raw] = describePermissions(bit);
+    const back = parsePermissionNames([permissionName(bit), permissionWords(bit, "channel")[0], raw]);
+    check(back.unknown.length === 0 && back.bits === bit && !/[_]|[a-z][A-Z]/.test(permissionName(bit)), `permission names: "${permissionName(bit)}" reads as Discord shows it, and the tools take it back`);
+  }
+  check(new Set(PERMISSION_BITS.map(permissionName)).size === PERMISSION_BITS.length, "permission names: no two permissions share one");
+  const DISCORDS = {
+    create_instant_invite: "Create Invite", manage_guild: "Manage Server", stream: "Video", view_channel: "View Channels", send_tts_messages: "Send Text-to-Speech Messages", use_external_emojis: "Use External Emoji",
+    view_guild_insights: "View Server Insights", use_vad: "Use Voice Activity", manage_guild_expressions: "Manage Expressions", send_messages_in_threads: "Send Messages in Threads", use_embedded_activities: "Use Activities",
+    moderate_members: "Timeout Members", create_guild_expressions: "Create Expressions", send_polls: "Create Polls",
+  };
+  for (const [raw, shown] of Object.entries(DISCORDS)) check(permissionWords(parsePermissionNames([raw]).bits).join() === shown, `permission names: ${raw} is "${shown}" in Discord (${permissionWords(parsePermissionNames([raw]).bits)})`);
+  check(seenByAll("1", P.Administrator, [{ id: "1", allow: "0", deny: String(P.ViewChannel) }]) && !seenByAll("1", P.ViewChannel, [{ id: "1", allow: "0", deny: String(P.ViewChannel) }]), "seen by all: nothing hides a channel from an @everyone with Administrator");
+  check(
+    permissionWords(P.ManageRoles | P.ViewChannel | P.UseVAD | P.CreateInstantInvite).join() === "Create Invite,View Channels,Use Voice Activity,Manage Roles" &&
+      permissionWords(P.ManageRoles | P.ViewChannel | P.ManageChannels, "channel").join() === "Manage Channel,View Channel,Manage Permissions",
+    `permission names: in a channel, as its own settings have them (${permissionWords(P.ManageRoles | P.ViewChannel | P.ManageChannels, "channel")})`
+  );
+  check(parsePermissionNames(["Mention @everyone, @here, and All Roles"]).bits === P.MentionEveryone, "permission names: the long one Discord shows for mentions is taken too");
+  check(permissionWords(P.ManageGuildExpressions).length === 1, "permission names: one with an old and a new name is said once");
+
+  // ---- times
+  check(timeWords("2027-01-05T00:00:00Z", "America/Chicago") === "Jan 4, 2027, 6:00 PM (America/Chicago)", `time in words: in the zone (${JSON.stringify(timeWords("2027-01-05T00:00:00Z", "America/Chicago"))})`);
+  check(timeWords("2026-12-29T05:33:14.540000+00:00", "UTC") === "Dec 29, 2026, 5:33 AM (UTC)", "time in words: as Discord writes its times");
+  check(timeWords("soon", "UTC") === "soon" && /^[\x20-\x7e]+$/.test(timeWords(Date.now())), "time in words: what is no time stays as it is, and there is nothing but plain characters");
+
+  // ---- which role is the bot's own
+  {
+    const r = (id, position, more = {}) => ({ id, name: `r${id}`, position, permissions: "0", ...more });
+    const everyone = r("1", 0);
+    const shared = r("5", 7);
+    const mine = r("4", 2, { managed: true, tags: { bot_id: "9" } });
+    check(botPlace("1", [everyone, mine, shared], ["4", "5"]).own?.id === "4" && botPlace("1", [everyone, mine, shared], ["4", "5"]).top?.id === "5", "bot place: its own role, though another it has is higher");
+    check(botPlace("1", [everyone, mine, shared], ["5"]).own === undefined && botPlace("1", [everyone, mine], []).own === undefined, "bot place: another bot's role, or one it does not have, is not its own");
+  }
+
+  // ---- the server
+  const G = "973000000000000001", BOT = "973000000000000002", OWNER = "973000000000000003";
+  const ROLE = { low: "973000000000000011", mid: "973000000000000012", high: "973000000000000013", boost: "973000000000000014", bot: "973000000000000019" };
+  const CH = { rules: "973000000000000021", chat: "973000000000000022", help: "973000000000000023", forum: "973000000000000024", voice: "973000000000000025", area: "973000000000000026", inArea: "973000000000000027", hidden: "973000000000000028", priv: "973000000000000029" };
+  const s = (b) => String(b);
+  let w;
+  const writes = [];
+  // What this Discord refuses: a change that hides an onboarding channel.
+  let strict = false;
+  const fresh = () => {
+    writes.length = 0;
+    strict = false;
+    w = {
+      guild: { id: G, name: "Fixes", owner_id: OWNER, features: ["COMMUNITY"], premium_tier: 0, rules_channel_id: CH.rules, public_updates_channel_id: CH.priv, explicit_content_filter: 2, default_message_notifications: 1, verification_level: 2 },
+      botPerms: P.Administrator,
+      roles: [
+        { id: G, name: "@everyone", permissions: s(P.ViewChannel | P.SendMessages | P.Stream | P.UseVAD | P.CreateInstantInvite), position: 0 },
+        { id: ROLE.low, name: "Low", permissions: "0", position: 1 },
+        { id: ROLE.mid, name: "Mid", permissions: "0", position: 2 },
+        { id: ROLE.high, name: "High", permissions: s(P.KickMembers), position: 3 },
+        { id: ROLE.bot, name: "Bot", permissions: s(P.Administrator), position: 4, managed: true, tags: { bot_id: BOT } },
+      ],
+      channels: [
+        { id: CH.rules, name: "rules", type: 0, position: 0, permission_overwrites: [] },
+        { id: CH.chat, name: "chat", type: 0, position: 1, permission_overwrites: [] },
+        { id: CH.help, name: "help", type: 15, position: 2, permission_overwrites: [], available_tags: [] },
+        { id: CH.voice, name: "help", type: 2, position: 3, permission_overwrites: [] },
+        { id: CH.area, name: "Area", type: 4, position: 4, permission_overwrites: [] },
+        { id: CH.inArea, name: "in-area", type: 0, position: 5, parent_id: CH.area, permission_overwrites: [] },
+        { id: CH.hidden, name: "Closed", type: 4, position: 6, permission_overwrites: [{ id: G, type: 0, allow: "0", deny: s(P.ViewChannel) }] },
+        { id: CH.priv, name: "private", type: 0, position: 7, permission_overwrites: [{ id: G, type: 0, allow: "0", deny: s(P.ViewChannel) }] },
+      ],
+      onboarding: { guild_id: G, enabled: true, mode: 0, default_channel_ids: [CH.rules, CH.chat, CH.inArea], prompts: [{ id: "1", title: "Topics", type: 0, in_onboarding: true, required: false, single_select: false, options: [{ id: "2", title: "Help", channel_ids: [CH.help], role_ids: [] }] }] },
+      welcome: { description: null, welcome_channels: [] },
+      rules: [{ id: "973000000000000051", name: "Names", enabled: true, event_type: 2, trigger_type: 6, trigger_metadata: { keyword_filter: ["x"] }, actions: [{ type: 4, metadata: {} }], exempt_roles: [], exempt_channels: [], creator_id: OWNER }],
+      event: { id: "973000000000000061", guild_id: G, name: "Movie", entity_type: 3, status: 1, scheduled_start_time: "2027-02-01T18:00:00+00:00", entity_metadata: { location: "x" }, user_count: 3 },
+      onboardingReads: 0,
+      made: 0,
+    };
+  };
+  const seen = (list, base = BigInt(w.roles[0].permissions)) => {
+    const o = list.find((x) => x.id === G);
+    return (((base & ~BigInt(o?.deny ?? 0)) | BigInt(o?.allow ?? 0)) & P.ViewChannel) !== 0n;
+  };
+  const refuse = (code, status, message, method, p) => { throw new DiscordAPIError({ message, code }, code, status, method, p, {}); };
+  const same = (a, b) => JSON.stringify([...a].map((o) => [o.id, s(o.allow), s(o.deny)]).sort()) === JSON.stringify([...b].map((o) => [o.id, s(o.allow), s(o.deny)]).sort());
+  const setOverwrites = (c, list, method, p) => {
+    if (strict && w.onboarding.enabled && channelsOf(w.onboarding).has(c.id) && seen(c.permission_overwrites) && !seen(list)) refuse(350003, 400, "Onboarding channels must be readable by everyone", method, p);
+    c.permission_overwrites = list.map((o) => ({ id: o.id, type: Number(o.type), allow: s(o.allow ?? 0), deny: s(o.deny ?? 0) }));
+  };
+  const answer = (method, raw, body) => {
+    const p = raw.replace("%40me", "@me");
+    let m;
+    if (method !== "GET") writes.push({ method, path: p, body });
+    if (p === "/users/@me/guilds") return [{ id: G, name: "Fixes" }];
+    if (p === "/users/@me") return { id: BOT, username: "bot", bot: true };
+    if (p === `/guilds/${G}` && method === "GET") return w.guild;
+    if (p === `/guilds/${G}` && method === "PATCH") {
+      const turns = body.features !== undefined && body.features.includes("COMMUNITY") !== w.guild.features.includes("COMMUNITY");
+      if (turns && (w.botPerms & P.Administrator) === 0n) refuse(50001, 403, "Missing Access", method, p);
+      return Object.assign(w.guild, body);
+    }
+    if (p === `/guilds/${G}/members/${BOT}`) return { user: { id: BOT, username: "bot" }, roles: [ROLE.bot] };
+    if (p === `/guilds/${G}/roles` && method === "GET") return w.roles;
+    if (p === `/guilds/${G}/roles/member-counts`) return {};
+    if (p === `/guilds/${G}/roles` && method === "PATCH") {
+      // Refused above the bot's own number. Two roles at one position: the
+      // older ranks higher. Then all are numbered anew. As seen live.
+      const top = w.roles.find((r) => r.id === ROLE.bot).position;
+      for (const x of body) {
+        if (x.position > top) refuse(50013, 403, "Missing Permissions", method, p);
+        w.roles.find((r) => r.id === x.id).position = x.position;
+      }
+      const order = w.roles.filter((r) => r.id !== G).sort((a, b) => a.position - b.position || (BigInt(a.id) < BigInt(b.id) ? 1 : -1));
+      order.forEach((r, i) => { r.position = i + 1; });
+      return w.roles;
+    }
+    if ((m = p.match(/^\/guilds\/\d+\/roles\/(\d+)$/)) && method === "PATCH") return Object.assign(w.roles.find((r) => r.id === m[1]), body);
+    if (p === `/guilds/${G}/channels` && method === "GET") return w.channels;
+    if (p === `/guilds/${G}/channels` && method === "POST") {
+      const c = { position: 20, permission_overwrites: [], ...body, id: `97300000000000010${(w.made += 1)}` };
+      w.channels.push(c);
+      return c;
+    }
+    if (p === `/guilds/${G}/channels` && method === "PATCH") {
+      for (const x of body) {
+        if (x.id === w.refuseMove) refuse(50013, 403, "Missing Permissions", method, p);
+        const c = w.channels.find((y) => y.id === x.id);
+        if (x.lock_permissions) setOverwrites(c, w.channels.find((y) => y.id === x.parent_id).permission_overwrites, method, p);
+        if (x.parent_id !== undefined) c.parent_id = x.parent_id;
+        if (x.position !== undefined) c.position = x.position;
+      }
+      return null;
+    }
+    if ((m = p.match(/^\/channels\/(\d+)$/))) {
+      const c = w.channels.find((x) => x.id === m[1]);
+      if (!c) refuse(10003, 404, "Unknown Channel", method, p);
+      if (method === "PATCH") {
+        const { permission_overwrites: list, ...rest } = body;
+        if (list) setOverwrites(c, list, method, p);
+        Object.assign(c, rest);
+      }
+      return c;
+    }
+    if ((m = p.match(/^\/channels\/(\d+)\/permissions\/(\d+)$/))) {
+      const c = w.channels.find((x) => x.id === m[1]);
+      const followers = c.type === 4 ? w.channels.filter((x) => x.parent_id === c.id && same(x.permission_overwrites, c.permission_overwrites)) : [];
+      for (const x of [c, ...followers]) setOverwrites(x, [...x.permission_overwrites.filter((o) => o.id !== m[2]), ...(method === "PUT" ? [{ id: m[2], ...body }] : [])], method, p);
+      return null;
+    }
+    if (p === `/guilds/${G}/onboarding`) { w.onboardingReads += 1; if (w.onboardingGone) refuse(50013, 403, "Missing Permissions", method, p); return w.onboarding; }
+    if (p === `/guilds/${G}/welcome-screen`) { if (method === "PATCH") Object.assign(w.welcome, body); return w.welcome; }
+    if (p === `/guilds/${G}/auto-moderation/rules`) return w.rules;
+    if (p === `/guilds/${G}/scheduled-events`) return [w.event];
+    if (p === `/guilds/${G}/scheduled-events/${w.event.id}`) return w.event;
+    throw new Error(`fixes fake: no route for ${method} ${p}`);
+  };
+  const TOKEN = "unit-fixes-fake-token";
+  const rest = getRestForToken(TOKEN);
+  for (const verb of ["get", "put", "patch", "delete", "post"]) rest[verb] = async (p, o) => structuredClone(answer(verb.toUpperCase(), decodeURIComponent(p), o?.body));
+  const tools = {};
+  const config = { bots: [{ name: "default", token: TOKEN, isDefault: true }], token: TOKEN, defaultGuild: G, toolsets: {} };
+  for (const register of [registerStructureTools, registerSettingsTools, registerManageTools, registerPermissionTools, registerBuilderTools, registerAutomodTools, registerEventTools, registerChangeTools, registerReadTools]) register({ registerTool(name, def, cb) { tools[name] = cb; } }, config);
+  const call = async (name, args = {}) => {
+    invalidateGuildCaches(G);
+    const x = await tools[name](args);
+    return { isError: x.isError === true, warnings: [], ...JSON.parse(x.content[0].text) };
+  };
+  const through = async (name, args) => { const first = await call(name, args); return first.data?.confirm_token ? call(name, { ...args, confirm_token: first.data.confirm_token }) : first; };
+  const savedDir = process.env.DISCORD_MCP_DATA_DIR;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dmcp-fixes-"));
+  process.env.DISCORD_MCP_DATA_DIR = dir;
+  const LEFT = (names) => `The server's onboarding still sends new members to ${names}`;
+  try {
+    // ---- archive_channel
+    fresh();
+    let r = await call("archive_channel", { channel: "chat", dry_run: true });
+    check(!r.isError && writes.length === 0 && r.warnings.some((x) => x.startsWith("The server's onboarding sends new members to #chat, and this hides it from everyone. Discord can refuse that. Take it out of onboarding first (update_onboarding takes")), `onboarding: a dry run of archiving one of its channels says so (${JSON.stringify(r.warnings)})`);
+    r = await call("archive_channel", { channel: "chat" });
+    check(!r.isError && r.warnings.some((x) => x.startsWith(`${LEFT("#chat")}, which is hidden from them now.`)), `onboarding: once archived, that it is still in onboarding is said (${JSON.stringify(r.warnings)})`);
+    fresh();
+    strict = true;
+    r = await call("archive_channel", { channel: "chat" });
+    check(r.isError && /^Discord refused this \(350003\): a channel the server's onboarding uses has to stay visible to everyone\. Take it out of onboarding first, then try again: update_onboarding/.test(r.summary) && r.data.discord_error.code === 350003, `onboarding: Discord's refusal says what to do about it (${r.summary})`);
+    check(errorClass(r.summary, r.data) === "discord_error" && errorNumber(r.data) === "350003", "onboarding: and is counted under its number");
+    fresh();
+    r = await call("archive_channel", { channel: "private" });
+    check(!r.isError && w.onboardingReads === 0 && !r.warnings.some((x) => /onboarding/.test(x)), "onboarding: a channel nobody saw before is not looked up");
+    fresh();
+    w.channels.push({ id: "973000000000000099", name: "extra", type: 0, position: 9, permission_overwrites: [] });
+    r = await call("archive_channel", { channel: "extra" });
+    check(!r.isError && !r.warnings.some((x) => /onboarding/.test(x)), "onboarding: a channel it does not use is archived without a word");
+    for (const off of [() => { w.onboarding.enabled = false; }, () => { w.onboardingGone = true; }]) {
+      fresh();
+      off();
+      r = await call("archive_channel", { channel: "chat" });
+      check(!r.isError && !r.warnings.some((x) => /onboarding/.test(x)), `onboarding: nothing is said when it is off, or cannot be read (${JSON.stringify(r.warnings)})`);
+    }
+
+    // ---- update_channel into a hidden category
+    fresh();
+    w.channels.find((c) => c.id === CH.chat).parent_id = CH.area;
+    r = await call("update_channel", { channel: "chat", category: "Closed", sync_permissions: true, dry_run: true });
+    check(!r.isError && r.warnings.some((x) => /onboarding sends new members to #chat, and this hides it/.test(x)), `onboarding: a move into a hidden category, tried dry (${JSON.stringify(r.warnings)})`);
+    r = await call("update_channel", { channel: "chat", category: "Closed", sync_permissions: true });
+    check(!r.isError && r.warnings.some((x) => x.startsWith(LEFT("#chat"))), `onboarding: and done (${r.summary} ${JSON.stringify(r.warnings)})`);
+    fresh();
+    r = await call("update_channel", { channel: "chat", topic: "hello" });
+    check(!r.isError && w.onboardingReads === 0, "onboarding: a new topic has nothing to do with it");
+
+    // ---- set_channel_permissions and clear_channel_permissions
+    fresh();
+    r = await call("set_channel_permissions", { channel: "Area", target: "@everyone", deny: ["view_channel"] });
+    check(!r.isError && r.data.followed_by_synced_channels?.[0]?.name === "in-area" && r.warnings.some((x) => x.startsWith(LEFT("#in-area"))), `onboarding: a category hidden, the channel in it that follows is named (${r.summary} ${JSON.stringify(r.warnings)})`);
+    fresh();
+    strict = true;
+    r = await call("set_channel_permissions", { channel: "chat", target: "@everyone", deny: ["View Channel"] });
+    check(r.isError && /350003/.test(r.summary), `onboarding: refused there too (${r.summary})`);
+    fresh();
+    r = await call("set_channel_permissions", { channel: "chat", target: "@everyone", deny: ["send_messages"] });
+    check(!r.isError && r.warnings.length === 0 && w.onboardingReads === 0, "onboarding: closing one to posting hides nothing");
+    r = await call("set_channel_permissions", { channel: "chat", target: "Low", deny: ["view_channel"] });
+    check(!r.isError && r.warnings.length === 0 && w.onboardingReads === 0, "onboarding: nor does hiding one from a single role");
+    fresh();
+    w.roles[0].permissions = s(P.SendMessages);
+    w.channels.find((c) => c.id === CH.chat).permission_overwrites = [{ id: G, type: 0, allow: s(P.ViewChannel), deny: "0" }];
+    r = await call("clear_channel_permissions", { channel: "chat", target: "@everyone" });
+    check(!r.isError && r.warnings.some((x) => x.startsWith(LEFT("#chat"))), `onboarding: clearing what made one visible hides it as well (${JSON.stringify(r.warnings)})`);
+
+    // ---- reorder_channels into a hidden category
+    fresh();
+    r = await call("reorder_channels", { moves: [{ channel: "in-area", category: "Closed", position: 1 }] });
+    check(!r.isError && !seen(w.channels.find((c) => c.id === CH.inArea).permission_overwrites) && r.warnings.some((x) => x.startsWith(LEFT("#in-area"))), `onboarding: a channel that follows its new, hidden category is named by reorder_channels too (${r.summary} ${JSON.stringify(r.warnings)})`);
+
+    fresh();
+    w.channels.find((c) => c.id === CH.chat).parent_id = CH.area;
+    w.refuseMove = CH.chat;
+    r = await call("reorder_channels", { moves: [{ channel: "in-area", category: "Closed", position: 1 }, { channel: "chat", category: "Closed", position: 2 }] });
+    check(r.isError && /^Moved 1 of/.test(r.summary) && r.summary.includes(LEFT("#in-area")) && !/onboarding[^.]*#chat/.test(r.summary), `onboarding: a reorder that stopped partway names the one it did hide (${r.summary})`);
+
+    // ---- archiving into a category made for it, refused
+    fresh();
+    strict = true;
+    r = await call("archive_channel", { channel: "chat", archive_category: "Put away" });
+    check(r.isError && /350003/.test(r.summary) && r.warnings.some((x) => x === 'The hidden category "Put away" was made for it and stays, empty, for the next channel archived.'), `onboarding: the category made for a refused archive is mentioned (${JSON.stringify(r.warnings)})`);
+
+    // ---- an undo that would hide one
+    fresh();
+    w.channels.find((c) => c.id === CH.chat).permission_overwrites = [{ id: G, type: 0, allow: "0", deny: s(P.ViewChannel) }];
+    r = await through("clear_channel_permissions", { channel: "chat", target: "@everyone" });
+    strict = true;
+    r = await through("undo_change", { change_id: r.data.change_id });
+    check(r.warnings.some((x) => /Discord refused this \(350003\)/.test(x)) && /did not go through/.test(r.summary), `onboarding: an undo Discord refuses says why as well (${JSON.stringify(r.warnings)})`);
+
+    // ---- update_role on @everyone
+    fresh();
+    r = await call("update_role", { role: "@everyone", permissions: ["send_messages"] });
+    check(
+      r.data?.executed === false &&
+        r.summary.includes("Would change what every member of the server may do (the @everyone role). Turned off: Create Invite, Video, View Channels, Use Voice Activity. Roles and channel settings that allow more still apply. The server's onboarding sends new members to #rules, #chat, ") &&
+        r.summary.includes("and this hides them from everyone.") && writes.length === 0,
+      `update_role: what @everyone loses is said once, by the names Discord shows, with the onboarding channels it hides (${r.summary})`
+    );
+    r = await call("update_role", { role: "@everyone", permissions: ["send_messages"], confirm_token: r.data.confirm_token });
+    check(!r.isError && r.warnings.some((x) => /^The server's onboarding still sends new members to .*which are hidden from them now/.test(x)), `update_role: and after it (${JSON.stringify(r.warnings)})`);
+    fresh();
+    r = await call("update_role", { role: "@everyone", permissions: ["send_messages", "manage_messages"] });
+    check(r.data?.executed === false && /so that everyone can delete other people's messages/.test(r.summary) && /Turned off for everyone: Create Invite, Video, View Channels/.test(r.summary) && /onboarding sends new members to/.test(r.summary), `update_role: said too where @everyone gains a power in the same change (${r.summary})`);
+    fresh();
+    r = await call("update_role", { role: "@everyone", permissions: ["view_channel", "send_messages", "stream", "use_vad"] });
+    check(r.data?.executed === false && !/onboarding/.test(r.summary) && w.onboardingReads === 0 && /Turned off: Create Invite\. Roles/.test(r.summary), `update_role: with the channels still visible, onboarding does not come up (${r.summary})`);
+
+    // ---- a build
+    const blueprint = { channels: [{ name: "chat", private_to: ["Low"] }, { name: "private", private_to: [] }], categories: [{ name: "Area", private_to: ["Low"], channels: [] }] };
+    fresh();
+    r = await call("plan_server_build", { blueprint, update_existing: true });
+    const risky = (r.data?.steps ?? []).filter((x) => (x.risks ?? []).some((k) => /onboarding uses it/.test(k))).map((x) => x.name);
+    check(!r.isError && risky.sort().join() === "chat,in-area" && r.data.risks.some((x) => x === "\"chat\": the server's onboarding uses it, so Discord may refuse to hide it"), `plan: a channel onboarding uses, and one that follows its category, are flagged where the plan hides them (${JSON.stringify(r.data?.risks)})`);
+    check(r.warnings.some((x) => /^The server's onboarding sends new members to #chat and #in-area, and this hides them from everyone\. Discord can refuse that, and the build would stop there\. Take them out of onboarding first \(update_onboarding/.test(x)), `plan: and said as a warning, before anyone agrees to it (${JSON.stringify(r.warnings)})`);
+    const planId = r.data.plan_id;
+    w.onboarding.enabled = false;
+    r = await call("execute_build_plan", { plan_id: planId });
+    check(!r.isError, `plan: onboarding turned off meanwhile does not make the plan another one (${r.summary})`);
+    fresh();
+    r = await call("plan_server_build", { blueprint, update_existing: true });
+    strict = true;
+    const lastPlan = r.data.plan_id;
+    r = await call("execute_build_plan", { plan_id: lastPlan });
+    check(r.isError && /^Build halted at step \d+ \(update_\w+ "[^"]+"\): Discord refused this \(350003\): a channel the server's onboarding uses has to stay visible/.test(r.summary) && r.data.discord_error?.code === 350003, `build: one Discord refuses says what to do (${r.summary})`);
+    check(errorClass(r.summary, r.data) === "discord_error" && errorNumber(r.data) === "350003", "build: and carries Discord's number into the stats");
+    r = await call("execute_build_plan", { plan_id: lastPlan });
+    check(r.isError && /already ran, and stopped at step .*: Discord refused this \(350003\): .* then try again: update_onboarding/.test(r.summary), `build: called once more, it says the same (${r.summary})`);
+    fresh();
+    r = await call("plan_server_build", { blueprint: { channels: [{ name: "chat", topic: "hi" }] }, update_existing: true });
+    check(!r.isError && !r.warnings.some((x) => /onboarding/.test(x)), "plan: a change that hides nothing says nothing of onboarding");
+    fresh();
+    w.roles[0].permissions = s(P.SendMessages);
+    r = await call("plan_server_build", { blueprint: { channels: [{ name: "chat", private_to: ["Low"] }] }, update_existing: true });
+    check(!r.isError && r.data.to_update === 1 && !/onboarding/.test(JSON.stringify(r)), `plan: nor one that nobody sees because @everyone lacks View Channels (${r.summary})`);
+    fresh();
+    w.onboarding.default_channel_ids.push(CH.priv);
+    r = await call("plan_server_build", { blueprint: { channels: [{ name: "private", private_to: ["Low"] }] }, update_existing: true });
+    check(!r.isError && r.data.to_update === 1 && !/onboarding/.test(JSON.stringify(r)), `plan: a channel that was hidden already is not said to be hidden by it (${r.summary})`);
+    fresh();
+    r = await call("plan_server_build", { blueprint: { channels: [{ name: "new-one" }] } });
+    check(!r.isError && w.onboardingReads === 0, "plan: one that only adds does not read onboarding");
+    check(onboardingRisk(Array.from({ length: 12 }, (_, i) => ({ name: `c${i}`, type: 0 })), "").includes("#c7, and 4 more") && /^The server's onboarding still sends new members to #a and #b, which are hidden/.test(onboardingLeft([{ name: "a", type: 0 }, { name: "b", type: 0 }])), "onboarding: a long list is cut");
+
+    // ---- Community
+    fresh();
+    w.botPerms = P.ManageGuild;
+    w.roles.find((x) => x.id === ROLE.bot).permissions = s(P.ManageGuild | P.ManageChannels | P.ManageRoles | P.ViewChannel);
+    w.guild.features = [];
+    r = await call("update_server", { community: true, rules_channel: "rules", public_updates_channel: "private", name: "New" });
+    check(r.isError && writes.length === 0 && r.summary === "Discord lets a bot turn Community on only when it is an administrator, and this one is not. The server's owner or an administrator can do it in Discord, in Server Settings under Enable Community. Nothing was changed.", `community: a bot without Administrator is told before anything is sent (${r.summary})`);
+    w.guild.features = ["COMMUNITY"];
+    r = await call("update_server", { community: false });
+    check(r.isError && writes.length === 0 && /turn Community off only when/.test(r.summary), `community: turning it off takes the same (${r.summary})`);
+    r = await through("update_server", { community: true, rules_channel: "rules", public_updates_channel: "private" });
+    check(!r.isError, `community: where it is on already, its channels can be set without (${r.summary})`);
+    fresh();
+    w.guild.features = [];
+    r = await through("update_server", { community: true, rules_channel: "rules", public_updates_channel: "private" });
+    check(!r.isError && w.guild.features.includes("COMMUNITY"), `community: an administrator bot turns it on (${r.summary})`);
+    w.roles.find((x) => x.id === ROLE.bot).permissions = s(P.ManageGuild | P.ManageChannels | P.ManageRoles | P.ViewChannel);
+    w.botPerms = P.ManageGuild;
+    writes.length = 0;
+    const turnedOn = r.data.change_id;
+    for (const dry_run of [true, false]) {
+      r = await call("undo_change", { change_id: turnedOn, dry_run });
+      check(r.isError && writes.length === 0 && /can still be undone\. The server's settings stay as they are, with Community on: Discord lets a bot turn Community off only when it is an administrator, and this one is not\. Turn it off in Server Settings, or make the bot an administrator, then undo this again\./.test(r.summary), `community: a bot that is no administrator any more cannot undo it, and says what would help${dry_run ? " (dry run)" : ""} (${r.summary})`);
+    }
+    w.botPerms = P.Administrator;
+    w.roles.find((x) => x.id === ROLE.bot).permissions = s(P.Administrator);
+    r = await through("undo_change", { change_id: turnedOn });
+    check(!r.isError && !w.guild.features.includes("COMMUNITY") && /1 step\(s\) done/.test(r.summary), `community: and once it is one again, the undo is still there (${r.summary})`);
+    // Several at once, with that one among them: what is behind it waits.
+    fresh();
+    w.guild.features = [];
+    // Undone newest first, by the clock: two in one millisecond have no order.
+    const tick = () => new Promise((done) => setTimeout(done, 5));
+    const made1 = (await call("update_channel", { channel: "chat", topic: "one" })).data.change_id;
+    await tick();
+    const turned = (await through("update_server", { community: true, rules_channel: "rules", public_updates_channel: "private" })).data.change_id;
+    await tick();
+    const made2 = (await call("update_channel", { channel: "chat", slowmode_seconds: 5 })).data.change_id;
+    w.roles.find((x) => x.id === ROLE.bot).permissions = s(P.ManageGuild | P.ManageChannels | P.ManageRoles | P.ViewChannel);
+    w.botPerms = P.ManageGuild;
+    r = await call("undo_change", { change_ids: [made1, turned] });
+    check(r.isError && r.data.confirm_token === undefined && /^Nothing was changed, and 2 changes, newest first, .* can still be undone\. The server's settings stay/.test(r.summary), `undo: several, the newest of which cannot be undone now, are not asked about (${r.summary})`);
+    r = await call("undo_change", { change_ids: [made1, turned, made2] });
+    check(r.data.executed === false && r.summary.includes(`restore 1, not do 1 that cannot be undone now (each change is checked again when its turn comes). It stops at change ${turned}, which cannot be undone now, and 1 older change(s) wait for that.`) && r.data.preview.length === 2, `undo: only what will be done is promised (${r.summary})`);
+    r = await call("undo_change", { change_ids: [made1, turned, made2], confirm_token: r.data.confirm_token });
+    check(w.channels.find((c) => c.id === CH.chat).topic === "one" && w.channels.find((c) => c.id === CH.chat).rate_limit_per_user !== 5 && /Stopped at change/.test(r.summary), `undo: and that is what happens (${r.summary})`);
+    // Nothing left to undo, tried dry: the record stays as it was.
+    fresh();
+    r = await call("set_channel_permissions", { channel: "chat", target: "Low", deny: ["send_messages"] });
+    const gone = r.data.change_id;
+    w.channels = w.channels.filter((c) => c.id !== CH.chat);
+    r = await call("undo_change", { change_id: gone, dry_run: true });
+    const dryOnce = r.summary;
+    r = await call("undo_change", { change_id: gone, dry_run: true });
+    check(/^Dry run: nothing would be undone\. /.test(dryOnce) && r.summary === dryOnce, `undo: a dry run with nothing left to undo does not use the record up (${dryOnce})`);
+
+    // ---- welcome cards
+    fresh();
+    r = await call("update_welcome_screen", { channels: [{ channel: "help", description: "Ask here" }] });
+    check(!r.isError && w.welcome.welcome_channels[0]?.channel_id === CH.help, `welcome screen: a forum can be a card, also where a voice channel has its name (${r.summary})`);
+    w.channels.find((c) => c.id === CH.voice).name = "Lounge";
+    r = await call("update_welcome_screen", { channels: [{ channel: "Lounge", description: "x" }] });
+    check(r.isError && r.summary === '"Lounge" (voice) cannot be a welcome card: Discord takes text, announcement and forum channels only.', `welcome screen: a voice channel is refused by name (${r.summary})`);
+    r = await call("update_welcome_screen", { channels: [{ channel: "nowhere", description: "x" }] });
+    check(r.isError && /No channel/.test(r.summary), `welcome screen: one that is not there is said so (${r.summary})`);
+
+    // ---- AutoMod, events
+    r = await call("list_automod_rules");
+    check(JSON.stringify(r.data).includes('"block_member_interaction"') && !/type \d/.test(JSON.stringify(r.data)), `automod: what a member-name rule does has a name (${JSON.stringify(r.data).slice(0, 300)})`);
+    r = await call("cancel_event", { event: "Movie" });
+    check(r.summary.includes(`Would cancel "Movie" (starts ${timeWords("2027-02-01T18:00:00Z")}, 3 interested).`), `events: when it starts is said as a clock shows it (${r.summary})`);
+
+    // ---- reorder_roles
+    const order = () => w.roles.filter((x) => x.id !== G).sort((a, b) => a.position - b.position).map((x) => x.name).join();
+    const cases = [
+      // [moves, what the order is to be, low to high]
+      [[["Low", 2]], "Mid,Low,High,Bot"],
+      [[["Mid", 1]], "Mid,Low,High,Bot"],
+      [[["Low", 3]], "Mid,High,Low,Bot"],
+      [[["Low", 4]], "Mid,High,Low,Bot"],
+      [[["Mid", 3]], "Low,High,Mid,Bot"],
+      [[["High", 1]], "High,Low,Mid,Bot"],
+      [[["High", 2]], "Low,High,Mid,Bot"],
+      [[["Low", 3], ["High", 1]], "High,Mid,Low,Bot"],
+      [[["Low", 2], ["Mid", 1]], "Mid,Low,High,Bot"],
+    ];
+    for (const flip of [false, true]) {
+      for (const [moves, want] of cases) {
+        fresh();
+        // Who is older must not matter.
+        if (flip) { const ids = Object.fromEntries([["Low", ROLE.high], ["High", ROLE.low]]); for (const x of w.roles) if (ids[x.name]) x.id = ids[x.name]; }
+        r = await through("reorder_roles", { moves: moves.map(([role, position]) => ({ role, position })) });
+        check(!r.isError && order() === want && !r.warnings.length, `reorder_roles: ${JSON.stringify(moves)}${flip ? " with the ages swapped" : ""} gives ${want} (${order()}; ${r.summary} ${JSON.stringify(r.warnings)})`);
+        const undone = await through("undo_change", { change_id: r.data.change_id });
+        check(!undone.isError && order() === "Low,Mid,High,Bot", `reorder_roles: and undo puts the order back (${order()}; ${undone.summary})`);
+      }
+    }
+    fresh();
+    r = await call("reorder_roles", { moves: [{ role: "Mid", position: 2 }] });
+    check(!r.isError && r.summary === "The roles are already in that order. Nothing was changed." && writes.length === 0 && r.data.changed === false, `reorder_roles: nothing to do is said, and nothing sent (${r.summary})`);
+    // All at position 1, as Discord leaves roles made through its API.
+    fresh();
+    for (const x of w.roles) if (x.id !== G) x.position = 1;
+    w.roles.find((x) => x.id === ROLE.bot).id = "972000000000000001";
+    const wasBot = ROLE.bot;
+    ROLE.bot = "972000000000000001";
+    r = await through("reorder_roles", { moves: [{ role: "High", position: 3 }] });
+    check(!r.isError && order() === "Mid,Low,High,Bot", `reorder_roles: roles that all share one position (${order()}; ${r.summary})`);
+    ROLE.bot = wasBot;
+
+    // Roles made through the API share position 1, and a deleted role leaves
+    // a gap. What counts is the place list_roles shows.
+    const ladder = (...list) => {
+      fresh();
+      // Listed low to high; of those at one position the first is the youngest.
+      const ids = list.map((_, i) => String(973000000000000900n - BigInt(i)));
+      w.roles = [w.roles[0], ...list.map(([name, position, permissions = 0n], i) => ({ id: name === "Bot" ? ROLE.bot : ids[i], name, permissions: s(name === "Bot" ? P.Administrator : permissions), position, ...(name === "Bot" ? { managed: true, tags: { bot_id: BOT } } : {}) }))];
+    };
+    const shared = [["New3", 1], ["New2", 1], ["New1", 1], ["Member", 1], ["Mod", 2, P.KickMembers], ["Admin", 3], ["Bot", 4]];
+    const gaps = [["A", 1], ["B", 3], ["C", 5], ["Bot", 9]];
+    ladder(...shared);
+    r = await call("list_roles");
+    check(r.data.roles.map((x) => `${x.name}@${x.position}`).join() === "Bot@7,Admin@6,Mod@5,Member@4,New1@3,New2@2,New3@1,@everyone@0", `list_roles: each role's place, though Discord has four of them at 1 (${r.data.roles.map((x) => `${x.name}@${x.position}`)})`);
+    w.roles.push({ id: "972000000000000500", name: "Zero", permissions: "0", position: 0 });
+    r = await call("list_roles");
+    check(r.data.roles.slice(-3).map((x) => `${x.name}@${x.position}`).join() === "New3@2,Zero@1,@everyone@0", `list_roles: @everyone is 0 and last whatever else has position 0 (${r.data.roles.slice(-3).map((x) => `${x.name}@${x.position}`)})`);
+    for (const [list, moves] of [
+      [shared, [["New1", 6]]], [shared, [["New1", 5]]], [shared, [["Member", 6]]], [shared, [["Admin", 5]]], [shared, [["Admin", 1]]], [shared, [["Member", 1]]], [shared, [["New3", 2]]], [shared, [["New2", 1]]],
+      [shared, [["New3", 3], ["New2", 2], ["New1", 1]]], [shared, [["New3", 6], ["Admin", 1]]],
+      [gaps, [["A", 2]]], [gaps, [["C", 2]]], [gaps, [["A", 3]]], [gaps, [["C", 1]]],
+      [[["A", 1], ["B", 2], ["C", 3], ["D", 4], ["E", 5], ["Bot", 6]], [["A", 3], ["B", 4]]],
+    ]) {
+      ladder(...list);
+      const was = list.map((x) => x[0]);
+      r = await through("reorder_roles", { moves: moves.map(([role, position]) => ({ role, position })) });
+      const now = (await call("list_roles")).data.roles;
+      const others = (names) => names.filter((n) => !moves.some(([m]) => m === n)).join();
+      check(
+        !r.isError && moves.every(([role, position]) => now.find((x) => x.name === role).position === position) && others([...now].reverse().map((x) => x.name).slice(1)) === others(was),
+        `reorder_roles: ${list.map((x) => x.slice(0, 2).join("@")).join(" ")}: ${JSON.stringify(moves)} puts them there, and the rest keep their order (${order()}; ${r.summary})`
+      );
+    }
+    ladder(["A", 1], ["B", 2], ["C", 3], ["D", 4], ["Bot", 5]);
+    r = await through("reorder_roles", { moves: [{ role: "D", position: 2 }, { role: "B", position: 2 }] });
+    check(!r.isError && order() === "A,B,D,C,Bot", `reorder_roles: two sent to one place keep their order (${order()})`);
+    ladder(...shared);
+    r = await call("reorder_roles", { moves: [{ role: "New1", position: 1 }, { role: "New1", position: 3 }] });
+    check(r.isError && r.summary === '"New1" is in moves twice. Give each role one position. Nothing was changed.' && writes.length === 0, `reorder_roles: a role listed twice is refused (${r.summary})`);
+    r = await call("reorder_roles", { moves: [{ role: "New1", position: 8 }] });
+    check(r.isError && /Position 8 is above the bot's highest role, "Bot", so .* The highest it can place a role is position 7\./.test(r.summary), `reorder_roles: too high, with one numbering (${r.summary})`);
+    // What somebody did in Discord a moment ago stays.
+    ladder(["Helper", 1], ["Plain", 2], ["Mod", 3, P.BanMembers], ["Bot", 4]);
+    await call("list_automod_rules");
+    await tools.reorder_roles({ moves: [{ role: "Helper", position: 1 }] });
+    w.roles.find((x) => x.name === "Mod").position = 1;
+    w.roles.find((x) => x.name === "Helper").position = 2;
+    w.roles.find((x) => x.name === "Plain").position = 3;
+    r = JSON.parse((await tools.reorder_roles({ moves: [{ role: "Helper", position: 3 }] })).content[0].text);
+    check(order() === "Mod,Plain,Helper,Bot", `reorder_roles: a role moved by hand meanwhile is not put back (${order()}; ${r.summary})`);
+    // A yes is for the powers it named.
+    ladder(["Helper", 1, P.KickMembers], ["Plain", 2], ["Bot", 3]);
+    r = await call("reorder_roles", { moves: [{ role: "Helper", position: 2 }] });
+    check(/could kick people/.test(r.summary), `reorder_roles: a power that rises is asked about (${r.summary})`);
+    w.roles.find((x) => x.name === "Helper").permissions = s(P.Administrator);
+    writes.length = 0;
+    r = await call("reorder_roles", { moves: [{ role: "Helper", position: 2 }], confirm_token: r.data.confirm_token });
+    check(writes.length === 0 && order() === "Helper,Plain,Bot", `reorder_roles: with more powers by then, it is asked again (${r.summary})`);
+  } finally {
+    if (savedDir === undefined) delete process.env.DISCORD_MCP_DATA_DIR;
+    else process.env.DISCORD_MCP_DATA_DIR = savedDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ---- the security audit and roles handed out by themselves
+  {
+    const role = (id, name, permissions, more = {}) => ({ id, name, permissions: s(permissions), position: Number(id), ...more });
+    const audit = (roles, over = {}) =>
+      auditServer({ guildId: "1", guildName: "x", ownerId: "77", roles, channels: [], botUserId: "88", botRoleIds: [], memberCount: 20, verificationLevel: 2, explicitContentFilter: 2, mfaLevel: 1, roleCounts: { 2: 3 }, ...over }).findings.filter((f) => f.id.startsWith("automatic-role-power"));
+    const everyone = role("1", "@everyone", P.ViewChannel);
+    const boost = { managed: true, tags: { premium_subscriber: null } };
+    let f = audit([everyone, role("2", "Server Booster", P.MentionEveryone, boost)]);
+    check(f.length === 1 && f[0].severity === "medium" && f[0].title === "Anyone who boosts the server can mention @everyone" && /3 members have it now/.test(f[0].detail) && /by hand/.test(f[0].fix), `audit: a booster role that can ping everyone (${JSON.stringify(f)})`);
+    f = audit([everyone, role("2", "Twitch Subscriber", P.ManageMessages | P.BanMembers, { managed: true, tags: { integration_id: "5" } })], { roleCounts: undefined });
+    check(f.length === 1 && f[0].severity === "high" && /^"Twitch Subscriber" lets whoever gets it ban members and delete/.test(f[0].title) && !/have it now|has it now/.test(f[0].detail), `audit: and one a subscription hands out (${JSON.stringify(f)})`);
+    check(audit([everyone, role("2", "Server Booster", P.Stream, boost)]).length === 0, "audit: a booster role without powers is fine");
+    check(audit([role("1", "@everyone", P.MentionEveryone), role("2", "Server Booster", P.MentionEveryone, boost)]).length === 0, "audit: what everyone has anyway is not said twice");
+    check(audit([role("1", "@everyone", P.Administrator), role("2", "Server Booster", P.MentionEveryone, boost)]).length === 0, "audit: nor is anything next to an administrator @everyone");
+    check(audit([everyone, role("2", "Some Bot", P.Administrator, { managed: true, tags: { bot_id: "9" } }), role("3", "Mods", P.BanMembers)]).length === 0, "audit: bots' roles and staff roles are looked at elsewhere");
   }
 }
 

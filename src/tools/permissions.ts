@@ -17,6 +17,7 @@ import {
   computeGuildPermissions,
   parsePermissionNames,
   describePermissions,
+  permissionWords,
   listPermissionNames,
   type OverwriteLite,
   settableInChannel,
@@ -38,6 +39,7 @@ import { gateDestructive } from "../safety.js";
 import { quoted } from "../discord/names.js";
 import { CONFIRM_STEPS, POWER_EXAMPLES, loadScene, holdersPhrase, roleMemberCount } from "./grantGate.js";
 import { addResultNote } from "../discord/actingContext.js";
+import { hidesFromOnboarding, onboardingLeft } from "../discord/onboardingChannels.js";
 import { ok, fail } from "../envelope.js";
 import {
   enter,
@@ -225,7 +227,7 @@ async function keepBotIn(
   if ((target.type === 1 && target.id === botUser.id) || ownRole) {
     return {
       refusal:
-        `That takes ${describePermissions(missing).join(" and ")} on ${channelWord(ch)} from the bot itself, and it could then ` +
+        `That takes ${permissionWords(missing, "channel").join(" and ")} on ${channelWord(ch)} from the bot itself, and it could then ` +
         "not see or change anything there, nor undo this. Nothing was changed.",
     };
   }
@@ -294,6 +296,28 @@ async function keepThenChange(rest: REST, channelId: string, keep: { put?: Overw
     throw err;
   }
 }
+
+// The channels this change hides from everyone that onboarding sends people
+// to, as a sentence for the result.
+async function leftInOnboarding(rest: REST, guildId: string, ch: ChannelRef, target: { id: string }, next: OverwriteLike | undefined, found: Followers): Promise<string[]> {
+  const hidden = await hidesFromOnboarding(
+    rest,
+    guildId,
+    await getRoles(rest, guildId),
+    [found.before ?? asRecord(ch), ...found.followers].map((c) => {
+      const before = overwritesOf(c);
+      return {
+        id: String(c.id),
+        name: c.name as string | null | undefined,
+        type: Number(c.type),
+        before,
+        after: [...before.filter((o) => o.id !== target.id), ...(next ? [next] : [])],
+      };
+    })
+  );
+  return hidden.length > 0 ? [onboardingLeft(hidden)] : [];
+}
+
 const KEPT_IN =
   "The bot keeps its own access there (an override for it alone), so it can still change and undo this.";
 
@@ -639,11 +663,11 @@ export function registerPermissionTools(
       // What it has in the channel counts as well as what it has server-wide.
       const beyond = (allowParsed.bits | denyParsed.bits) & ~settableInChannel(perms | (await botPermissions(rest, guildId)));
       if (beyond !== 0n) {
-        const names = describePermissions(beyond).join(", ");
+        const names = permissionWords(beyond).join(", ");
         const onlyRoles = beyond === P.ManageRoles;
         return fail(
           onlyRoles
-            ? "Discord lets only a bot with Administrator allow or deny manage_roles in a channel. Leave it out, or do that one by hand. Nothing was changed."
+            ? "Discord lets only a bot with Administrator allow or deny Manage Permissions (manage_roles) in a channel. Leave it out, or do that one by hand. Nothing was changed."
             : `The bot does not have ${names} itself, and Discord lets a bot allow or deny only permissions it has. Give the bot's role ${names} first, or leave ${beyond & (beyond - 1n) ? "them" : "it"} out. Nothing was changed.`,
           { error_kind: "permission", missing: describePermissions(beyond) }
         );
@@ -664,8 +688,8 @@ export function registerPermissionTools(
         const droppedAllow = BigInt(previous?.allow ?? 0) & ~allowParsed.bits & ~denyParsed.bits;
         const droppedDeny = BigInt(previous?.deny ?? 0) & ~denyParsed.bits & ~allowParsed.bits;
         const dropped = [
-          droppedAllow ? `no longer allows ${describePermissions(droppedAllow).join(", ")}` : "",
-          droppedDeny ? `no longer denies ${describePermissions(droppedDeny).join(", ")}` : "",
+          droppedAllow ? `no longer allows ${permissionWords(droppedAllow, "channel").join(", ")}` : "",
+          droppedDeny ? `no longer denies ${permissionWords(droppedDeny, "channel").join(", ")}` : "",
         ].filter(Boolean);
         const keep = await keepBotIn(rest, guildId, ch, found.before, (list) => [...list.filter((o) => o.id !== next.id), next], resolved);
         if (keep.refusal) return fail(keep.refusal, { error_kind: "validation" });
@@ -682,6 +706,7 @@ export function registerPermissionTools(
             (dropped.length ? `, which ${dropped.join(" and ")} for them.` : ".")
         );
         if (gate) return gate;
+        const inOnboarding = await leftInOnboarding(rest, guildId, ch, resolved, next, found);
         const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "set_channel_permissions", () =>
           withBotKept(rest, guildId, ch.id, keep, found, async () => {
             await rest.put(Routes.channelPermission(ch.id, resolved.id), {
@@ -712,7 +737,8 @@ export function registerPermissionTools(
               : {}),
             ...(followed.length ? { followed_by_synced_channels: followed } : {}),
             ...changeData(recorded),
-          }
+          },
+          inOnboarding
         );
       });
     })
@@ -761,6 +787,7 @@ export function registerPermissionTools(
           `It removes the overwrite for ${resolved.label} on ${channelWord(ch)}.`
         );
         if (gate) return gate;
+        const inOnboarding = await leftInOnboarding(rest, guildId, ch, resolved, undefined, found);
         const { recorded, followed, notes } = await editOverwrites(rest, guildId, ch, "clear_channel_permissions", () =>
           withBotKept(rest, guildId, ch.id, keep, found, async () => {
             await rest.delete(Routes.channelPermission(ch.id, resolved.id), {
@@ -776,7 +803,8 @@ export function registerPermissionTools(
             cleared: true,
             ...(followed.length ? { followed_by_synced_channels: followed } : {}),
             ...changeData(recorded),
-          }
+          },
+          inOnboarding
         );
       });
     })
@@ -827,7 +855,7 @@ export function registerPermissionTools(
         const left = LOCK_BITS & ~lockable;
         const leftNote =
           left !== 0n
-            ? ` The bot lacks ${describePermissions(left).join(", ")} itself, so it could not deny that.`
+            ? ` The bot lacks ${permissionWords(left).join(", ")} itself, so it could not deny that.`
             : "";
 
         if (unallowed === 0n && denied === 0n) {

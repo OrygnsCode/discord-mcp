@@ -13,6 +13,10 @@ semver.
   skips it.
 - Pressing Enter in the wizard with no token pasted now says so, and how to
   paste on your system.
+- Build plans, archive_channel and permission changes tell you when they hide a
+  channel your onboarding uses, since Discord can refuse that.
+- The security review looks at the Server Booster role and others that Discord
+  or an integration hands out.
 
 ### Changed
 
@@ -26,6 +30,9 @@ semver.
   access, is asked in the chat instead for the next hour.
 - The box says what will happen in a short sentence, like "Delete the text
   channel #old-news. Every message in it is lost forever."
+- Permissions have the names Discord shows, like Manage Server or Timeout
+  Members, and the tools take those names too. Times in a question are in your
+  time zone.
 - The usage stats also say on how many days of the last week it was used, how
   the token step of setup went, and how confirmations ended. Every value is
   listed in docs/privacy.md.
@@ -36,6 +43,12 @@ semver.
   like a pause that ran out while the box was open, it could still be made.
 - When an app answers the confirmation box by itself, your AI is told that,
   not that you said no.
+- reorder_roles puts a role exactly where you ask, and list_roles shows the same
+  numbers it takes: 1 is the lowest role.
+- Turning Community on or off with a bot that is not an administrator says what
+  Discord wants, in update_server, restores and undo.
+- update_welcome_screen takes forum channels.
+- The setup check names the bot's own role, not one your members may have too.
 - On macOS and Linux, the wizard ignored the first Enter after the token.
 - A token pasted where the wizard asks for a bot's name is no longer taken as
   the name.

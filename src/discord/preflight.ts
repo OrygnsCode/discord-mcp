@@ -71,11 +71,11 @@ export function notBelowBot(role: { id: string; position: number; name?: string 
   if (!top) return `The bot has no role here, so it cannot manage ${name}. Give the bot a role above it.`;
   if (top.id === role.id) return `${name} is the bot's own highest role; Discord lets a bot manage only roles below its highest.`;
   if (role.position > top.position) {
-    return `The bot's highest role (position ${top.position}) is below ${name} (position ${role.position}). Discord will reject this. Move the bot's role above the target role.`;
+    return `The bot's highest role${top.name ? `, ${quoted(top.name)},` : ""} is below ${name}. Discord will reject this. Move the bot's role above it.`;
   }
   return (
-    `${name} shares position ${top.position} with the bot's highest role, ${quoted(top.name ?? top.id)}, and ranks above it ` +
-    "(between roles at one position, the older ranks higher). Discord will reject this. Move the bot's role above it."
+    `${name} ranks above the bot's highest role, ${quoted(top.name ?? top.id)}: Discord has both at the same position, and the older one ` +
+    "ranks higher there. Discord will reject this. Move the bot's role above it."
   );
 }
 
@@ -203,8 +203,7 @@ export function canModerate(input: {
     return {
       ok: false,
       reason:
-        `The target's highest role (position ${input.targetTopPosition}) ` +
-        `is not below the bot's (position ${input.botTopPosition})` +
+        "The target's highest role is not below the bot's" +
         (tie ? " (they share a position, and the target's is the older role, which ranks higher)" : "") +
         `. Discord ` +
         `only allows moderating members with strictly lower roles. Move ` +
@@ -226,6 +225,50 @@ function normalizeName(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+// Permission names as Discord's server settings show them, where the
+// library's names differ.
+const SHOWN: Record<string, string> = {
+  ManageGuild: "Manage Server",
+  ManageGuildExpressions: "Manage Expressions",
+  CreateGuildExpressions: "Create Expressions",
+  CreateInstantInvite: "Create Invite",
+  ViewChannel: "View Channels",
+  ViewGuildInsights: "View Server Insights",
+  ModerateMembers: "Timeout Members",
+  UseVAD: "Use Voice Activity",
+  UseEmbeddedActivities: "Use Activities",
+  Stream: "Video",
+  SendMessagesInThreads: "Send Messages in Threads",
+  SendTTSMessages: "Send Text-to-Speech Messages",
+  SendPolls: "Create Polls",
+  UseExternalEmojis: "Use External Emoji",
+};
+
+// Some permissions have two names in the library (an old one kept for
+// compatibility); each is listed once, under the newer name.
+const flagOf = new Map<bigint, string>();
+for (const [name, bit] of Object.entries(PermissionFlagsBits)) flagOf.set(bit, name);
+export const PERMISSION_BITS: readonly bigint[] = [...flagOf.keys()];
+
+export function permissionName(bit: bigint): string {
+  const flag = flagOf.get(bit) ?? "";
+  return SHOWN[flag] ?? flag.replace(/([a-z])([A-Z])/g, "$1 $2");
+}
+
+// In a channel's own settings Discord names three of them for that channel.
+const SHOWN_IN_CHANNEL = new Map<bigint, string>([
+  [PermissionFlagsBits.ViewChannel, "View Channel"],
+  [PermissionFlagsBits.ManageChannels, "Manage Channel"],
+  [PermissionFlagsBits.ManageRoles, "Manage Permissions"],
+]);
+
+// The permissions in these bits as Discord shows them, for sentences people
+// read. Data keeps the names the tools take (describePermissions).
+export function permissionWords(bits: bigint, where: "server" | "channel" = "server"): string[] {
+  const held = PERMISSION_BITS.filter((bit) => (bits & bit) !== 0n);
+  return held.map((bit) => (where === "channel" ? SHOWN_IN_CHANNEL.get(bit) : undefined) ?? permissionName(bit));
+}
+
 const nameToBit = new Map<string, bigint>();
 const canonicalNames: string[] = [];
 for (const [key, bit] of Object.entries(PermissionFlagsBits)) {
@@ -233,6 +276,13 @@ for (const [key, bit] of Object.entries(PermissionFlagsBits)) {
   canonicalNames.push(toSnakeCase(key));
 }
 canonicalNames.sort();
+// The names Discord shows are understood too.
+nameToBit.set(normalizeName("Mention @everyone, @here, and All Roles"), PermissionFlagsBits.MentionEveryone);
+for (const bit of PERMISSION_BITS) {
+  for (const shown of [permissionName(bit), SHOWN_IN_CHANNEL.get(bit) ?? ""].map(normalizeName)) {
+    if (shown !== "" && !nameToBit.has(shown)) nameToBit.set(shown, bit);
+  }
+}
 
 export function listPermissionNames(): string[] {
   return [...canonicalNames];
@@ -258,6 +308,19 @@ export function describePermissions(bits: bigint): string[] {
     if ((bits & bit) !== 0n) out.push(toSnakeCase(key));
   }
   return out;
+}
+
+// Whether everyone sees a channel: what @everyone may do in the server, then
+// the channel's own word on it.
+export function seenByAll(everyone: string, base: bigint, list: readonly { id: string; allow: string; deny: string }[]): boolean {
+  if ((base & PermissionFlagsBits.Administrator) !== 0n) return true;
+  const own = list.find((o) => o.id === everyone);
+  return (((base & ~BigInt(own?.deny ?? 0)) | BigInt(own?.allow ?? 0)) & PermissionFlagsBits.ViewChannel) !== 0n;
+}
+
+// Discord asks Administrator of whoever turns Community on or off.
+export function communityNeedsAdministrator(on: boolean): string {
+  return `Discord lets a bot turn Community ${on ? "on" : "off"} only when it is an administrator, and this one is not.`;
 }
 
 // Vetted permission bundles for create_role. Administrator is deliberately

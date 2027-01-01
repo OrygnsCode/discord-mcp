@@ -43,6 +43,7 @@ import {
   notBelowBot,
   parsePermissionNames,
   describePermissions,
+  permissionWords,
   listPermissionNames,
   PERMISSION_PRESETS,
   ALL_PERMISSIONS,
@@ -800,7 +801,7 @@ export function registerWriteTools(
         if (beyond !== 0n) {
           return fail(
             "The requested role would grant permissions the bot itself " +
-              `lacks: ${describePermissions(beyond).join(", ")}. Discord ` +
+              `lacks: ${permissionWords(beyond).join(", ")}. Discord ` +
               "rejects that. Drop those permissions or raise the bot's role."
           );
         }

@@ -50,6 +50,7 @@ const ACTION_LABELS: Record<number, string> = {
   [AutoModerationActionType.BlockMessage]: "block",
   [AutoModerationActionType.SendAlertMessage]: "alert",
   [AutoModerationActionType.Timeout]: "timeout",
+  [AutoModerationActionType.BlockMemberInteraction]: "block_member_interaction",
 };
 
 // Discord-maintained preset word lists for keyword_preset rules. Discord

@@ -156,7 +156,7 @@ export function errorClass(summary: string, data: unknown): ErrorClass {
   if (/No Discord bot token|rejected the bot token/i.test(summary)) return "no_token";
   if (/\bintents?\b/i.test(summary)) return "intents";
   if (/confirm_token|That confirmation|confirmation dialog|Plans expire|Plan \S+ (?:has already been executed|is already being executed|was made for)|The server changed since plan/i.test(summary)) return "confirm";
-  if (/managed by an integration|integration-managed|belongs to an integration|bot's highest role|not below the bot|owner cannot be|does not let an owner|administrator be timed out|move a role above/i.test(summary)) return "hierarchy";
+  if (/managed by an integration|integration-managed|belongs to an integration|bot's highest role|not below the bot|owner cannot be|does not let an owner|administrator be timed out|move a role above|'s role ".*" is not above "|'s own role, so .* cannot manage it|can place a role only below its own role|owns this server, and Discord lets no one else/i.test(summary)) return "hierarchy";
   // "Fetch" with a capital: the image fetcher's own words, not the
   // network-level "fetch failed" further down.
   if (/Only http and https URLs|URLs with a user name|Unsupported \w+ type|the limit here is|larger than the limit here|^The \w+ is empty|Could not fetch|Refused to fetch|link answered|refused the upload as too large|files folder|Files on this computer|made smaller|make smaller|could not be read as an? (?:png|jpeg)/i.test(summary) || /Fetch(?:ing)? .*(?:failed|redirected|took longer)/.test(summary)) return "file";

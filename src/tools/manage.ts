@@ -30,6 +30,7 @@ import {
   notBelowBot,
   parsePermissionNames,
   describePermissions,
+  permissionWords,
   listPermissionNames,
   PERMISSION_PRESETS,
   ALL_PERMISSIONS,
@@ -54,6 +55,8 @@ import { channelNow, changeData, keepChannel, recordChange, undoNote } from "./c
 import { channelSettingsBody, channelSettingsContext, channelSettingsFields, hasChannelSettings } from "./channelSettings.js";
 import { hasRoleAppearance, roleAppearanceBody, roleAppearanceFields } from "./roleAppearance.js";
 import { savedImageBefore } from "../discord/images.js";
+import { hidesFromOnboarding, onboardingLeft, onboardingRisk } from "../discord/onboardingChannels.js";
+import { addResultNote } from "../discord/actingContext.js";
 import { ok, fail } from "../envelope.js";
 import {
   enter,
@@ -319,6 +322,11 @@ export function registerManageTools(
       if (move.sync) changes.push("permissions to follow the category's");
       changes.push(...settings.changes);
       const moveWarnings = move.warning ? [move.warning] : [];
+      const leavesOnboarding = move.sync
+        ? await hidesFromOnboarding(rest, guildId, await getRoles(rest, guildId), [
+            { id: target.id, name: target.name, type: target.type, before: overwritesBefore ?? [], after: move.overwrites ?? [] },
+          ])
+        : [];
 
       if (dry_run) {
         return ok(
@@ -326,7 +334,7 @@ export function registerManageTools(
             (hasGrants(opens) ? `That would let people who cannot now ${grantPhrase(opens)}, so it needs confirming. ` : "") +
             "Nothing was changed.",
           { executed: false, ...(syncTo !== undefined && target.type !== 4 ? { synced: move.sync } : {}) },
-          moveWarnings
+          [...moveWarnings, ...(leavesOnboarding.length > 0 ? [onboardingRisk(leavesOnboarding, "")] : [])]
         );
       }
 
@@ -392,7 +400,11 @@ export function registerManageTools(
           ...(syncTo !== undefined && target.type !== 4 ? { synced: move.sync } : {}),
           ...changeData(recorded),
         },
-        [...moveWarnings, ...(recorded.warning ? [recorded.warning] : [])]
+        [
+          ...moveWarnings,
+          ...(leavesOnboarding.length > 0 ? [onboardingLeft(leavesOnboarding)] : []),
+          ...(recorded.warning ? [recorded.warning] : []),
+        ]
       );
     })
   );
@@ -503,6 +515,10 @@ export function registerManageTools(
                 : `${quoted(archive?.name ?? wanted)} is visible to members, so ${label} stays visible too, with that category's permissions.`,
             ];
 
+        const leavesOnboarding = await hidesFromOnboarding(rest, guildId, await getRoles(rest, guildId), [
+          { id: target.id, name: target.name, type: target.type, before: current.permission_overwrites ?? [], after: parentForDecision.permission_overwrites ?? [] },
+        ]);
+
         const taken = [{ channel: current, overwrites: move.overwrites }];
         const opens = archive ? await accessFromMove(rest, guildId, all, taken) : noGrants();
 
@@ -513,7 +529,7 @@ export function registerManageTools(
               (hasGrants(opens) ? `That would let people who cannot now ${grantPhrase(opens)}, so it needs confirming. ` : "") +
               "Nothing was changed.",
             { executed: false, archive_category: archive ? { id: archive.id, name: archive.name } : { name: wanted, new: true }, hidden: willBeHidden },
-            visibleNote
+            [...visibleNote, ...(leavesOnboarding.length > 0 ? [onboardingRisk(leavesOnboarding, "")] : [])]
           );
         }
 
@@ -543,10 +559,15 @@ export function registerManageTools(
         const read = await channelNow(rest, target.id);
         const before = read ?? (target as unknown as Record<string, unknown>);
         compareKept(rest, guildId, [read]);
-        const after = (await rest.patch(Routes.channel(target.id), {
-          body: { parent_id: archive.id, permission_overwrites: overwrites },
-          reason: "Archived via discord-mcp",
-        })) as Record<string, unknown> | undefined;
+        const after = (await rest
+          .patch(Routes.channel(target.id), {
+            body: { parent_id: archive.id, permission_overwrites: overwrites },
+            reason: "Archived via discord-mcp",
+          })
+          .catch((err: unknown) => {
+            if (archiveOverwrites) addResultNote(`The hidden category ${quoted(wanted)} was made for it and stays, empty, for the next channel archived.`);
+            throw err;
+          })) as Record<string, unknown> | undefined;
         await keepChannel(rest, guildId, since, after, true);
 
         // Undo puts the channel back: its category, place, and permissions.
@@ -579,7 +600,11 @@ export function registerManageTools(
             hidden: hiddenNow,
             ...changeData(recorded),
           },
-          [...(hiddenNow ? [] : visibleNote), ...(recorded.warning ? [recorded.warning] : [])]
+          [
+            ...(hiddenNow ? [] : visibleNote),
+            ...(leavesOnboarding.length > 0 ? [onboardingLeft(leavesOnboarding)] : []),
+            ...(recorded.warning ? [recorded.warning] : []),
+          ]
         );
       };
       return (await archiveIt(dry_run === true)) ?? (await inTurn(`archive:${guildId}`, () => archiveIt(true)))!;
@@ -790,7 +815,7 @@ export function registerManageTools(
           if (beyond !== 0n) {
             return fail(
               "The new permission set includes permissions the bot itself " +
-                `lacks: ${describePermissions(beyond).join(", ")}. Discord ` +
+                `lacks: ${permissionWords(beyond).join(", ")}. Discord ` +
                 "rejects that."
             );
           }
@@ -812,6 +837,7 @@ export function registerManageTools(
 
       // What the new permissions hand to whoever holds the role, alone or
       // next to another role.
+      let leavesOnboarding: Awaited<ReturnType<typeof hidesFromOnboarding>> = [];
       if (bits !== undefined) {
         const scene = await loadScene(rest, guildId);
         const changed: Scene = {
@@ -823,23 +849,32 @@ export function registerManageTools(
         // Every member holds @everyone, so any change to what it may do,
         // taking away as well as giving, is shown before it is made.
         const before = BigInt(target.permissions);
-        const plain = (b: bigint) => describePermissions(b).map((n) => n.replace(/_/g, " "));
-        const lost = isEveryone ? plain(before & ~bits) : [];
-        const gained = isEveryone ? plain(bits & ~before) : [];
+        const lost = isEveryone ? permissionWords(before & ~bits) : [];
+        const gained = isEveryone ? permissionWords(bits & ~before) : [];
+        // Without View Channels for everyone, a channel that allows it on its
+        // own stays visible and the rest are hidden.
+        if (isEveryone && (before & ~bits & PermissionFlagsBits.ViewChannel) !== 0n) {
+          leavesOnboarding = await hidesFromOnboarding(
+            rest,
+            guildId,
+            scene.roles,
+            scene.channels.map((c) => ({ id: c.id, name: c.name, type: c.type, before: c.permission_overwrites ?? [], after: c.permission_overwrites ?? [] })),
+            changed.roles
+          );
+        }
         if (isEveryone && !hasGrants(grants) && (lost.length > 0 || gained.length > 0)) {
-          const lines = [...gained.map((p) => `Everyone can now: ${p}`), ...lost.map((p) => `Everyone can no longer: ${p}`)];
           const gate = gateDestructive({
             tool: "update_role",
             args: { role: target.id, permissions: bits.toString() },
             dryRun: dry_run,
             confirmToken: confirm_token,
             previewSummary:
-              "Would change what every member of the server may do (the @everyone role): " +
-              [gained.length > 0 ? `can now ${joinWords(gained)}` : "", lost.length > 0 ? `can no longer ${joinWords(lost)}` : ""]
+              "Would change what every member of the server may do (the @everyone role). " +
+              [gained.length > 0 ? `Turned on: ${gained.join(", ")}.` : "", lost.length > 0 ? `Turned off: ${lost.join(", ")}.` : ""]
                 .filter(Boolean)
-                .join("; ") +
-              ". Roles and channel settings that allow more still apply.",
-            dialogLines: lines,
+                .join(" ") +
+              " Roles and channel settings that allow more still apply." +
+              (leavesOnboarding.length > 0 ? ` ${onboardingRisk(leavesOnboarding, "")}` : ""),
             previewDetails: { role: { id: target.id, name: "@everyone" }, gained, lost },
             state: { was: target.permissions },
           });
@@ -867,7 +902,8 @@ export function registerManageTools(
             confirmToken: confirm_token,
             previewSummary: isEveryone
               ? `Would change what every member of the server may do (the @everyone role), so that everyone can ${grantPhrase(grants)}.` +
-                (lost.length > 0 ? ` Everyone could no longer ${joinWords(lost)}.` : "")
+                (lost.length > 0 ? ` Turned off for everyone: ${lost.join(", ")}.` : "") +
+                (leavesOnboarding.length > 0 ? ` ${onboardingRisk(leavesOnboarding, "")}` : "")
               : `Would change the permissions of the role ${quoted(target.name)} so that people with it can ` +
                 `${grantPhrase(grants)}.${holdersPhrase(await roleMemberCount(rest, guildId, target.id))}`,
             ...(hidden ? { note: hidden } : {}),
@@ -928,7 +964,11 @@ export function registerManageTools(
       return ok(
         `Updated role ${quoted(target.name)}: ${changes.join(", ")}.` + undoNote(recorded),
         { id: target.id, changed: changes, ...changeData(recorded) },
-        [...warnings, ...(recorded.warning ? [recorded.warning] : [])]
+        [
+          ...warnings,
+          ...(leavesOnboarding.length > 0 ? [onboardingLeft(leavesOnboarding)] : []),
+          ...(recorded.warning ? [recorded.warning] : []),
+        ]
       );
     })
   );
@@ -967,8 +1007,7 @@ export function registerManageTools(
         dryRun: dry_run,
         confirmToken: confirm_token,
         previewSummary:
-          `Would delete the role ${quoted(target.name)} (position ` +
-          `${target.position}). Members holding it lose it; channel ` +
+          `Would delete the role ${quoted(target.name)}. Members holding it lose it; channel ` +
           "overrides referencing it are removed.",
         dialogSummary:
           `Would delete the role ${quoted(target.name)}${twin ? ` (${target.id})` : ""}. ` +

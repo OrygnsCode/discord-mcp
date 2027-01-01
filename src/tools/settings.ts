@@ -22,7 +22,7 @@ import { settingSource } from "../settings.js";
 import { IMAGE_TYPES, loadAsset, savedImageBefore, toDataUri } from "../discord/images.js";
 import { templateCode } from "../builder/template.js";
 import { invalidateGuildCaches } from "../discord/guildData.js";
-import { computeChannelPermissions } from "../discord/preflight.js";
+import { communityNeedsAdministrator, computeChannelPermissions } from "../discord/preflight.js";
 
 // Discord does not document a size cap for server images; this server holds
 // at most this much in memory for one.
@@ -32,7 +32,7 @@ import {
   guarded,
   guildParam,
   resolveChannel,
-  TEXT_BEARING_TYPES,
+  ToolProblem,
   botPermissions,
   requirePermissions,
   confirmTokenParam,
@@ -104,6 +104,19 @@ function needsCommunity(problem: ReturnType<typeof fail>): boolean {
 
 // The channel types a welcome card can point to.
 const WELCOME_CARD_TYPES = [0, 5, 15, 16];
+
+// The channel meant for a card. One of another kind is found only when no
+// channel that could be a card fits, so that the refusal can name it.
+async function welcomeCardChannel(rest: import("@discordjs/rest").REST, guildId: string, ref: string) {
+  try {
+    return await resolveChannel(rest, guildId, ref, WELCOME_CARD_TYPES);
+  } catch (err) {
+    if (!(err instanceof ToolProblem)) throw err;
+    const other = await resolveChannel(rest, guildId, ref).catch(() => undefined);
+    if (other && !WELCOME_CARD_TYPES.includes(other.type)) return other;
+    throw err;
+  }
+}
 
 // Rules screening (Discord's membership screening): new members accept the
 // server's rules before they can talk. Discord shows it on Community
@@ -370,6 +383,16 @@ export function registerSettingsTools(
       // filtering, and at least low verification.
       if (community !== undefined) {
         const current = await serverNow();
+        // Discord asks Administrator of whoever turns Community on or off,
+        // and refuses a bot without it with a bare "Missing Access".
+        if (community !== current.features.includes(GuildFeature.Community) && (perms & P.Administrator) === 0n) {
+          return fail(
+            `${communityNeedsAdministrator(community)} ` +
+              "The server's owner or an administrator can do it in Discord, in Server Settings under " +
+              `${community ? "Enable Community" : "Community"}. Nothing was changed.`,
+            { error_kind: "permission" }
+          );
+        }
         if (community) {
           if (!rules_channel || !public_updates_channel) {
             return fail(
@@ -969,7 +992,7 @@ export function registerSettingsTools(
       if (channels) {
         welcomeChannels = [];
         for (const entry of channels) {
-          const target = await resolveChannel(rest, guildId, entry.channel, TEXT_BEARING_TYPES);
+          const target = await welcomeCardChannel(rest, guildId, entry.channel);
           if (!WELCOME_CARD_TYPES.includes(target.type)) {
             return fail(
               `${channelLabel(target)} cannot be a welcome card: Discord takes text, announcement and forum channels only.`,

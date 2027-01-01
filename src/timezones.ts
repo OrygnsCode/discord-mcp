@@ -116,6 +116,15 @@ export function nextRepeat(sendAtMs: number, stepDays: number, tz: string | unde
   }
 }
 
+// An instant as a person writes it, for a question they are asked:
+// "Jan 4, 2027, 6:00 PM (America/Chicago)".
+export function timeWords(when: string | number, tz = hostTimeZone()): string {
+  const at = new Date(when);
+  if (Number.isNaN(at.getTime())) return String(when);
+  const text = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: tz }).format(at);
+  return `${text.replace(/\s/g, " ")} (${tz})`;
+}
+
 // An instant as a readable local time in `tz`, for answers.
 export function showIn(tz: string, ms: number): string {
   const c = clockIn(tz, ms);

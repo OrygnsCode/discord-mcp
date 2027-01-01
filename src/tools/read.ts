@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { channelLabel, joinWords } from "../discord/grants.js";
+import { channelLabel, joinWords, simulateRoleOrder } from "../discord/grants.js";
 import { quoted } from "../discord/names.js";
 import { Routes, PermissionFlagsBits } from "discord-api-types/v10";
 import type {
@@ -347,12 +347,16 @@ export function registerReadTools(
         return undefined;
       };
       const hex = (n: number | null | undefined) => (n ? `#${n.toString(16).padStart(6, "0")}` : null);
+      // Each role's place in the list, 1 the lowest and @everyone 0, which is
+      // what reorder_roles takes. Discord's own numbers can be shared or
+      // have gaps.
+      const places = new Map(simulateRoleOrder(roles, guildId, []).map((id, i) => [id, i + 1]));
       const listed = [...roles]
-        .sort((a, b) => compareRolesLowToHigh(b, a))
+        .sort((a, b) => (places.get(b.id) ?? 0) - (places.get(a.id) ?? 0))
         .map((r) => ({
           id: r.id,
           name: r.name,
-          position: r.position,
+          position: places.get(r.id) ?? 0,
           ...(blocked(r) ? { bot_cannot_change: blocked(r) } : {}),
           ...(botRoleIds?.includes(r.id) ? { bot_has: true } : {}),
           ...(counts && r.id !== guildId ? { members: counts[r.id] ?? 0 } : {}),

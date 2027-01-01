@@ -512,6 +512,9 @@ async function serverChecks(config: ServerConfig, rest: REST, bot: BotConfig, se
   const needed = neededFrom(place.missing, tools);
   const lesser = place.missing.filter((p) => !needed.includes(p));
   const role = place.top ? quoted(place.top.name) : "the bot's role";
+  // Its highest role can be one that members have too, so what is to be
+  // turned on or moved is the role only the bot has.
+  const own = place.own ? quoted(place.own.name) : undefined;
   const appId = botIdFromToken(bot.token);
   const checks: SetupCheck[] = [];
   if (needed.length > 0) {
@@ -523,7 +526,7 @@ async function serverChecks(config: ServerConfig, rest: REST, bot: BotConfig, se
         `${where}, the bot is missing ${needed.join(", ")}, so the tools that need ${one ? "it" : "them"} are refused there.` +
         (lesser.length > 0 ? ` It also lacks ${lesser.join(", ")}, for some uses only.` : ""),
       fix:
-        (place.top ? `In Server Settings > Roles, open ${role} and turn ${one ? "it" : "them"} on` : "Give the bot a role with them") +
+        (own ? `In Server Settings > Roles, open ${own} and turn ${one ? "it" : "them"} on` : `Give the bot a role of its own with ${one ? "it" : "them"}`) +
         (appId ? `, or add the bot again with this link, which asks for everything its tools use: ${inviteUrl(appId, RECOMMENDED_PERMISSIONS)}` : "") +
         ". Leave it if it is meant to be that way.",
     });
@@ -550,15 +553,17 @@ async function serverChecks(config: ServerConfig, rest: REST, bot: BotConfig, se
             fix: "Give it a role, and drag that role up in Server Settings > Roles.",
           }
         : n === 0
-          ? { check: "server_role", status: "pass", detail: `${where}, the bot's role ${role} is above every role it may need to manage.` }
+          ? { check: "server_role", status: "pass", detail: `${where}, the bot's highest role, ${role}, is above every role it may need to manage.` }
           : {
               check: "server_role",
               status: place.low ? "warn" : "pass",
               detail:
-                `${where}, the bot's role ${role} is below ${n} role${n === 1 ? "" : "s"} (${names}), so it cannot manage ${them} or ` +
+                `${where}, the bot's highest role, ${role}, is below ${n} role${n === 1 ? "" : "s"} (${names}), so it cannot manage ${them} or ` +
                 `the members who have ${them}.` +
                 (place.low ? "" : " That is usual when owners keep their own roles on top."),
-              ...(place.low ? { fix: `In Server Settings > Roles, drag ${role} up, above the roles it should manage.` } : {}),
+              ...(place.low
+                ? { fix: own ? `In Server Settings > Roles, drag ${own} up, above the roles it should manage.` : "Give the bot a role of its own, and drag that role up in Server Settings > Roles, above the roles it should manage." }
+                : {}),
             }
     );
   }

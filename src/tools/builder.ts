@@ -41,6 +41,7 @@ import {
 } from "../discord/guildData.js";
 import { gatewayKeepsCacheFresh, isGatewayBot } from "../discord/gateway.js";
 import { hiddenChannelsIn } from "../discord/hiddenChannels.js";
+import { channelsOf } from "../discord/onboardingChannels.js";
 import { ALL_PERMISSIONS, computeGuildPermissions, settableInChannel } from "../discord/preflight.js";
 import { ok, fail } from "../envelope.js";
 import {
@@ -87,8 +88,10 @@ function asSentence(text: string | undefined): string {
 async function liveStateFor(
   rest: REST,
   guildId: string,
-  remove?: RemoveRequest
+  // Without one, the server is only read back after a build.
+  planned?: { updateExisting: boolean; remove?: RemoveRequest }
 ): Promise<LiveState & { botUserId: string; botRoles: string[] }> {
+  const remove = planned?.remove;
   if (!gatewayKeepsCacheFresh(rest)) invalidateGuildCaches(guildId);
   const [channels, roles, botUser, guildData] = await Promise.all([
     getChannels(rest, guildId),
@@ -114,9 +117,12 @@ async function liveStateFor(
   use(guildData.afk_channel_id, "AFK channel", false, "afk_channel_id");
   use(guildData.safety_alerts_channel_id, "safety alerts channel", false, "safety_alerts_channel_id");
   use(guildData.widget_channel_id, "widget invite channel");
-  if ((remove?.channels?.length ?? 0) > 0 && community) {
+  const deletes = (remove?.channels?.length ?? 0) > 0;
+  let inOnboarding = new Set<string>();
+  if (community && (deletes || planned?.updateExisting)) {
     try {
       const onboarding = (await rest.get(Routes.guildOnboarding(guildId))) as APIGuildOnboarding;
+      inOnboarding = channelsOf(onboarding);
       for (const id of onboarding.default_channel_ids ?? []) use(id, "onboarding default channel");
       for (const prompt of onboarding.prompts ?? []) {
         for (const option of prompt.options ?? []) {
@@ -126,6 +132,8 @@ async function liveStateFor(
     } catch {
       // Not readable by this bot; the plan simply cannot mention it.
     }
+  }
+  if (community && deletes) {
     try {
       const welcome = (await rest.get(Routes.guildWelcomeScreen(guildId))) as APIGuildWelcomeScreen;
       for (const w of welcome.welcome_channels ?? []) use(w.channel_id, "welcome screen channel");
@@ -159,6 +167,7 @@ async function liveStateFor(
     botUserId: botUser.id,
     botRoleIds: botMember.roles,
     channelUses,
+    onboardingChannels: inOnboarding,
     roleMemberCounts,
   };
 }
@@ -334,8 +343,8 @@ export function registerBuilderTools(
     },
     guarded(async ({ guild, blueprint, update_existing, remove }) => {
       const { rest, guildId } = await enter(config, guild);
-      const live = await liveStateFor(rest, guildId, remove);
       const updateExisting = update_existing === true;
+      const live = await liveStateFor(rest, guildId, { updateExisting, remove });
       const result = await planFresh(rest, blueprint, live, { updateExisting, remove });
 
       if (result.errors.length > 0) {
@@ -497,8 +506,8 @@ export function registerBuilderTools(
       // Always re-validate against the server as it is right now. The
       // staged steps may be minutes old; the server may have changed.
       const remove = plan?.remove;
-      const live = await liveStateFor(rest, guildId, remove);
       const updateExisting = plan?.updateExisting === true;
+      const live = await liveStateFor(rest, guildId, { updateExisting, remove });
       if (plan?.botUserId && plan.botUserId !== live.botUserId) {
         return fail(
           `Plan ${plan.planId} was made for a different bot. Nothing was built; plan again as this bot.`
@@ -679,6 +688,7 @@ export function registerBuilderTools(
           {
             report: report.results,
             check,
+            ...(failedStep?.discord_error ? { discord_error: failedStep.discord_error } : {}),
             ...(buildId ? { change_id: buildId } : {}),
             ...(before.backup ? { backup_from_before: before.backup.id } : {}),
             warnings: report.warnings,

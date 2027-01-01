@@ -5,7 +5,7 @@ import type {
   RESTPostAPIGuildChannelJSONBody,
   RESTPostAPIGuildRoleJSONBody,
 } from "discord-api-types/v10";
-import type { REST } from "@discordjs/rest";
+import { DiscordAPIError, type REST } from "@discordjs/rest";
 import type { GuildChannelLite } from "../discord/guildData.js";
 import {
   parsePermissionNames,
@@ -13,6 +13,7 @@ import {
   type RoleLite,
 } from "../discord/preflight.js";
 import { describeRateLimit } from "../discord/client.js";
+import { onboardingRefusal } from "../discord/onboardingChannels.js";
 import type { Blueprint } from "./blueprint.js";
 import { rolesBelow, type RecordEntry } from "./records.js";
 import type { PlanStep, PrivacyApply, SendApply, StepChange } from "./planner.js";
@@ -59,6 +60,8 @@ export interface StepResult {
   status: "created" | "reused" | "updated" | "deleted" | "failed" | "not_attempted";
   id?: string;
   error?: string;
+  // Discord's number for a step it refused.
+  discord_error?: { code: number; status: number };
   note?: string;
   changes?: StepChange[];
 }
@@ -677,6 +680,7 @@ export async function executePlan(
       noteStuck(stuckFrom(err));
       const message =
         describeRateLimit(err) ??
+        onboardingRefusal(err) ??
         (err instanceof Error ? err.message : String(err));
       results.push({
         order: step.order,
@@ -684,6 +688,7 @@ export async function executePlan(
         name: step.name,
         status: "failed",
         error: message + partial,
+        ...(err instanceof DiscordAPIError ? { discord_error: { code: Number(err.code), status: err.status } } : {}),
       });
       halted = true;
     }

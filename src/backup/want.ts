@@ -1,5 +1,7 @@
 import { PermissionFlagsBits as P } from "discord-api-types/v10";
-import { computeChannelPermissions, settableInChannel, type RoleLite } from "../discord/preflight.js";
+import { computeChannelPermissions, seenByAll, settableInChannel, type RoleLite } from "../discord/preflight.js";
+
+export { seenByAll };
 import { maxBitrateKbps } from "../tools/channelSettings.js";
 import {
   canonical,
@@ -306,13 +308,6 @@ export interface Listed {
   channel(id: string): boolean;
 }
 
-// Whether everyone sees a channel: what @everyone may do in the server, then
-// the channel's own word on it.
-export function seenByAll(everyone: string, base: bigint, list: readonly { id: string; allow: string; deny: string }[]): boolean {
-  if ((base & P.Administrator) !== 0n) return true;
-  const own = list.find((o) => o.id === everyone);
-  return (((base & ~BigInt(own?.deny ?? 0)) | BigInt(own?.allow ?? 0)) & P.ViewChannel) !== 0n;
-}
 
 const LEAST_DEFAULTS = 7;
 // `open` says whether everyone will see a channel. Discord takes no other as

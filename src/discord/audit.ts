@@ -36,7 +36,7 @@ export interface Finding {
 export interface AuditRole extends RoleLite {
   name: string;
   managed?: boolean;
-  tags?: { bot_id?: string; integration_id?: string } | null;
+  tags?: { bot_id?: string; integration_id?: string; premium_subscriber?: null } | null;
 }
 
 export interface AuditInput {
@@ -194,6 +194,31 @@ export function auditServer(input: AuditInput): { findings: Finding[]; checked: 
         ? "Give most of these people a moderator role with only the powers they use."
         : "Nothing to change if these are the people you trust with the whole server.",
       targets: admins.map((r) => ({ kind: "role" as const, id: r.id, name: r.name, ...(counts ? { members: counts[r.id] ?? 0 } : {}) })),
+    });
+  }
+
+  // Roles Discord or an integration hands out by itself: to whoever boosts
+  // the server, or subscribes on Twitch or YouTube.
+  checked.push("powers of the roles handed out by themselves (Server Booster, subscribers)");
+  for (const role of input.roles) {
+    if (role.id === input.guildId || !role.managed || role.tags?.bot_id) continue;
+    const power = bits(role) & POWER_PERMISSIONS & ~everyonePerms;
+    if (power === 0n || (everyonePerms & P.Administrator) !== 0n) continue;
+    const booster = "premium_subscriber" in (role.tags ?? {});
+    const n = counts ? (counts[role.id] ?? 0) : undefined;
+    findings.push({
+      id: `automatic-role-power:${role.id}`,
+      severity: (power & SEVERE) !== 0n ? "high" : "medium",
+      title: booster ? `Anyone who boosts the server can ${powersOf(power)}` : `${quoted(role.name)} lets whoever gets it ${powersOf(power)}`,
+      detail:
+        (booster
+          ? `Discord gives ${quoted(role.name)} to everyone who boosts the server, whoever they are.`
+          : `${quoted(role.name)} is handed out by an integration, such as a Twitch or YouTube subscription, not by your staff.`) +
+        (n !== undefined ? ` ${plural(n, "member")} ${n === 1 ? "has" : "have"} it now.` : ""),
+      fix:
+        `Open ${quoted(role.name)} in Server Settings > Roles and turn off what gives them that. ` +
+        "It has to be done by hand: this bot does not change roles that Discord or an integration manages.",
+      targets: [{ kind: "role", id: role.id, name: role.name, ...(n !== undefined ? { members: n } : {}) }],
     });
   }
 
